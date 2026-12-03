@@ -1,15 +1,20 @@
-import { GAME_CONFIG } from '../core/GameConfig';
+import { GAME_CONFIG, QUALITY_HEIGHTS, type QualityPreset } from '../core/GameConfig';
+import { PixelBuffer } from './PixelBuffer';
 
 export class CanvasRenderer {
-  readonly internalWidth = GAME_CONFIG.INTERNAL_WIDTH;
-  readonly internalHeight = GAME_CONFIG.INTERNAL_HEIGHT;
+  internalWidth: number = GAME_CONFIG.INTERNAL_WIDTH;
+  internalHeight: number = GAME_CONFIG.INTERNAL_HEIGHT;
+  quality: QualityPreset = 'medium';
 
   private readonly displayCanvas: HTMLCanvasElement;
   private readonly displayCtx: CanvasRenderingContext2D;
   private readonly bufferCanvas: HTMLCanvasElement;
   private readonly bufferCtx: CanvasRenderingContext2D;
+  readonly pixelBuffer: PixelBuffer;
 
-  constructor(displayCanvas: HTMLCanvasElement) {
+  constructor(displayCanvas: HTMLCanvasElement, initialQuality: QualityPreset = 'medium') {
+    this.quality = initialQuality;
+    this.internalHeight = QUALITY_HEIGHTS[initialQuality];
     this.displayCanvas = displayCanvas;
     const dCtx = displayCanvas.getContext('2d');
     if (!dCtx) {
@@ -26,6 +31,7 @@ export class CanvasRenderer {
     }
     this.bufferCtx = bCtx;
     this.bufferCtx.imageSmoothingEnabled = false;
+    this.pixelBuffer = new PixelBuffer(this.internalWidth, this.internalHeight);
 
     this.resize();
   }
@@ -34,20 +40,40 @@ export class CanvasRenderer {
     return this.bufferCtx;
   }
 
+  get focalScale(): number {
+    return this.internalHeight / 216;
+  }
+
+  setQuality(quality: QualityPreset): void {
+    this.quality = quality;
+    this.internalHeight = QUALITY_HEIGHTS[quality];
+    this.resize();
+  }
+
   resize(): void {
     const parent = this.displayCanvas.parentElement;
-    const availW = parent ? parent.clientWidth : window.innerWidth;
-    const availH = parent ? parent.clientHeight : window.innerHeight;
+    const availW = Math.max(1, parent ? parent.clientWidth : window.innerWidth);
+    const availH = Math.max(1, parent ? parent.clientHeight : window.innerHeight);
 
-    const exactScale = Math.min(availW / this.internalWidth, availH / this.internalHeight);
-    const integerScale = Math.floor(exactScale);
-    const scale = integerScale >= 1 ? integerScale : exactScale;
+    // Clamp aspect ratio between 16:9 and 21:9 so wide screens fill full-bleed without letterbox
+    const rawAspect = availW / availH;
+    const aspect = Math.max(16 / 9, Math.min(21 / 9, rawAspect));
 
-    const targetW = Math.max(1, Math.floor(this.internalWidth * scale));
-    const targetH = Math.max(1, Math.floor(this.internalHeight * scale));
+    this.internalHeight = QUALITY_HEIGHTS[this.quality];
+    this.internalWidth = Math.max(256, Math.round((this.internalHeight * aspect) / 2) * 2);
 
-    this.displayCanvas.width = targetW;
-    this.displayCanvas.height = targetH;
+    this.bufferCanvas.width = this.internalWidth;
+    this.bufferCanvas.height = this.internalHeight;
+    this.bufferCtx.imageSmoothingEnabled = false;
+    this.pixelBuffer.resize(this.internalWidth, this.internalHeight);
+
+    // Cover viewport cleanly (full-bleed, zero black bars)
+    const scale = Math.max(availW / this.internalWidth, availH / this.internalHeight);
+    const targetW = Math.max(1, Math.ceil(this.internalWidth * scale));
+    const targetH = Math.max(1, Math.ceil(this.internalHeight * scale));
+
+    this.displayCanvas.width = this.internalWidth;
+    this.displayCanvas.height = this.internalHeight;
     this.displayCanvas.style.width = `${targetW}px`;
     this.displayCanvas.style.height = `${targetH}px`;
 
@@ -59,9 +85,12 @@ export class CanvasRenderer {
     this.bufferCtx.fillRect(0, 0, this.internalWidth, this.internalHeight);
   }
 
+  flushPixelBuffer(dx = 0, dy = 0): void {
+    this.pixelBuffer.flush(this.bufferCtx, dx, dy);
+  }
+
   present(): void {
     this.displayCtx.imageSmoothingEnabled = false;
-    this.displayCtx.clearRect(0, 0, this.displayCanvas.width, this.displayCanvas.height);
     this.displayCtx.drawImage(
       this.bufferCanvas,
       0,

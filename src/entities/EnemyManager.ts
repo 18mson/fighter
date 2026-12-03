@@ -28,29 +28,66 @@ export interface LockCandidate {
 export class EnemyManager {
   private readonly enemies: EnemyAircraft[] = [];
   private readonly spriteRenderer: SpriteStackRenderer;
+  private level = 1;
+  private levelSpeedMul = 1;
+  private globalSalvoCooldown = 5.5;
+
+  setLevelScale(level: number): void {
+    this.level = Math.max(1, level);
+    this.levelSpeedMul = Math.min(1.45, 1 + (this.level - 1) * 0.06);
+  }
 
   constructor(count = 5) {
     const atlas = createAircraftSpriteAtlas(ENEMY_PALETTE, 'enemy-v1');
     this.spriteRenderer = new SpriteStackRenderer(atlas.canvas, atlas.stack);
 
     for (let i = 0; i < count; i++) {
-      const angle = (i / count) * Math.PI * 2;
-      const dist = 360 + (i % 3) * 190;
       this.enemies.push({
-        position: {
-          x: Math.cos(angle) * dist,
-          y: Math.sin(angle) * dist,
-          z: 85 + (i % 3) * 28,
-        },
-        yaw: wrapAngle(angle + Math.PI * 0.5),
+        position: { x: 0, y: 0, z: 100 },
+        yaw: 0,
         pitch: 0,
         roll: 0,
         speed: 112 + (i % 3) * 14,
         turnRate: 0.72 + (i % 3) * 0.16,
-        missileCooldown: 2.5 + i * 1.4,
+        missileCooldown: 3.5 + i * 1.4,
         respawnTimer: 0,
         alive: true,
       });
+    }
+    this.spawnProcedural({ x: 0, y: 0, z: 150 }, 0);
+  }
+
+  /**
+   * Procedurally places all enemies around the player while keeping them
+   * outside the immediate forward lock-on cone at spawn.
+   */
+  spawnProcedural(playerPos: Vector3, playerYaw: number): void {
+    const fwdX = Math.sin(playerYaw);
+    const fwdY = Math.cos(playerYaw);
+
+    for (let i = 0; i < this.enemies.length; i++) {
+      const e = this.enemies[i];
+      let angle = Math.random() * Math.PI * 2;
+      // Ensure not directly in front of player nose (dot < 0.55)
+      for (let attempt = 0; attempt < 8; attempt++) {
+        const ax = Math.sin(angle);
+        const ay = Math.cos(angle);
+        if (ax * fwdX + ay * fwdY < 0.55) break;
+        angle += Math.PI * 0.65;
+      }
+
+      const dist = 480 + Math.random() * 480;
+      e.position = {
+        x: playerPos.x + Math.sin(angle) * dist,
+        y: playerPos.y + Math.cos(angle) * dist,
+        z: 95 + Math.random() * 75,
+      };
+      e.yaw = wrapAngle(angle + Math.PI * 0.5 + (Math.random() - 0.5) * 0.6);
+      e.pitch = 0;
+      e.roll = 0;
+      e.missileCooldown = 7.5 + i * 2.2 + Math.random() * 2.0;
+      e.respawnTimer = 0;
+      e.alive = true;
     }
   }
 
@@ -125,6 +162,15 @@ export class EnemyManager {
   ): void {
     const activeProjectiles = projectiles.getActiveProjectiles();
     const hitRadiusSq = 28 * 28;
+    const activeEnemyMissiles = missiles.getActiveEnemyMissileCount();
+    if (activeEnemyMissiles === 0 && this.globalSalvoCooldown > 0) {
+      this.globalSalvoCooldown = Math.max(0, this.globalSalvoCooldown - dt);
+    }
+
+    // Scale pursuit & turn aggression gently with roguelike level
+    const pursuitWeight = clamp(0.35 + (this.level - 1) * 0.14, 0.35, 1.0);
+    const turnScale = 0.55 + Math.min(0.65, (this.level - 1) * 0.12);
+    const salvoGap = Math.max(2.5, 6.5 - (this.level - 1) * 0.7);
 
     for (let i = 0; i < this.enemies.length; i++) {
       const e = this.enemies[i];
@@ -136,7 +182,7 @@ export class EnemyManager {
         continue;
       }
 
-      // Aggressive pursuit steering toward player
+      // Blend gentle patrol orbit with pursuit steering based on level
       const dxp = playerPos.x - e.position.x;
       const dyp = playerPos.y - e.position.y;
       const dzp = playerPos.z - e.position.z;
@@ -144,18 +190,20 @@ export class EnemyManager {
 
       const desiredYaw = Math.atan2(dxp, dyp);
       const yawErr = shortestAngleDelta(e.yaw, desiredYaw);
-      const turnCmd = clamp(yawErr * 1.4, -1, 1);
+      const orbitBias = (i % 2 === 0 ? 0.38 : -0.38) * (1 - pursuitWeight);
+      const turnCmd = clamp(yawErr * 1.25 * pursuitWeight + orbitBias, -1, 1);
 
-      e.yaw = wrapAngle(e.yaw + turnCmd * e.turnRate * dt);
+      e.yaw = wrapAngle(e.yaw + turnCmd * e.turnRate * turnScale * dt);
       e.roll = expLerp(e.roll, turnCmd * 0.65, 4.5, dt);
 
       const desiredPitch = clamp(dzp / Math.max(120, distToPlayer), -0.35, 0.35);
       e.pitch = expLerp(e.pitch, desiredPitch, 2.5, dt);
 
       const cosP = Math.cos(e.pitch);
-      e.position.x += Math.sin(e.yaw) * cosP * e.speed * dt;
-      e.position.y += Math.cos(e.yaw) * cosP * e.speed * dt;
-      e.position.z = clamp(e.position.z + Math.sin(e.pitch) * e.speed * dt, 45, 320);
+      const spd = e.speed * this.levelSpeedMul;
+      e.position.x += Math.sin(e.yaw) * cosP * spd * dt;
+      e.position.y += Math.cos(e.yaw) * cosP * spd * dt;
+      e.position.z = clamp(e.position.z + Math.sin(e.pitch) * spd * dt, 45, 320);
 
       // Re-center if drifted too far from player
       if (distToPlayer > 2200) {
@@ -163,17 +211,19 @@ export class EnemyManager {
         continue;
       }
 
-      // Fire twin homing missiles when aligned & in combat range
+      // Fire twin homing missiles when aligned, in range, and global salvo gap has elapsed
       e.missileCooldown -= dt;
       if (
         playerActive &&
         e.missileCooldown <= 0 &&
-        distToPlayer > 220 &&
-        distToPlayer < 1050 &&
-        Math.abs(yawErr) < 0.75 &&
-        missiles.getActiveEnemyMissileCount() === 0
+        this.globalSalvoCooldown <= 0 &&
+        distToPlayer > 280 &&
+        distToPlayer < 1000 &&
+        Math.abs(yawErr) < 0.48 &&
+        activeEnemyMissiles === 0
       ) {
-        e.missileCooldown = 7.5 + Math.random() * 3.5;
+        e.missileCooldown = 9.0 + Math.random() * 4.0;
+        this.globalSalvoCooldown = salvoGap;
         missiles.launchEnemyTwinSalvo(e.position, playerPos);
         onEnemyFiredMissile();
       }
@@ -206,8 +256,10 @@ export class EnemyManager {
   collectRenderables(
     camera: CameraState,
     out: RenderableItem[],
-    width = 640,
-    height = 360
+    width = 384,
+    height = 216,
+    timeSec = 0,
+    depthBuffer?: Float32Array
   ): void {
     for (let i = 0; i < this.enemies.length; i++) {
       const e = this.enemies[i];
@@ -216,8 +268,14 @@ export class EnemyManager {
       const proj = projectPoint(e.position, camera, { width, height });
       if (!proj.visible) continue;
 
+      if (depthBuffer) {
+        const px = Math.min(width - 1, Math.max(0, Math.round(proj.screenX)));
+        const py = Math.min(height - 1, Math.max(0, Math.round(proj.screenY)));
+        if (proj.depth > depthBuffer[py * width + px] + 18) continue;
+      }
+
       const relativeYaw = wrapAngle(e.yaw - camera.yaw);
-      const renderScale = proj.scale * 0.88;
+      const renderScale = proj.scale * 1.0;
 
       out.push({
         depth: proj.depth,
@@ -231,6 +289,8 @@ export class EnemyManager {
             aircraftPitch: e.pitch,
             aircraftRoll: e.roll,
             cameraRoll: camera.roll,
+            flameLevel: 1,
+            flameTime: timeSec + i * 0.37,
           });
         },
       });

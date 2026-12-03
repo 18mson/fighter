@@ -1,0 +1,256 @@
+import type { ParticleSystem } from '../effects/ParticleSystem';
+import type { CanvasRenderer } from '../engine/CanvasRenderer';
+import { DepthSorter } from '../engine/DepthSorter';
+import { projectPoint, setProjectionViewport } from '../engine/Projection';
+import type { SpriteStackRenderer } from '../engine/SpriteStack';
+import type { Aircraft } from '../entities/Aircraft';
+import type { EjectionSequence } from '../entities/EjectionSequence';
+import type { EnemyManager } from '../entities/EnemyManager';
+import type { IncomingMissileStatus, MissileSystem } from '../entities/MissileSystem';
+import type { ProjectileSystem } from '../entities/ProjectileSystem';
+import type { WreckSystem } from '../entities/WreckSystem';
+import type { CameraMode, CameraState, RenderableItem } from '../types';
+import type { CockpitRadarBlip, HUD } from '../ui/HUD';
+import type { World } from '../world/World';
+import { renderCloudFogOverlay } from './AtmosphereRenderer';
+import { RenderProfiler, type ProfilerSnapshot } from './RenderProfiler';
+import { TerrainRaycaster } from './TerrainRaycaster';
+
+export interface RenderSceneInput {
+  camera: CameraState;
+  cameraMode: CameraMode;
+  world: World;
+  aircraft: Aircraft;
+  enemies: EnemyManager;
+  projectiles: ProjectileSystem;
+  missiles: MissileSystem;
+  wrecks: WreckSystem;
+  particles: ParticleSystem;
+  ejection: EjectionSequence;
+  spriteRenderer: SpriteStackRenderer;
+  hud: HUD;
+  lockTargetIdx: number;
+  lockProgress: number;
+  incoming: IncomingMissileStatus;
+  ringSmooth: number;
+  evadeReady: boolean;
+  showGrid: boolean;
+  showSliceDebug: boolean;
+  shakeIntensity: number;
+  cockpitOptions?: {
+    maxHealth: number;
+    level: number;
+    killsInLevel: number;
+    killsRequired: number;
+    empUnlocked: boolean;
+    empCooldown: number;
+    repairUnlocked: boolean;
+    repairCooldown: number;
+  };
+}
+
+export class RenderPipeline {
+  private readonly depthSorter = new DepthSorter();
+  private readonly profiler = new RenderProfiler();
+  readonly terrainRaycaster = new TerrainRaycaster();
+  private readonly renderables: RenderableItem[] = [];
+  private visibleObjectsCount = 0;
+
+  getVisibleObjectsCount(): number {
+    return this.visibleObjectsCount;
+  }
+
+  getProfilerSnapshot(): ProfilerSnapshot {
+    return this.profiler.getSnapshot();
+  }
+
+  render(renderer: CanvasRenderer, scene: RenderSceneInput): void {
+    const startMs = performance.now();
+    const ctx = renderer.context;
+    const width = renderer.internalWidth;
+    const height = renderer.internalHeight;
+    setProjectionViewport(width, height);
+
+    const camera: CameraState =
+      renderer.focalScale === 1
+        ? scene.camera
+        : { ...scene.camera, focalLength: scene.camera.focalLength * renderer.focalScale };
+    const { cameraMode, world } = scene;
+
+    // Pass 1: Per-pixel Sky, Ocean, Shoreline Foam & Continuous Terrain Raycaster
+    const terrainStartMs = performance.now();
+    const shakeX =
+      scene.shakeIntensity > 0.05
+        ? Math.round((Math.random() - 0.5) * scene.shakeIntensity * 2)
+        : 0;
+    const shakeY =
+      scene.shakeIntensity > 0.05
+        ? Math.round((Math.random() - 0.5) * scene.shakeIntensity * 2)
+        : 0;
+
+    world.renderPixelWorld(renderer.pixelBuffer, camera, renderer.quality, this.terrainRaycaster);
+    renderer.flushPixelBuffer(shakeX, shakeY);
+
+    ctx.save();
+    if (shakeX !== 0 || shakeY !== 0) {
+      ctx.translate(shakeX, shakeY);
+    }
+
+    if (scene.showGrid) {
+      this.renderDebugGrid(ctx, camera);
+    }
+    const terrainMs = performance.now() - terrainStartMs;
+
+    // Pass 2: Depth-sorted 2.5D scene (Clouds, Entities, Particles)
+    const spritesStartMs = performance.now();
+    this.renderables.length = 0;
+    const depthBuf = this.terrainRaycaster.depthBuffer;
+    world.collectRenderables(camera, this.renderables, width, height, depthBuf);
+    scene.enemies.collectRenderables(camera, this.renderables, width, height, world.time, depthBuf);
+    scene.projectiles.collectRenderables(camera, this.renderables, width, height, depthBuf);
+    scene.missiles.collectRenderables(camera, this.renderables, width, height, depthBuf);
+    scene.wrecks.collectRenderables(
+      camera,
+      scene.spriteRenderer,
+      scene.enemies.getSpriteRenderer(),
+      this.renderables,
+      width,
+      height,
+      depthBuf
+    );
+    if (scene.ejection.isActive()) {
+      scene.ejection.collectRenderables(
+        camera,
+        camera.yaw,
+        scene.spriteRenderer,
+        this.renderables,
+        world.time,
+        depthBuf,
+        (x, y) => world.getGroundHeightAt(x, y),
+        width,
+        height
+      );
+    } else {
+      scene.aircraft.collectRenderables(
+        camera,
+        cameraMode,
+        scene.spriteRenderer,
+        (x, y) => world.getGroundHeightAt(x, y),
+        this.renderables,
+        scene.showSliceDebug,
+        world.time,
+        depthBuf
+      );
+    }
+    scene.particles.collectRenderables(camera, this.renderables, width, height, depthBuf);
+
+    const sortStart = performance.now();
+    this.depthSorter.clear();
+    for (let i = 0; i < this.renderables.length; i++) {
+      this.depthSorter.add(this.renderables[i]);
+    }
+    this.visibleObjectsCount = this.depthSorter.flush(ctx);
+    const sortMs = performance.now() - sortStart;
+    const spritesMs = performance.now() - spritesStartMs;
+
+    // Pass 3 & 4: Reticles, Edge indicators, Evasion rings, Cloud immersion fog
+    const postStartMs = performance.now();
+    if (!scene.ejection.isActive()) {
+      scene.hud.renderEnemyEdgeMarkers(ctx, camera, scene.enemies.getEnemies());
+    }
+    if (!scene.ejection.isActive() && scene.lockTargetIdx >= 0 && scene.lockProgress > 0) {
+      const targetEnemy = scene.enemies.getEnemies()[scene.lockTargetIdx];
+      if (targetEnemy && targetEnemy.alive) {
+        scene.hud.renderLockReticle(ctx, camera, targetEnemy.position, scene.lockProgress);
+      }
+    }
+
+    if (!scene.ejection.isActive() && scene.incoming.ringVisible) {
+      scene.hud.renderEvasionRings(
+        ctx,
+        camera,
+        cameraMode,
+        scene.aircraft.state.position,
+        scene.incoming,
+        scene.ringSmooth,
+        performance.now() * 0.001,
+        scene.evadeReady
+      );
+    }
+
+    const immersion = world.getCloudImmersion(camera.position);
+    renderCloudFogOverlay(ctx, immersion, world.getAtmosphere(), width, height);
+    const postMs = performance.now() - postStartMs;
+
+    // Pass 5: Cockpit overlay (only when pilot is in cockpit & not in rescue cutscene)
+    const hudStartMs = performance.now();
+    if (cameraMode === 'cockpit' && !scene.ejection.isActive()) {
+      const blips: CockpitRadarBlip[] = [];
+      const pPos = scene.aircraft.state.position;
+      for (const e of scene.enemies.getEnemies()) {
+        if (!e.alive) continue;
+        blips.push({ dx: e.position.x - pPos.x, dy: e.position.y - pPos.y, kind: 'enemy' });
+      }
+      for (const mp of scene.missiles.getEnemyMissilePositions()) {
+        blips.push({ dx: mp.x - pPos.x, dy: mp.y - pPos.y, kind: 'missile' });
+      }
+      scene.hud.renderCockpitOverlay(
+        ctx,
+        camera,
+        scene.aircraft.state,
+        scene.cockpitOptions
+          ? {
+              ...scene.cockpitOptions,
+              incomingCount: scene.incoming.count,
+              blips,
+            }
+          : undefined
+      );
+    }
+    const hudMs = performance.now() - hudStartMs;
+
+    ctx.restore();
+
+    // Pass 6: Present buffer to display canvas
+    renderer.present();
+
+    const totalMs = performance.now() - startMs;
+    this.profiler.recordFrame(
+      totalMs,
+      sortMs,
+      this.visibleObjectsCount,
+      terrainMs,
+      spritesMs,
+      postMs,
+      hudMs
+    );
+  }
+
+  private renderDebugGrid(ctx: CanvasRenderingContext2D, cam: CameraState): void {
+    ctx.save();
+    ctx.strokeStyle = 'rgba(251, 191, 36, 0.35)';
+    ctx.lineWidth = 1;
+
+    const step = 120;
+    const extent = 600;
+    for (let i = -extent; i <= extent; i += step) {
+      const p1 = projectPoint({ x: i, y: -extent, z: 0 }, cam);
+      const p2 = projectPoint({ x: i, y: extent, z: 0 }, cam);
+      if (p1.visible && p2.visible) {
+        ctx.beginPath();
+        ctx.moveTo(p1.screenX, p1.screenY);
+        ctx.lineTo(p2.screenX, p2.screenY);
+        ctx.stroke();
+      }
+      const p3 = projectPoint({ x: -extent, y: i, z: 0 }, cam);
+      const p4 = projectPoint({ x: extent, y: i, z: 0 }, cam);
+      if (p3.visible && p4.visible) {
+        ctx.beginPath();
+        ctx.moveTo(p3.screenX, p3.screenY);
+        ctx.lineTo(p4.screenX, p4.screenY);
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
+  }
+}

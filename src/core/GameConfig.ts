@@ -1,11 +1,25 @@
+export type QualityPreset = 'low' | 'medium' | 'high';
+
+export const QUALITY_HEIGHTS: Record<QualityPreset, number> = {
+  low: 180,
+  medium: 216,
+  high: 270,
+};
+
+export const QUALITY_VIEW_DISTANCE: Record<QualityPreset, number> = {
+  low: 4200,
+  medium: 6400,
+  high: 8000,
+};
+
 export const GAME_CONFIG = {
-  INTERNAL_WIDTH: 640,
-  INTERNAL_HEIGHT: 360,
+  INTERNAL_WIDTH: 384,
+  INTERNAL_HEIGHT: 216,
   FIXED_DT: 1 / 60,
   MAX_FRAME_DELTA: 0.1,
   NEAR_PLANE: 8,
-  FAR_PLANE: 4200,
-  DEFAULT_FOCAL_LENGTH: 340,
+  FAR_PLANE: 7200,
+  DEFAULT_FOCAL_LENGTH: 204,
   DEFAULT_ISLAND_SEED: 421337,
   WATER_LEVEL: 0,
   MIN_ALTITUDE: 10,

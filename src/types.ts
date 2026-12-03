@@ -20,6 +20,7 @@ export interface AircraftState {
   altitudeAboveGround: number;
   barrelRollTimer: number;
   barrelRollDuration: number;
+  barrelRollDir: 1 | -1;
 }
 
 export interface CameraState {

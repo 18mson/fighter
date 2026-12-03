@@ -25,9 +25,9 @@ export class ProjectileSystem {
     }
   }
 
-  tryFire(aircraft: AircraftState): boolean {
+  tryFire(aircraft: AircraftState, cooldownMul = 1, spreadShot = false): boolean {
     if (this.cooldown > 0) return false;
-    this.cooldown = 0.14;
+    this.cooldown = 0.14 * cooldownMul;
 
     const sinYaw = Math.sin(aircraft.yaw);
     const cosYaw = Math.cos(aircraft.yaw);
@@ -35,11 +35,12 @@ export class ProjectileSystem {
     const sinPitch = Math.sin(aircraft.pitch);
     const speed = aircraft.speed + 520;
 
-    // Right vector for twin wing-mounted cannons
+    // Right vector for twin wing-mounted cannons (+ optional center bolt)
     const rightX = cosYaw;
     const rightY = -sinYaw;
+    const sides = spreadShot ? [-1, 0, 1] : [-1, 1];
 
-    for (const side of [-1, 1]) {
+    for (const side of sides) {
       this.spawn(
         {
           x: aircraft.position.x + sinYaw * 14 + rightX * side * 12,
@@ -95,8 +96,9 @@ export class ProjectileSystem {
   collectRenderables(
     camera: CameraState,
     out: RenderableItem[],
-    width = 640,
-    height = 360
+    width = 384,
+    height = 216,
+    depthBuffer?: Float32Array
   ): void {
     for (let i = 0; i < this.pool.length; i++) {
       const p = this.pool[i];
@@ -104,6 +106,12 @@ export class ProjectileSystem {
 
       const proj = projectPoint(p.position, camera, { width, height });
       if (!proj.visible) continue;
+
+      if (depthBuffer) {
+        const px = Math.min(width - 1, Math.max(0, Math.round(proj.screenX)));
+        const py = Math.min(height - 1, Math.max(0, Math.round(proj.screenY)));
+        if (proj.depth > depthBuffer[py * width + px] + 10) continue;
+      }
 
       const size = Math.max(2, Math.round(3.5 * proj.scale));
       out.push({

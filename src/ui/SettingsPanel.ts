@@ -1,3 +1,4 @@
+import type { QualityPreset } from '../core/GameConfig';
 import type { WeatherMode } from '../world/Ocean';
 
 export interface GameSettings {
@@ -5,6 +6,7 @@ export interface GameSettings {
   weather: WeatherMode;
   cloudCount: number;
   bestScore: number;
+  quality: QualityPreset;
 }
 
 const STORAGE_KEY = 'fighter_settings_v1';
@@ -14,6 +16,7 @@ const DEFAULT_SETTINGS: GameSettings = {
   weather: 'daylight',
   cloudCount: 30,
   bestScore: 0,
+  quality: 'medium',
 };
 
 export function loadSettings(): GameSettings {
@@ -26,6 +29,7 @@ export function loadSettings(): GameSettings {
       weather:
         parsed.weather === 'daylight' ||
         parsed.weather === 'sunset' ||
+        parsed.weather === 'overcast' ||
         parsed.weather === 'storm'
           ? parsed.weather
           : DEFAULT_SETTINGS.weather,
@@ -34,6 +38,10 @@ export function loadSettings(): GameSettings {
           ? Math.max(6, Math.min(60, parsed.cloudCount))
           : DEFAULT_SETTINGS.cloudCount,
       bestScore: typeof parsed.bestScore === 'number' ? Math.max(0, parsed.bestScore) : 0,
+      quality:
+        parsed.quality === 'low' || parsed.quality === 'medium' || parsed.quality === 'high'
+          ? parsed.quality
+          : DEFAULT_SETTINGS.quality,
     };
   } catch {
     return { ...DEFAULT_SETTINGS };

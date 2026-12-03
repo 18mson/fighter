@@ -3,7 +3,7 @@ import type { CameraRig } from './Camera';
 
 export class OverheadCamera implements CameraRig {
   distance = 45;
-  heightOffset = 215;
+  heightOffset = 195;
   pitch = -1.28;
 
   computeTarget(aircraft: AircraftState): CameraState {
@@ -19,7 +19,7 @@ export class OverheadCamera implements CameraRig {
       yaw: aircraft.yaw,
       pitch: this.pitch,
       roll: 0,
-      focalLength: 350,
+      focalLength: 210,
     };
   }
 }

@@ -13,23 +13,25 @@ export interface FlightInput {
 export function createInitialAircraftState(): AircraftState {
   return {
     position: { x: 0, y: -480, z: 95 },
-    velocity: { x: 0, y: 135, z: 0 },
+    velocity: { x: 0, y: GAME_CONFIG.BASE_MAX_SPEED, z: 0 },
     yaw: 0,
     pitch: -0.05,
     roll: 0,
-    speed: 135,
-    throttle: 0.52,
+    speed: GAME_CONFIG.BASE_MAX_SPEED,
+    throttle: 1.0,
     boost: 1.0,
     isBoosting: false,
     health: 100,
     altitudeAboveGround: 95,
     barrelRollTimer: 0,
     barrelRollDuration: 0.65,
+    barrelRollDir: 1,
   };
 }
 
-export function triggerBarrelRoll(state: AircraftState): boolean {
+export function triggerBarrelRoll(state: AircraftState, yawInput = 0): boolean {
   if (state.barrelRollTimer > 0) return false;
+  state.barrelRollDir = yawInput < 0 ? -1 : 1;
   state.barrelRollTimer = state.barrelRollDuration;
   return true;
 }
@@ -42,27 +44,23 @@ export function stepAircraftPhysics(
   state: AircraftState,
   input: FlightInput,
   dt: number,
-  getGroundHeight: (x: number, y: number) => number = () => 0
+  getGroundHeight: (x: number, y: number) => number = () => 0,
+  speedMul = 1,
+  boostRegenMul = 1
 ): PhysicsStepResult {
-  state.throttle = clamp(
-    state.throttle + input.throttleDelta * GAME_CONFIG.THROTTLE_RATE * dt,
-    0,
-    1
-  );
+  state.throttle = 1.0;
 
   const canBoost = input.boostPressed && state.boost > 0.04;
   state.isBoosting = canBoost;
   if (canBoost) {
     state.boost = clamp(state.boost - 0.34 * dt, 0, 1);
   } else {
-    state.boost = clamp(state.boost + 0.16 * dt, 0, 1);
+    state.boost = clamp(state.boost + 0.16 * boostRegenMul * dt, 0, 1);
   }
 
-  let targetSpeed = lerp(
-    GAME_CONFIG.BASE_MIN_SPEED,
-    GAME_CONFIG.BASE_MAX_SPEED,
-    state.throttle
-  );
+  let targetSpeed =
+    lerp(GAME_CONFIG.BASE_MIN_SPEED, GAME_CONFIG.BASE_MAX_SPEED, state.throttle) *
+    speedMul;
   if (state.isBoosting) {
     targetSpeed *= GAME_CONFIG.BOOST_MULTIPLIER;
   } else if (input.brakePressed) {
@@ -77,8 +75,8 @@ export function stepAircraftPhysics(
   if (state.barrelRollTimer > 0) {
     state.barrelRollTimer = Math.max(0, state.barrelRollTimer - dt);
     const progress = 1 - state.barrelRollTimer / state.barrelRollDuration;
-    // Flip sideways to the right 0 -> 360 deg while continuing straight forward
-    state.roll = wrapAngle(progress * Math.PI * 2);
+    // Flip sideways left (-1) when turning left, or right (+1) when straight/turning right
+    state.roll = wrapAngle(state.barrelRollDir * progress * Math.PI * 2);
   } else {
     state.yaw = wrapAngle(state.yaw + yawInput * GAME_CONFIG.YAW_RATE * dt);
     const targetRoll = yawInput * GAME_CONFIG.MAX_BANK;

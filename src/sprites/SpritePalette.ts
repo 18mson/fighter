@@ -13,31 +13,31 @@ export interface AircraftPalette {
 }
 
 export const AIRCRAFT_PALETTE: AircraftPalette = {
-  hullLight: '#e2e8f0',
-  hullMid: '#94a3b8',
-  hullDark: '#475569',
-  hullShadow: '#334155',
-  accentRed: '#ef4444',
-  accentOrange: '#f97316',
-  canopyHighlight: '#bae6fd',
-  canopyMain: '#38bdf8',
-  canopyDark: '#0369a1',
-  engineDark: '#1e293b',
-  engineRim: '#64748b',
+  hullLight: '#7b8696',
+  hullMid: '#4c5563',
+  hullDark: '#2b313d',
+  hullShadow: '#1a1e26',
+  accentRed: '#d94816',
+  accentOrange: '#ff6a1a',
+  canopyHighlight: '#b8f2ff',
+  canopyMain: '#47b8c9',
+  canopyDark: '#1c5666',
+  engineDark: '#14171f',
+  engineRim: '#5c6675',
 };
 
 export const ENEMY_PALETTE: AircraftPalette = {
-  hullLight: '#52525b',
-  hullMid: '#3f3f46',
-  hullDark: '#27272a',
-  hullShadow: '#18181b',
+  hullLight: '#8c6142',
+  hullMid: '#633c24',
+  hullDark: '#3d2215',
+  hullShadow: '#24130c',
   accentRed: '#dc2626',
-  accentOrange: '#fbbf24',
+  accentOrange: '#f59e0b',
   canopyHighlight: '#fef08a',
-  canopyMain: '#f59e0b',
+  canopyMain: '#fbbf24',
   canopyDark: '#b45309',
-  engineDark: '#09090b',
-  engineRim: '#52525b',
+  engineDark: '#120e0c',
+  engineRim: '#57534e',
 };
 
 export const TERRAIN_PALETTE = {

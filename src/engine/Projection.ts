@@ -8,6 +8,18 @@ export interface ProjectionOptions {
   farPlane?: number;
 }
 
+let activeViewportWidth: number = GAME_CONFIG.INTERNAL_WIDTH;
+let activeViewportHeight: number = GAME_CONFIG.INTERNAL_HEIGHT;
+
+export function setProjectionViewport(width: number, height: number): void {
+  activeViewportWidth = Math.max(1, width);
+  activeViewportHeight = Math.max(1, height);
+}
+
+export function getProjectionViewport(): { width: number; height: number } {
+  return { width: activeViewportWidth, height: activeViewportHeight };
+}
+
 export function worldToCameraSpace(
   point: Vector3,
   camera: CameraState
@@ -41,8 +53,8 @@ export function projectPoint(
   camera: CameraState,
   options: ProjectionOptions = {}
 ): ProjectedPoint {
-  const width = options.width ?? GAME_CONFIG.INTERNAL_WIDTH;
-  const height = options.height ?? GAME_CONFIG.INTERNAL_HEIGHT;
+  const width = options.width ?? activeViewportWidth;
+  const height = options.height ?? activeViewportHeight;
   const nearPlane = options.nearPlane ?? GAME_CONFIG.NEAR_PLANE;
   const farPlane = options.farPlane ?? GAME_CONFIG.FAR_PLANE;
 

@@ -96,6 +96,28 @@ export class ParticleSystem {
     }
   }
 
+  /** Thin vapor puff / ring emitted during high-speed departure climb. */
+  emitDepartureVapor(center: Vector3, yaw: number): void {
+    const sinY = Math.sin(yaw);
+    const cosY = Math.cos(yaw);
+    const tail = {
+      x: center.x - sinY * 14,
+      y: center.y - cosY * 14,
+      z: center.z - 0.5,
+    };
+    this.spawn(
+      tail,
+      {
+        x: -sinY * 18 + (Math.random() - 0.5) * 8,
+        y: -cosY * 18 + (Math.random() - 0.5) * 8,
+        z: (Math.random() - 0.5) * 6,
+      },
+      0.34,
+      2.6,
+      Math.random() > 0.45 ? '#e2e8f0' : '#bae6fd'
+    );
+  }
+
   private spawn(
     position: Vector3,
     velocity: Vector3,
@@ -137,29 +159,25 @@ export class ParticleSystem {
       const fwdY = cosYaw * cosPitch;
       const fwdZ = sinPitch;
 
-      // Engine exhaust behind aircraft along its 3D tail axis
+      // Engine exhaust behind aircraft (subtle heat puff on afterburner; 3D flames handle core glow)
       const exhaustPos: Vector3 = {
         x: aircraft.position.x - fwdX * 16,
         y: aircraft.position.y - fwdY * 16,
         z: aircraft.position.z - fwdZ * 16 + 2,
       };
-      const exhaustColor = aircraft.isBoosting
-        ? Math.random() > 0.4
-          ? '#fbbf24'
-          : '#f97316'
-        : '#cbd5e1';
-
-      this.spawn(
-        exhaustPos,
-        {
-          x: -fwdX * 14 + (Math.random() - 0.5) * 6,
-          y: -fwdY * 14 + (Math.random() - 0.5) * 6,
-          z: -fwdZ * 14 + (Math.random() - 0.5) * 4,
-        },
-        aircraft.isBoosting ? 0.28 : 0.42,
-        aircraft.isBoosting ? 3.5 : 2.5,
-        exhaustColor
-      );
+      if (aircraft.isBoosting && Math.random() > 0.35) {
+        this.spawn(
+          exhaustPos,
+          {
+            x: -fwdX * 14 + (Math.random() - 0.5) * 6,
+            y: -fwdY * 14 + (Math.random() - 0.5) * 6,
+            z: -fwdZ * 14 + (Math.random() - 0.5) * 4,
+          },
+          0.2,
+          2.0,
+          '#e2e8f0'
+        );
+      }
 
       // Visible airframe damage starting at <= 50% HP, heavy fire & black smoke at <= 20% HP
       if (aircraft.health <= 20) {
@@ -216,8 +234,9 @@ export class ParticleSystem {
   collectRenderables(
     camera: CameraState,
     out: RenderableItem[],
-    width = 640,
-    height = 360
+    width = 384,
+    height = 216,
+    depthBuffer?: Float32Array
   ): void {
     for (let i = 0; i < this.pool.length; i++) {
       const p = this.pool[i];
@@ -226,15 +245,20 @@ export class ParticleSystem {
       const proj = projectPoint(p.position, camera, { width, height });
       if (!proj.visible) continue;
 
+      if (depthBuffer) {
+        const px = Math.min(width - 1, Math.max(0, Math.round(proj.screenX)));
+        const py = Math.min(height - 1, Math.max(0, Math.round(proj.screenY)));
+        if (proj.depth > depthBuffer[py * width + px] + 10) continue;
+      }
+
       const pxSize = Math.max(1, Math.round(p.size * proj.scale));
-      const alpha = Math.max(0.08, p.life / p.maxLife);
+      const lifeRatio = p.life / p.maxLife;
       const color = p.color;
 
       out.push({
         depth: proj.depth,
         draw: (ctx) => {
-          ctx.save();
-          ctx.globalAlpha = alpha;
+          if (lifeRatio < 0.35 && (i & 1) === 1) return;
           ctx.fillStyle = color;
           ctx.fillRect(
             Math.round(proj.screenX - pxSize * 0.5),
@@ -242,7 +266,6 @@ export class ParticleSystem {
             pxSize,
             pxSize
           );
-          ctx.restore();
         },
       });
     }

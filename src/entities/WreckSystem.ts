@@ -109,8 +109,9 @@ export class WreckSystem {
     playerSprite: SpriteStackRenderer,
     enemySprite: SpriteStackRenderer,
     out: RenderableItem[],
-    width = 640,
-    height = 360
+    width = 384,
+    height = 216,
+    depthBuffer?: Float32Array
   ): void {
     for (let i = 0; i < this.pool.length; i++) {
       const w = this.pool[i];
@@ -119,9 +120,15 @@ export class WreckSystem {
       const proj = projectPoint(w.position, camera, { width, height });
       if (!proj.visible) continue;
 
+      if (depthBuffer) {
+        const px = Math.min(width - 1, Math.max(0, Math.round(proj.screenX)));
+        const py = Math.min(height - 1, Math.max(0, Math.round(proj.screenY)));
+        if (proj.depth > depthBuffer[py * width + px] + 16) continue;
+      }
+
       const renderer = w.isEnemy ? enemySprite : playerSprite;
       const relativeYaw = wrapAngle(w.yaw - camera.yaw);
-      const renderScale = proj.scale * 0.88;
+      const renderScale = proj.scale * 1.0;
 
       out.push({
         depth: proj.depth,
