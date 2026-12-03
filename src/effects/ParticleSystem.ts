@@ -1,0 +1,186 @@
+import { projectPoint } from '../engine/Projection';
+import type { AircraftState, CameraState, RenderableItem, Vector3 } from '../types';
+
+interface Particle {
+  active: boolean;
+  position: Vector3;
+  velocity: Vector3;
+  life: number;
+  maxLife: number;
+  size: number;
+  color: string;
+}
+
+const MAX_PARTICLES = 240;
+
+export class ParticleSystem {
+  private readonly pool: Particle[] = [];
+  private emitTimer = 0;
+
+  constructor() {
+    for (let i = 0; i < MAX_PARTICLES; i++) {
+      this.pool.push({
+        active: false,
+        position: { x: 0, y: 0, z: 0 },
+        velocity: { x: 0, y: 0, z: 0 },
+        life: 0,
+        maxLife: 1,
+        size: 2,
+        color: '#ffffff',
+      });
+    }
+  }
+
+  emitExplosion(center: Vector3, count = 26): void {
+    const colors = ['#fef08a', '#fbbf24', '#f97316', '#ef4444', '#475569'];
+    for (let i = 0; i < count; i++) {
+      const angle = Math.random() * Math.PI * 2;
+      const spd = 28 + Math.random() * 95;
+      this.spawn(
+        { ...center },
+        {
+          x: Math.cos(angle) * spd,
+          y: Math.sin(angle) * spd,
+          z: (Math.random() - 0.35) * 90,
+        },
+        0.35 + Math.random() * 0.45,
+        3 + Math.random() * 4,
+        colors[i % colors.length]
+      );
+    }
+  }
+
+  private spawn(
+    position: Vector3,
+    velocity: Vector3,
+    maxLife: number,
+    size: number,
+    color: string
+  ): void {
+    for (let i = 0; i < this.pool.length; i++) {
+      const p = this.pool[i];
+      if (!p.active) {
+        p.active = true;
+        p.position.x = position.x;
+        p.position.y = position.y;
+        p.position.z = position.z;
+        p.velocity.x = velocity.x;
+        p.velocity.y = velocity.y;
+        p.velocity.z = velocity.z;
+        p.life = maxLife;
+        p.maxLife = maxLife;
+        p.size = size;
+        p.color = color;
+        return;
+      }
+    }
+  }
+
+  update(aircraft: AircraftState, dt: number, groundHeight: number): void {
+    this.emitTimer += dt;
+    const emitInterval = aircraft.isBoosting ? 0.02 : 0.045;
+
+    if (this.emitTimer >= emitInterval) {
+      this.emitTimer = 0;
+      const sinYaw = Math.sin(aircraft.yaw);
+      const cosYaw = Math.cos(aircraft.yaw);
+      const cosPitch = Math.cos(aircraft.pitch);
+      const sinPitch = Math.sin(aircraft.pitch);
+
+      const fwdX = sinYaw * cosPitch;
+      const fwdY = cosYaw * cosPitch;
+      const fwdZ = sinPitch;
+
+      // Engine exhaust behind aircraft along its 3D tail axis
+      const exhaustPos: Vector3 = {
+        x: aircraft.position.x - fwdX * 16,
+        y: aircraft.position.y - fwdY * 16,
+        z: aircraft.position.z - fwdZ * 16 + 2,
+      };
+      const exhaustColor = aircraft.isBoosting
+        ? Math.random() > 0.4
+          ? '#fbbf24'
+          : '#f97316'
+        : '#cbd5e1';
+
+      this.spawn(
+        exhaustPos,
+        {
+          x: -fwdX * 14 + (Math.random() - 0.5) * 6,
+          y: -fwdY * 14 + (Math.random() - 0.5) * 6,
+          z: -fwdZ * 14 + (Math.random() - 0.5) * 4,
+        },
+        aircraft.isBoosting ? 0.28 : 0.42,
+        aircraft.isBoosting ? 3.5 : 2.5,
+        exhaustColor
+      );
+
+      // Water spray wake when flying low over ocean
+      if (groundHeight === 0 && aircraft.position.z < 26) {
+        this.spawn(
+          {
+            x: aircraft.position.x + (Math.random() - 0.5) * 14,
+            y: aircraft.position.y + (Math.random() - 0.5) * 14,
+            z: 1,
+          },
+          {
+            x: (Math.random() - 0.5) * 18,
+            y: (Math.random() - 0.5) * 18,
+            z: 10 + Math.random() * 12,
+          },
+          0.45,
+          3.5,
+          '#e0f2fe'
+        );
+      }
+    }
+
+    for (let i = 0; i < this.pool.length; i++) {
+      const p = this.pool[i];
+      if (!p.active) continue;
+      p.life -= dt;
+      if (p.life <= 0) {
+        p.active = false;
+        continue;
+      }
+      p.position.x += p.velocity.x * dt;
+      p.position.y += p.velocity.y * dt;
+      p.position.z += p.velocity.z * dt;
+    }
+  }
+
+  collectRenderables(
+    camera: CameraState,
+    out: RenderableItem[],
+    width = 640,
+    height = 360
+  ): void {
+    for (let i = 0; i < this.pool.length; i++) {
+      const p = this.pool[i];
+      if (!p.active) continue;
+
+      const proj = projectPoint(p.position, camera, { width, height });
+      if (!proj.visible) continue;
+
+      const pxSize = Math.max(1, Math.round(p.size * proj.scale));
+      const alpha = Math.max(0.08, p.life / p.maxLife);
+      const color = p.color;
+
+      out.push({
+        depth: proj.depth,
+        draw: (ctx) => {
+          ctx.save();
+          ctx.globalAlpha = alpha;
+          ctx.fillStyle = color;
+          ctx.fillRect(
+            Math.round(proj.screenX - pxSize * 0.5),
+            Math.round(proj.screenY - pxSize * 0.5),
+            pxSize,
+            pxSize
+          );
+          ctx.restore();
+        },
+      });
+    }
+  }
+}

@@ -1,0 +1,120 @@
+import { GAME_CONFIG } from '../core/GameConfig';
+import type { AircraftState } from '../types';
+import { clamp, expLerp, lerp, wrapAngle } from '../utils/MathUtils';
+
+export interface FlightInput {
+  throttleDelta: number; // -1 to +1
+  yawInput: number; // -1 (left) to +1 (right)
+  pitchInput: number; // -1 (down) to +1 (up)
+  boostPressed: boolean;
+  brakePressed: boolean;
+}
+
+export function createInitialAircraftState(): AircraftState {
+  return {
+    position: { x: 0, y: -480, z: 95 },
+    velocity: { x: 0, y: 135, z: 0 },
+    yaw: 0,
+    pitch: -0.05,
+    roll: 0,
+    speed: 135,
+    throttle: 0.52,
+    boost: 1.0,
+    isBoosting: false,
+    altitudeAboveGround: 95,
+  };
+}
+
+export interface PhysicsStepResult {
+  crashed: boolean;
+}
+
+export function stepAircraftPhysics(
+  state: AircraftState,
+  input: FlightInput,
+  dt: number,
+  getGroundHeight: (x: number, y: number) => number = () => 0
+): PhysicsStepResult {
+  state.throttle = clamp(
+    state.throttle + input.throttleDelta * GAME_CONFIG.THROTTLE_RATE * dt,
+    0,
+    1
+  );
+
+  const canBoost = input.boostPressed && state.boost > 0.04;
+  state.isBoosting = canBoost;
+  if (canBoost) {
+    state.boost = clamp(state.boost - 0.34 * dt, 0, 1);
+  } else {
+    state.boost = clamp(state.boost + 0.16 * dt, 0, 1);
+  }
+
+  let targetSpeed = lerp(
+    GAME_CONFIG.BASE_MIN_SPEED,
+    GAME_CONFIG.BASE_MAX_SPEED,
+    state.throttle
+  );
+  if (state.isBoosting) {
+    targetSpeed *= GAME_CONFIG.BOOST_MULTIPLIER;
+  } else if (input.brakePressed) {
+    targetSpeed *= 0.65;
+  }
+
+  state.speed = expLerp(state.speed, targetSpeed, GAME_CONFIG.ACCEL_RESPONSE, dt);
+
+  const yawInput = clamp(input.yawInput, -1, 1);
+  const pitchInput = clamp(input.pitchInput, -1, 1);
+
+  state.yaw = wrapAngle(state.yaw + yawInput * GAME_CONFIG.YAW_RATE * dt);
+
+  const targetRoll = yawInput * GAME_CONFIG.MAX_BANK;
+  state.roll = expLerp(state.roll, targetRoll, 5.5, dt);
+
+  if (Math.abs(pitchInput) > 0.01) {
+    state.pitch = clamp(
+      state.pitch + pitchInput * GAME_CONFIG.PITCH_RATE * dt,
+      -GAME_CONFIG.MAX_PITCH,
+      GAME_CONFIG.MAX_PITCH
+    );
+  } else {
+    // Gentle nose auto-leveling when no pitch input is held
+    state.pitch = expLerp(state.pitch, 0, 1.15, dt);
+  }
+
+  const cosPitch = Math.cos(state.pitch);
+  state.velocity.x = Math.sin(state.yaw) * cosPitch * state.speed;
+  state.velocity.y = Math.cos(state.yaw) * cosPitch * state.speed;
+  state.velocity.z = Math.sin(state.pitch) * state.speed;
+
+  state.position.x += state.velocity.x * dt;
+  state.position.y += state.velocity.y * dt;
+  state.position.z += state.velocity.z * dt;
+
+  const groundHeight = getGroundHeight(state.position.x, state.position.y);
+  const minSafeZ = groundHeight + GAME_CONFIG.MIN_ALTITUDE;
+  let crashed = false;
+
+  if (groundHeight > 0 && state.position.z <= groundHeight + 2) {
+    // Collided with island cliff or ground
+    crashed = true;
+    state.position.z = groundHeight + 2;
+  } else if (groundHeight === 0 && state.position.z <= 3 && state.pitch < -0.25) {
+    // Steep dive into water
+    crashed = true;
+    state.position.z = 3;
+  } else if (state.position.z < minSafeZ) {
+    // Gentle low-altitude skim above water or sloping beach
+    state.position.z = expLerp(state.position.z, minSafeZ, 12, dt);
+    if (state.pitch < 0.04) {
+      state.pitch = expLerp(state.pitch, 0.06, 10, dt);
+    }
+  } else if (state.position.z > GAME_CONFIG.MAX_ALTITUDE) {
+    state.position.z = GAME_CONFIG.MAX_ALTITUDE;
+    if (state.pitch > 0) {
+      state.pitch = expLerp(state.pitch, 0, 8, dt);
+    }
+  }
+
+  state.altitudeAboveGround = Math.max(0, state.position.z - groundHeight);
+  return { crashed };
+}

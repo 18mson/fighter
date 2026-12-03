@@ -1,0 +1,96 @@
+import { GAME_CONFIG } from './GameConfig';
+
+export interface LoopStats {
+  fps: number;
+  frameTimeMs: number;
+  updateTimeMs: number;
+  renderTimeMs: number;
+}
+
+export class GameLoop {
+  private rafId: number | null = null;
+  private lastTimestamp = 0;
+  private accumulator = 0;
+  private running = false;
+
+  private fpsCounter = 0;
+  private fpsTimer = 0;
+  private currentFps = 60;
+  private lastFrameTimeMs = 16.67;
+  private lastUpdateTimeMs = 0;
+  private lastRenderTimeMs = 0;
+
+  private readonly fixedDt: number;
+  private readonly maxDelta: number;
+  private readonly onUpdate: (dt: number) => void;
+  private readonly onRender: () => void;
+
+  constructor(
+    onUpdate: (dt: number) => void,
+    onRender: () => void,
+    fixedDt = GAME_CONFIG.FIXED_DT,
+    maxDelta = GAME_CONFIG.MAX_FRAME_DELTA
+  ) {
+    this.onUpdate = onUpdate;
+    this.onRender = onRender;
+    this.fixedDt = fixedDt;
+    this.maxDelta = maxDelta;
+  }
+
+  start(): void {
+    if (this.running) return;
+    this.running = true;
+    this.lastTimestamp = performance.now();
+    this.accumulator = 0;
+    this.rafId = requestAnimationFrame(this.tick);
+  }
+
+  stop(): void {
+    this.running = false;
+    if (this.rafId !== null) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+  }
+
+  getStats(): LoopStats {
+    return {
+      fps: this.currentFps,
+      frameTimeMs: this.lastFrameTimeMs,
+      updateTimeMs: this.lastUpdateTimeMs,
+      renderTimeMs: this.lastRenderTimeMs,
+    };
+  }
+
+  private readonly tick = (timestamp: number): void => {
+    if (!this.running) return;
+
+    const rawDeltaSec = (timestamp - this.lastTimestamp) / 1000;
+    this.lastTimestamp = timestamp;
+    this.lastFrameTimeMs = rawDeltaSec * 1000;
+
+    const clampedDelta = Math.min(Math.max(rawDeltaSec, 0), this.maxDelta);
+    this.accumulator += clampedDelta;
+
+    const updateStart = performance.now();
+    while (this.accumulator >= this.fixedDt) {
+      this.onUpdate(this.fixedDt);
+      this.accumulator -= this.fixedDt;
+    }
+    this.lastUpdateTimeMs = performance.now() - updateStart;
+
+    const renderStart = performance.now();
+    this.onRender();
+    this.lastRenderTimeMs = performance.now() - renderStart;
+
+    this.fpsCounter++;
+    this.fpsTimer += rawDeltaSec;
+    if (this.fpsTimer >= 0.5) {
+      this.currentFps = Math.round(this.fpsCounter / this.fpsTimer);
+      this.fpsCounter = 0;
+      this.fpsTimer = 0;
+    }
+
+    this.rafId = requestAnimationFrame(this.tick);
+  };
+}
