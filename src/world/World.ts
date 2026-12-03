@@ -87,13 +87,13 @@ export class World {
     const offsetX = isOrigin ? 0 : (hash2D(sx, sy, this.seed + 23) - 0.5) * 320;
     const offsetY = isOrigin ? 0 : (hash2D(sx, sy, this.seed + 47) - 0.5) * 320;
     const size = isOrigin
-      ? 88
-      : Math.floor(54 + hash2D(sx, sy, this.seed + 89) * 34);
+      ? 168
+      : Math.floor(108 + hash2D(sx, sy, this.seed + 89) * 60);
 
     return new IslandTerrain(
       sectorSeed,
       size,
-      14,
+      7,
       sx * SECTOR_SIZE + offsetX,
       sy * SECTOR_SIZE + offsetY
     );

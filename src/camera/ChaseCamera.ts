@@ -11,6 +11,11 @@ export class ChaseCamera implements CameraRig {
     const sinYaw = Math.sin(aircraft.yaw);
     const cosYaw = Math.cos(aircraft.yaw);
 
+    const camRoll =
+      aircraft.barrelRollTimer > 0
+        ? Math.sin(aircraft.roll) * 0.14
+        : aircraft.roll * 0.25;
+
     return {
       position: {
         x: aircraft.position.x - sinYaw * this.distance,
@@ -19,7 +24,7 @@ export class ChaseCamera implements CameraRig {
       },
       yaw: aircraft.yaw,
       pitch: aircraft.pitch * 0.25 + this.pitchBias,
-      roll: aircraft.roll * 0.25,
+      roll: camRoll,
       focalLength: GAME_CONFIG.DEFAULT_FOCAL_LENGTH,
     };
   }

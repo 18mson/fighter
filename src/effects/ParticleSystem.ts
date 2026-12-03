@@ -50,6 +50,52 @@ export class ParticleSystem {
     }
   }
 
+  /** Dark smoke + burning ember trail for falling damaged aircraft wreckage. */
+  emitFireSmoke(center: Vector3): void {
+    const isFire = Math.random() > 0.48;
+    this.spawn(
+      {
+        x: center.x + (Math.random() - 0.5) * 8,
+        y: center.y + (Math.random() - 0.5) * 8,
+        z: center.z + (Math.random() - 0.5) * 6,
+      },
+      {
+        x: (Math.random() - 0.5) * 14,
+        y: (Math.random() - 0.5) * 14,
+        z: 14 + Math.random() * 18,
+      },
+      isFire ? 0.32 : 0.95,
+      isFire ? 4.5 : 6.5,
+      isFire
+        ? Math.random() > 0.5
+          ? '#fbbf24'
+          : '#f97316'
+        : Math.random() > 0.5
+          ? '#1e293b'
+          : '#475569'
+    );
+  }
+
+  /** Small bright burst for near-misses / dodged missiles (no smoke, short lived). */
+  emitSpark(center: Vector3, count = 10): void {
+    const colors = ['#ffffff', '#fef9c3', '#fde047', '#e0f2fe'];
+    for (let i = 0; i < count; i++) {
+      const angle = Math.random() * Math.PI * 2;
+      const spd = 45 + Math.random() * 90;
+      this.spawn(
+        { ...center },
+        {
+          x: Math.cos(angle) * spd,
+          y: Math.sin(angle) * spd,
+          z: (Math.random() - 0.3) * 80,
+        },
+        0.18 + Math.random() * 0.22,
+        1.6 + Math.random() * 1.6,
+        colors[i % colors.length]
+      );
+    }
+  }
+
   private spawn(
     position: Vector3,
     velocity: Vector3,
@@ -114,6 +160,24 @@ export class ParticleSystem {
         aircraft.isBoosting ? 3.5 : 2.5,
         exhaustColor
       );
+
+      // Visible airframe damage starting at <= 50% HP, heavy fire & black smoke at <= 20% HP
+      if (aircraft.health <= 20) {
+        this.emitFireSmoke(exhaustPos);
+        this.emitFireSmoke(aircraft.position);
+      } else if (aircraft.health <= 50 && Math.random() > 0.35) {
+        this.spawn(
+          exhaustPos,
+          {
+            x: -fwdX * 8 + (Math.random() - 0.5) * 10,
+            y: -fwdY * 8 + (Math.random() - 0.5) * 10,
+            z: 8 + Math.random() * 12,
+          },
+          0.75,
+          5.0,
+          Math.random() > 0.5 ? '#334155' : '#475569'
+        );
+      }
 
       // Water spray wake when flying low over ocean
       if (groundHeight === 0 && aircraft.position.z < 26) {

@@ -1,8 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { CameraController } from '../camera/CameraController';
 import { projectPoint } from '../engine/Projection';
-import { createInitialAircraftState, stepAircraftPhysics } from '../entities/AircraftPhysics';
+import {
+  createInitialAircraftState,
+  stepAircraftPhysics,
+  triggerBarrelRoll,
+} from '../entities/AircraftPhysics';
 import { EjectionSequence } from '../entities/EjectionSequence';
+import { EVADE_TTI_MAX, MissileSystem } from '../entities/MissileSystem';
 import type { CameraState } from '../types';
 import { lerpAngle, shortestAngleDelta } from '../utils/MathUtils';
 import { generateIslandChunk, selectTerrainLod } from '../world/IslandGenerator';
@@ -200,5 +205,174 @@ describe('EjectionSequence', () => {
     expect(seenPhases.has('parachute')).toBe(true);
     expect(seenPhases.has('boarding')).toBe(true);
     expect(seenPhases.has('closing')).toBe(true);
+  });
+});
+
+describe('Barrel Roll & MissileSystem', () => {
+  it('performs a 360 sideways roll while continuing forward without turning around', () => {
+    const state = createInitialAircraftState();
+    const initialYaw = state.yaw;
+    expect(triggerBarrelRoll(state)).toBe(true);
+
+    let sawMidRoll = false;
+    for (let i = 0; i < 38; i++) {
+      stepAircraftPhysics(
+        state,
+        {
+          throttleDelta: 0,
+          yawInput: 1,
+          pitchInput: 0,
+          boostPressed: false,
+          brakePressed: false,
+        },
+        1 / 60
+      );
+      if (state.roll > 0.6 && state.roll < 1.2) {
+        sawMidRoll = true;
+      }
+    }
+
+    expect(sawMidRoll).toBe(true);
+    expect(state.yaw).toBe(initialYaw);
+
+    for (let i = 0; i < 3; i++) {
+      stepAircraftPhysics(
+        state,
+        {
+          throttleDelta: 0,
+          yawInput: 0,
+          pitchInput: 0,
+          boostPressed: false,
+          brakePressed: false,
+        },
+        1 / 60
+      );
+    }
+    expect(state.barrelRollTimer).toBe(0);
+  });
+
+  it('ring progress is monotonic, reaches exactly 1 when the evade window opens, never past it', () => {
+    const missiles = new MissileSystem();
+    const playerPos = { x: 0, y: 0, z: 100 };
+    const playerVel = { x: 0, y: 0, z: 0 };
+    missiles.launchEnemyTwinSalvo({ x: 0, y: 700, z: 100 }, playerPos);
+    expect(missiles.getIncomingStatus(playerPos, playerVel).count).toBe(2);
+
+    let prev = -1;
+    let openedAtTti = -1;
+    let sawVisible = false;
+    for (let i = 0; i < 600; i++) {
+      missiles.update(1 / 60, playerPos, [], () => undefined, () => undefined);
+      const st = missiles.getIncomingStatus(playerPos, playerVel);
+      if (st.count === 0) break;
+      if (st.ringVisible) {
+        sawVisible = true;
+        expect(st.ringProgress).toBeLessThanOrEqual(1);
+        expect(st.ringProgress).toBeGreaterThanOrEqual(prev - 1e-9);
+        prev = st.ringProgress;
+      }
+      if (st.inEvadeWindow && openedAtTti < 0) {
+        openedAtTti = st.minTti;
+        expect(st.ringProgress).toBe(1);
+      } else if (!st.inEvadeWindow) {
+        expect(st.ringProgress).toBeLessThan(1 + 1e-9);
+        expect(st.minTti).toBeGreaterThan(EVADE_TTI_MAX - 1e-9);
+      }
+    }
+    expect(sawVisible).toBe(true);
+    expect(openedAtTti).toBeGreaterThan(0);
+    expect(openedAtTti).toBeLessThanOrEqual(EVADE_TTI_MAX);
+  });
+
+  it('pressing evade too early dodges nothing, inside the window it dodges both missiles', () => {
+    const missiles = new MissileSystem();
+    const playerPos = { x: 0, y: 0, z: 100 };
+    const playerVel = { x: 0, y: 0, z: 0 };
+    missiles.launchEnemyTwinSalvo({ x: 0, y: 700, z: 100 }, playerPos);
+
+    // Too early
+    expect(missiles.getIncomingStatus(playerPos, playerVel).inEvadeWindow).toBe(false);
+    expect(missiles.triggerEvasion(playerPos, playerVel)).toBe(0);
+    expect(missiles.getIncomingStatus(playerPos, playerVel).count).toBe(2);
+
+    // Fly until the window opens
+    let opened = false;
+    for (let i = 0; i < 600 && !opened; i++) {
+      missiles.update(1 / 60, playerPos, [], () => undefined, () => undefined);
+      opened = missiles.getIncomingStatus(playerPos, playerVel).inEvadeWindow;
+    }
+    expect(opened).toBe(true);
+    expect(missiles.triggerEvasion(playerPos, playerVel)).toBe(2);
+    expect(missiles.getIncomingStatus(playerPos, playerVel).count).toBe(0);
+    expect(missiles.drainEvents().filter((e) => e.type === 'dodge')).toHaveLength(2);
+  });
+
+  it('a dodged missile veers away and never hits the player', () => {
+    const missiles = new MissileSystem();
+    const playerPos = { x: 0, y: 0, z: 100 };
+    const playerVel = { x: 0, y: 0, z: 0 };
+    missiles.launchEnemyTwinSalvo({ x: 0, y: 700, z: 100 }, playerPos);
+    let hit = false;
+    let dodged = false;
+    for (let i = 0; i < 900; i++) {
+      missiles.update(1 / 60, playerPos, [], () => undefined, () => {
+        hit = true;
+      });
+      if (!dodged && missiles.getIncomingStatus(playerPos, playerVel).inEvadeWindow) {
+        missiles.triggerEvasion(playerPos, playerVel);
+        dodged = true;
+      }
+    }
+    expect(dodged).toBe(true);
+    expect(hit).toBe(false);
+  });
+
+  it('an undodged enemy missile reaches and hits a stationary player', () => {
+    const missiles = new MissileSystem();
+    const playerPos = { x: 0, y: 0, z: 100 };
+    missiles.launchEnemyTwinSalvo({ x: 0, y: 700, z: 100 }, playerPos);
+    let hit = false;
+    for (let i = 0; i < 900 && !hit; i++) {
+      missiles.update(1 / 60, playerPos, [], () => undefined, () => {
+        hit = true;
+      });
+    }
+    expect(hit).toBe(true);
+  });
+
+  it('time-to-impact accounts for player speed (flying away is safer than flying toward)', () => {
+    const away = new MissileSystem();
+    const toward = new MissileSystem();
+    const pos = { x: 0, y: 0, z: 100 };
+    away.launchEnemyTwinSalvo({ x: 0, y: 600, z: 100 }, pos);
+    toward.launchEnemyTwinSalvo({ x: 0, y: 600, z: 100 }, pos);
+    const ttiAway = away.getIncomingStatus(pos, { x: 0, y: -150, z: 0 }).minTti;
+    const ttiToward = toward.getIncomingStatus(pos, { x: 0, y: 150, z: 0 }).minTti;
+    expect(ttiAway).toBeGreaterThan(ttiToward);
+  });
+
+  it('player missile curves onto and destroys a moving target', () => {
+    const missiles = new MissileSystem();
+    const target = {
+      position: { x: 160, y: 520, z: 110 },
+      yaw: Math.PI / 2,
+      pitch: 0,
+      roll: 0,
+      speed: 115,
+      turnRate: 0.8,
+      missileCooldown: 99,
+      respawnTimer: 0,
+      alive: true,
+    };
+    missiles.launchPlayerMissile({ x: 0, y: 0, z: 100 }, 0, 0, 0, 140);
+    let killed = false;
+    for (let i = 0; i < 360 && !killed; i++) {
+      target.position.x += Math.sin(target.yaw) * target.speed / 60;
+      target.position.y += Math.cos(target.yaw) * target.speed / 60;
+      missiles.update(1 / 60, { x: 0, y: 0, z: 100 }, [target], () => {
+        killed = true;
+      }, () => undefined);
+    }
+    expect(killed).toBe(true);
   });
 });

@@ -1,0 +1,993 @@
+import { projectPoint } from '../engine/Projection';
+import type { CameraState, RenderableItem, Vector3 } from '../types';
+import { clamp, lerp } from '../utils/MathUtils';
+import type { EnemyAircraft } from './EnemyManager';
+
+export type MissileOwner = 'player' | 'enemy';
+
+export interface MissileEvent {
+  type: 'dodge' | 'detonate';
+  position: Vector3;
+}
+
+export interface IncomingMissileStatus {
+  count: number;
+  /** Distance of the closest incoming missile (world units). */
+  minDistance: number;
+  /** Time-to-impact (seconds) of the most urgent incoming missile, from real closing speed. */
+  minTti: number;
+  /** True once the most urgent missile is inside the evade window. */
+  inEvadeWindow: boolean;
+  /** True while the timing ring should be on screen (TTI <= RING_SHOW_TTI). */
+  ringVisible: boolean;
+  /** 0 = ring at full size, 1 = ring exactly on the target ring (window open). Never exceeds 1. */
+  ringProgress: number;
+}
+
+/**
+ * Narrow QTE evade window: only succeeds when the missile is visible on screen
+ * and very close (~0.48s before impact). Pressing earlier triggers TOO EARLY.
+ */
+export const EVADE_TTI_MAX = 0.48;
+/** The timing ring appears at this TTI and converges to the target ring at EVADE_TTI_MAX. */
+export const RING_SHOW_TTI = 1.9;
+
+export const EMPTY_INCOMING_STATUS: IncomingMissileStatus = {
+  count: 0,
+  minDistance: Infinity,
+  minTti: Infinity,
+  inEvadeWindow: false,
+  ringVisible: false,
+  ringProgress: 0,
+};
+
+const MAX_MISSILES = 24;
+const HIT_RADIUS = 24;
+const PLAYER_HIT_RADIUS = 32;
+const MISSILE_LENGTH = 26;
+
+const TRAIL_POINTS = 28;
+const TRAIL_STRIDE = 5; // x, y, z, age, seed
+const TRAIL_INTERVAL = 0.022;
+const TRAIL_LIFE = 0.95;
+
+interface Missile {
+  active: boolean; // slot in use (flight or trail still fading)
+  alive: boolean; // still flying
+  owner: MissileOwner;
+  position: Vector3;
+  velocity: Vector3;
+  speed: number;
+  cruiseSpeed: number;
+  launchSpeed: number;
+  rampTime: number;
+  turnRate: number;
+  age: number;
+  life: number;
+  evaded: boolean;
+  targetEnemyIdx: number;
+  lateralOffset: number;
+  trail: Float32Array;
+  trailHead: number;
+  trailCount: number;
+  trailTimer: number;
+  trailSeed: number;
+}
+
+interface SpawnParams {
+  owner: MissileOwner;
+  position: Vector3;
+  direction: Vector3;
+  launchSpeed: number;
+  cruiseSpeed: number;
+  rampTime: number;
+  turnRate: number;
+  life: number;
+  targetEnemyIdx: number;
+  lateralOffset: number;
+}
+
+/** Seconds until a missile reaches the player, using the real closing speed along the line of sight. */
+function timeToImpact(m: Missile, playerPos: Vector3, playerVel: Vector3): number {
+  const rx = m.position.x - playerPos.x;
+  const ry = m.position.y - playerPos.y;
+  const rz = m.position.z - playerPos.z;
+  const dist = Math.hypot(rx, ry, rz) || 1;
+  const vx = m.velocity.x - playerVel.x;
+  const vy = m.velocity.y - playerVel.y;
+  const vz = m.velocity.z - playerVel.z;
+  const closing = -(rx * vx + ry * vy + rz * vz) / dist;
+  if (closing <= 1) return Infinity;
+  return Math.max(0, (dist - HIT_RADIUS) / closing);
+}
+
+function enemyVelocity(e: EnemyAircraft): Vector3 {
+  const cp = Math.cos(e.pitch);
+  return {
+    x: Math.sin(e.yaw) * cp * e.speed,
+    y: Math.cos(e.yaw) * cp * e.speed,
+    z: Math.sin(e.pitch) * e.speed,
+  };
+}
+
+function smoothstep01(t: number): number {
+  const x = clamp(t, 0, 1);
+  return x * x * (3 - 2 * x);
+}
+
+export class MissileSystem {
+  private readonly pool: Missile[] = [];
+  private events: MissileEvent[] = [];
+  private pylonSide = 1;
+
+  constructor() {
+    for (let i = 0; i < MAX_MISSILES; i++) {
+      this.pool.push({
+        active: false,
+        alive: false,
+        owner: 'player',
+        position: { x: 0, y: 0, z: 0 },
+        velocity: { x: 0, y: 0, z: 0 },
+        speed: 0,
+        cruiseSpeed: 0,
+        launchSpeed: 0,
+        rampTime: 0.5,
+        turnRate: 3,
+        age: 0,
+        life: 0,
+        evaded: false,
+        targetEnemyIdx: -1,
+        lateralOffset: 0,
+        trail: new Float32Array(TRAIL_POINTS * TRAIL_STRIDE),
+        trailHead: 0,
+        trailCount: 0,
+        trailTimer: 0,
+        trailSeed: 0,
+      });
+    }
+  }
+
+  /** Events (near-miss, detonation) produced since the last call, for particles/sound. */
+  drainEvents(): MissileEvent[] {
+    const out = this.events;
+    this.events = [];
+    return out;
+  }
+
+  launchPlayerMissile(
+    origin: Vector3,
+    yaw: number,
+    pitch: number,
+    targetEnemyIdx: number,
+    inheritSpeed = 160
+  ): void {
+    // Alternate under-wing pylons; missile drops slightly, then ignites and curves onto the target.
+    this.pylonSide = -this.pylonSide;
+    const launchPitch = pitch - 0.16;
+    const cp = Math.cos(launchPitch);
+    this.spawn({
+      owner: 'player',
+      position: {
+        x: origin.x + Math.cos(yaw) * this.pylonSide * 9 + Math.sin(yaw) * 8,
+        y: origin.y - Math.sin(yaw) * this.pylonSide * 9 + Math.cos(yaw) * 8,
+        z: origin.z - 5,
+      },
+      direction: {
+        x: Math.sin(yaw) * cp,
+        y: Math.cos(yaw) * cp,
+        z: Math.sin(launchPitch),
+      },
+      launchSpeed: Math.max(120, inheritSpeed),
+      cruiseSpeed: 330,
+      rampTime: 0.5,
+      turnRate: 4.2,
+      life: 4.5,
+      targetEnemyIdx,
+      lateralOffset: 0,
+    });
+  }
+
+  launchEnemyTwinSalvo(origin: Vector3, targetPos: Vector3): void {
+    const dx = targetPos.x - origin.x;
+    const dy = targetPos.y - origin.y;
+    const dz = targetPos.z - origin.z;
+    const dist = Math.hypot(dx, dy, dz) || 1;
+    const fx = dx / dist;
+    const fy = dy / dist;
+    const fz = dz / dist;
+
+    // Wing offset so the pair stays visibly separate
+    const lenXY = Math.hypot(fx, fy) || 1;
+    const rx = fy / lenXY;
+    const ry = -fx / lenXY;
+
+    for (const side of [-1, 1]) {
+      this.spawn({
+        owner: 'enemy',
+        position: {
+          x: origin.x + rx * side * 16,
+          y: origin.y + ry * side * 16,
+          z: origin.z - 2,
+        },
+        direction: { x: fx, y: fy, z: fz },
+        launchSpeed: 130,
+        cruiseSpeed: 235,
+        rampTime: 0.55,
+        turnRate: 2.6,
+        life: 5.5,
+        targetEnemyIdx: -1,
+        lateralOffset: side * 16,
+      });
+    }
+  }
+
+  private spawn(p: SpawnParams): void {
+    for (let i = 0; i < this.pool.length; i++) {
+      const m = this.pool[i];
+      if (m.active) continue;
+      const len = Math.hypot(p.direction.x, p.direction.y, p.direction.z) || 1;
+      m.active = true;
+      m.alive = true;
+      m.owner = p.owner;
+      m.position = { ...p.position };
+      m.speed = p.launchSpeed;
+      m.launchSpeed = p.launchSpeed;
+      m.cruiseSpeed = p.cruiseSpeed;
+      m.rampTime = p.rampTime;
+      m.turnRate = p.turnRate;
+      m.velocity = {
+        x: (p.direction.x / len) * p.launchSpeed,
+        y: (p.direction.y / len) * p.launchSpeed,
+        z: (p.direction.z / len) * p.launchSpeed,
+      };
+      m.age = 0;
+      m.life = p.life;
+      m.evaded = false;
+      m.targetEnemyIdx = p.targetEnemyIdx;
+      m.lateralOffset = p.lateralOffset;
+      m.trailHead = 0;
+      m.trailCount = 0;
+      m.trailTimer = TRAIL_INTERVAL; // first puff right at the rail
+      m.trailSeed = Math.floor(Math.random() * 1000);
+      return;
+    }
+  }
+
+  /**
+   * Dodges every incoming missile that is inside the evade window (TTI <= EVADE_TTI_MAX).
+   * Dodged missiles lose guidance, veer off sideways and fly past the aircraft.
+   * Returns how many were dodged (0 = pressed too early).
+   */
+  triggerEvasion(playerPos: Vector3, playerVel: Vector3): number {
+    let evadedCount = 0;
+    for (let i = 0; i < this.pool.length; i++) {
+      const m = this.pool[i];
+      if (!m.alive || m.owner !== 'enemy' || m.evaded) continue;
+      if (timeToImpact(m, playerPos, playerVel) > EVADE_TTI_MAX) continue;
+
+      m.evaded = true;
+      // Keep evaded missile alive long enough to fly past and fall all the way to the ocean/ground.
+      m.life = Math.max(m.life, 12.0);
+
+      // Keep heading straight toward the aircraft with only a tiny pass clearance
+      // so the missiles visibly approach, streak past the front, and then drop.
+      const side = m.lateralOffset >= 0 ? 1 : -1;
+      const ang = 0.05 * side;
+      const c = Math.cos(ang);
+      const s = Math.sin(ang);
+      const vx = m.velocity.x * c - m.velocity.y * s;
+      const vy = m.velocity.x * s + m.velocity.y * c;
+      const vz = m.velocity.z - m.speed * 0.04;
+      const len = Math.hypot(vx, vy, vz) || 1;
+      m.velocity.x = (vx / len) * m.speed;
+      m.velocity.y = (vy / len) * m.speed;
+      m.velocity.z = (vz / len) * m.speed;
+
+      this.events.push({ type: 'dodge', position: { ...m.position } });
+      evadedCount++;
+    }
+    return evadedCount;
+  }
+
+  getIncomingStatus(playerPos: Vector3, playerVel: Vector3): IncomingMissileStatus {
+    let count = 0;
+    let minDistance = Infinity;
+    let minTti = Infinity;
+
+    for (let i = 0; i < this.pool.length; i++) {
+      const m = this.pool[i];
+      if (!m.alive || m.owner !== 'enemy' || m.evaded) continue;
+      count++;
+      const dist = Math.hypot(
+        m.position.x - playerPos.x,
+        m.position.y - playerPos.y,
+        m.position.z - playerPos.z
+      );
+      if (dist < minDistance) minDistance = dist;
+      const tti = timeToImpact(m, playerPos, playerVel);
+      if (tti < minTti) minTti = tti;
+    }
+
+    const ringVisible = count > 0 && minTti <= RING_SHOW_TTI;
+    const ringProgress = ringVisible
+      ? clamp((RING_SHOW_TTI - minTti) / (RING_SHOW_TTI - EVADE_TTI_MAX), 0, 1)
+      : 0;
+
+    return {
+      count,
+      minDistance,
+      minTti,
+      inEvadeWindow: count > 0 && minTti <= EVADE_TTI_MAX,
+      ringVisible,
+      ringProgress,
+    };
+  }
+
+  getActiveEnemyMissileCount(): number {
+    let count = 0;
+    for (let i = 0; i < this.pool.length; i++) {
+      const m = this.pool[i];
+      if (m.alive && m.owner === 'enemy' && !m.evaded) count++;
+    }
+    return count;
+  }
+
+  update(
+    dt: number,
+    playerPos: Vector3,
+    enemies: readonly EnemyAircraft[],
+    onEnemyHit: (enemyIdx: number, pos: Vector3) => void,
+    onPlayerHit: () => void,
+    getGroundHeight: (x: number, y: number) => number = () => 0
+  ): void {
+    for (let i = 0; i < this.pool.length; i++) {
+      const m = this.pool[i];
+      if (!m.active) continue;
+
+      this.ageTrail(m, dt);
+
+      if (!m.alive) {
+        if (m.trailCount === 0) m.active = false;
+        continue;
+      }
+
+      m.age += dt;
+      m.life -= dt;
+      if (m.life <= 0) {
+        this.events.push({ type: 'detonate', position: { ...m.position } });
+        m.alive = false;
+        continue;
+      }
+
+      // Motor ramp: slides off the rail, then accelerates to cruise speed.
+      m.speed = lerp(m.launchSpeed, m.cruiseSpeed, smoothstep01(m.age / m.rampTime));
+
+      if (m.owner === 'player') {
+        const target = enemies[m.targetEnemyIdx];
+        if (target && target.alive) {
+          // Lead pursuit: aim where the target will be, not where it is.
+          const dist = Math.hypot(
+            target.position.x - m.position.x,
+            target.position.y - m.position.y,
+            target.position.z - m.position.z
+          );
+          const tgo = Math.min(1.4, dist / Math.max(1, m.speed));
+          const tv = enemyVelocity(target);
+          this.steer(
+            m,
+            {
+              x: target.position.x + tv.x * tgo,
+              y: target.position.y + tv.y * tgo,
+              z: target.position.z + tv.z * tgo,
+            },
+            m.turnRate,
+            dt
+          );
+        } else {
+          // Once the evaded missile has passed ahead of the aircraft, drop it downward
+          const relX = m.position.x - playerPos.x;
+          const relY = m.position.y - playerPos.y;
+          const relZ = m.position.z - playerPos.z;
+          const passedAircraft =
+            relX * m.velocity.x + relY * m.velocity.y + relZ * m.velocity.z > 0;
+          if (passedAircraft) {
+            m.velocity.z -= 95 * dt;
+            m.velocity.x *= Math.max(0, 1 - 0.12 * dt);
+            m.velocity.y *= Math.max(0, 1 - 0.12 * dt);
+          } else {
+            this.holdSpeed(m);
+          }
+        }
+        this.advance(m, dt);
+
+        if (m.evaded) {
+          const groundZ = getGroundHeight(m.position.x, m.position.y);
+          if (m.position.z <= groundZ) {
+            this.events.push({ type: 'detonate', position: { ...m.position, z: groundZ } });
+            m.alive = false;
+          }
+        }
+
+        if (target && target.alive) {
+          const dist = Math.hypot(
+            m.position.x - target.position.x,
+            m.position.y - target.position.y,
+            m.position.z - target.position.z
+          );
+          if (dist <= PLAYER_HIT_RADIUS) {
+            m.alive = false;
+            onEnemyHit(m.targetEnemyIdx, { ...target.position });
+          }
+        }
+      } else {
+        if (!m.evaded) {
+          const lx = playerPos.x - m.position.x;
+          const ly = playerPos.y - m.position.y;
+          const lz = playerPos.z - m.position.z;
+          const distToPlayer = Math.hypot(lx, ly, lz);
+          // Twin formation offset, measured from the line of sight so it never feeds back
+          // into the heading. Fades out so both missiles converge on the aircraft.
+          const lenXY = Math.hypot(lx, ly) || 1;
+          const offsetScale = clamp((distToPlayer - 60) / 160, 0, 1);
+          this.steer(
+            m,
+            {
+              x: playerPos.x + (ly / lenXY) * m.lateralOffset * offsetScale,
+              y: playerPos.y - (lx / lenXY) * m.lateralOffset * offsetScale,
+              z: playerPos.z,
+            },
+            m.turnRate,
+            dt
+          );
+        } else {
+          // Once the evaded missile has passed ahead of the aircraft, drop it downward
+          const relX = m.position.x - playerPos.x;
+          const relY = m.position.y - playerPos.y;
+          const relZ = m.position.z - playerPos.z;
+          const passedAircraft =
+            relX * m.velocity.x + relY * m.velocity.y + relZ * m.velocity.z > 0;
+          if (passedAircraft) {
+            m.velocity.z -= 95 * dt;
+            m.velocity.x *= Math.max(0, 1 - 0.12 * dt);
+            m.velocity.y *= Math.max(0, 1 - 0.12 * dt);
+          } else {
+            this.holdSpeed(m);
+          }
+        }
+        this.advance(m, dt);
+
+        if (m.evaded) {
+          const groundZ = getGroundHeight(m.position.x, m.position.y);
+          if (m.position.z <= groundZ) {
+            this.events.push({ type: 'detonate', position: { ...m.position, z: groundZ } });
+            m.alive = false;
+          }
+        }
+
+        if (!m.evaded) {
+          const dist = Math.hypot(
+            m.position.x - playerPos.x,
+            m.position.y - playerPos.y,
+            m.position.z - playerPos.z
+          );
+          if (dist <= HIT_RADIUS) {
+            m.alive = false;
+            onPlayerHit();
+          }
+        }
+      }
+
+      if (m.alive) this.emitTrail(m, dt);
+    }
+  }
+
+  private advance(m: Missile, dt: number): void {
+    m.position.x += m.velocity.x * dt;
+    m.position.y += m.velocity.y * dt;
+    m.position.z += m.velocity.z * dt;
+  }
+
+  /** Keeps the current heading but applies the ramped speed. */
+  private holdSpeed(m: Missile): void {
+    const len = Math.hypot(m.velocity.x, m.velocity.y, m.velocity.z) || 1;
+    m.velocity.x = (m.velocity.x / len) * m.speed;
+    m.velocity.y = (m.velocity.y / len) * m.speed;
+    m.velocity.z = (m.velocity.z / len) * m.speed;
+  }
+
+  /** Rotates the heading toward `aim` with a hard angular-rate limit (constant turn radius). */
+  private steer(m: Missile, aim: Vector3, turnRate: number, dt: number): void {
+    const vlen = Math.hypot(m.velocity.x, m.velocity.y, m.velocity.z) || 1;
+    const dx = m.velocity.x / vlen;
+    const dy = m.velocity.y / vlen;
+    const dz = m.velocity.z / vlen;
+
+    const tx0 = aim.x - m.position.x;
+    const ty0 = aim.y - m.position.y;
+    const tz0 = aim.z - m.position.z;
+    const tlen = Math.hypot(tx0, ty0, tz0) || 1;
+    const tx = tx0 / tlen;
+    const ty = ty0 / tlen;
+    const tz = tz0 / tlen;
+
+    const cosA = clamp(dx * tx + dy * ty + dz * tz, -1, 1);
+    const angle = Math.acos(cosA);
+    const step = Math.min(angle, turnRate * dt);
+
+    let nx = dx;
+    let ny = dy;
+    let nz = dz;
+    if (step > 1e-5) {
+      // Unit vector perpendicular to heading, in the plane of heading+target
+      let px = tx - dx * cosA;
+      let py = ty - dy * cosA;
+      let pz = tz - dz * cosA;
+      let plen = Math.hypot(px, py, pz);
+      if (plen < 1e-6) {
+        // Target dead behind: turn about the vertical axis
+        px = -dy;
+        py = dx;
+        pz = 0;
+        plen = Math.hypot(px, py) || 1;
+      }
+      px /= plen;
+      py /= plen;
+      pz /= plen;
+      const c = Math.cos(step);
+      const s = Math.sin(step);
+      nx = dx * c + px * s;
+      ny = dy * c + py * s;
+      nz = dz * c + pz * s;
+    }
+
+    m.velocity.x = nx * m.speed;
+    m.velocity.y = ny * m.speed;
+    m.velocity.z = nz * m.speed;
+  }
+
+  // ───────────────────────── smoke trail (world space ring buffer) ─────────────────────────
+
+  private emitTrail(m: Missile, dt: number): void {
+    m.trailTimer += dt;
+    while (m.trailTimer >= TRAIL_INTERVAL) {
+      m.trailTimer -= TRAIL_INTERVAL;
+      m.trailHead = (m.trailHead + 1) % TRAIL_POINTS;
+      const o = m.trailHead * TRAIL_STRIDE;
+      // Back-date along the path so spacing stays even regardless of frame step
+      m.trail[o] = m.position.x - m.velocity.x * m.trailTimer;
+      m.trail[o + 1] = m.position.y - m.velocity.y * m.trailTimer;
+      m.trail[o + 2] = m.position.z - m.velocity.z * m.trailTimer;
+      m.trail[o + 3] = m.trailTimer;
+      m.trail[o + 4] = (m.trailSeed++ * 0.6180339) % 1;
+      if (m.trailCount < TRAIL_POINTS) m.trailCount++;
+    }
+  }
+
+  private ageTrail(m: Missile, dt: number): void {
+    if (m.trailCount === 0) return;
+    for (let k = 0; k < m.trailCount; k++) {
+      const idx = (m.trailHead - k + TRAIL_POINTS) % TRAIL_POINTS;
+      m.trail[idx * TRAIL_STRIDE + 3] += dt;
+    }
+    while (m.trailCount > 0) {
+      const oldest = (m.trailHead - m.trailCount + 1 + TRAIL_POINTS) % TRAIL_POINTS;
+      if (m.trail[oldest * TRAIL_STRIDE + 3] > TRAIL_LIFE) m.trailCount--;
+      else break;
+    }
+  }
+
+  // ───────────────────────────────────── rendering ─────────────────────────────────────
+
+  collectRenderables(
+    camera: CameraState,
+    out: RenderableItem[],
+    width = 640,
+    height = 360
+  ): void {
+    const opts = { width, height };
+
+    for (let i = 0; i < this.pool.length; i++) {
+      const m = this.pool[i];
+      if (!m.active) continue;
+
+      const isEnemy = m.owner === 'enemy';
+      const pal = isEnemy ? ENEMY_STYLE : PLAYER_STYLE;
+
+      // ── Smoke trail: project every node once, draw as a single pass ──
+      if (m.trailCount > 0) {
+        const nodes: TrailNode[] = [];
+        let trailDepth = Infinity;
+        for (let k = 0; k < m.trailCount; k++) {
+          const idx = (m.trailHead - k + TRAIL_POINTS) % TRAIL_POINTS;
+          const o = idx * TRAIL_STRIDE;
+          const age = m.trail[o + 3];
+          const u = clamp(age / TRAIL_LIFE, 0, 1);
+          const p = projectPoint(
+            { x: m.trail[o], y: m.trail[o + 1], z: m.trail[o + 2] + age * 5 }, // smoke drifts up
+            camera,
+            opts
+          );
+          if (!p.visible) {
+            nodes.push({ visible: false, x: 0, y: 0, u, scale: 0, seed: 0 });
+            continue;
+          }
+          if (p.depth < trailDepth) trailDepth = p.depth;
+          nodes.push({ visible: true, x: p.screenX, y: p.screenY, u, scale: p.scale, seed: m.trail[o + 4] });
+        }
+        if (trailDepth !== Infinity) {
+          // Live head is the first node of the ribbon while the missile still flies
+          let headNode: { x: number; y: number; scale: number } | null = null;
+          if (m.alive) {
+            const hp = projectPoint(m.position, camera, opts);
+            if (hp.visible) headNode = { x: hp.screenX, y: hp.screenY, scale: hp.scale };
+          }
+          out.push({
+            depth: trailDepth + 2,
+            draw: (ctx) => drawTrail(ctx, nodes, headNode, pal),
+          });
+        }
+      }
+
+      if (!m.alive) continue;
+
+      // ── Missile body ──
+      const proj = projectPoint(m.position, camera, opts);
+      if (!proj.visible) continue;
+
+      const vlen = Math.hypot(m.velocity.x, m.velocity.y, m.velocity.z) || 1;
+      const dirX = m.velocity.x / vlen;
+      const dirY = m.velocity.y / vlen;
+      const dirZ = m.velocity.z / vlen;
+      const half = MISSILE_LENGTH * 0.5;
+      const nose = projectPoint(
+        { x: m.position.x + dirX * half, y: m.position.y + dirY * half, z: m.position.z + dirZ * half },
+        camera,
+        opts
+      );
+      const tail = projectPoint(
+        { x: m.position.x - dirX * half, y: m.position.y - dirY * half, z: m.position.z - dirZ * half },
+        camera,
+        opts
+      );
+
+      const snapshot: BodyDraw = {
+        cx: proj.screenX,
+        cy: proj.screenY,
+        scale: proj.scale,
+        age: m.age,
+        evaded: m.evaded,
+        enemy: isEnemy,
+        hasAxis: nose.visible && tail.visible,
+        axisX: nose.screenX - tail.screenX,
+        axisY: nose.screenY - tail.screenY,
+        approaching: nose.visible && tail.visible ? nose.depth < tail.depth : isEnemy,
+        style: pal,
+      };
+
+      out.push({ depth: proj.depth, draw: (ctx) => drawMissileBody(ctx, snapshot) });
+    }
+  }
+}
+
+// ═════════════════════════════════ pixel-art drawing helpers ═════════════════════════════════
+
+interface MissileStyle {
+  nose: string;
+  noseShade: string;
+  band: string;
+  fin: string;
+  trailHot: string;
+  trailWarm: string;
+  trailSmoke: string;
+  trailFade: string;
+}
+
+const ENEMY_STYLE: MissileStyle = {
+  nose: '#ef4444',
+  noseShade: '#991b1b',
+  band: '#facc15',
+  fin: '#475569',
+  trailHot: '#fff3b0',
+  trailWarm: '#fdba74',
+  trailSmoke: '#cbd5e1',
+  trailFade: '#94a3b8',
+};
+
+const PLAYER_STYLE: MissileStyle = {
+  nose: '#38bdf8',
+  noseShade: '#0369a1',
+  band: '#f8fafc',
+  fin: '#334155',
+  trailHot: '#e0f7ff',
+  trailWarm: '#bae6fd',
+  trailSmoke: '#f1f5f9',
+  trailFade: '#cbd5e1',
+};
+
+const BODY_LIGHT = '#f8fafc';
+const BODY_MID = '#cbd5e1';
+const BODY_SHADE = '#7b8aa0';
+const NOZZLE = '#475569';
+
+interface TrailNode {
+  visible: boolean;
+  x: number;
+  y: number;
+  u: number;
+  scale: number;
+  seed: number;
+}
+
+interface BodyDraw {
+  cx: number;
+  cy: number;
+  scale: number;
+  age: number;
+  evaded: boolean;
+  enemy: boolean;
+  hasAxis: boolean;
+  axisX: number;
+  axisY: number;
+  approaching: boolean;
+  style: MissileStyle;
+}
+
+function dot(ctx: CanvasRenderingContext2D, x: number, y: number, w = 1, h = w): void {
+  ctx.fillRect(Math.round(x), Math.round(y), w, h);
+}
+
+/** Crisp (no antialiasing) thick line made of integer-aligned squares. */
+function plotLine(
+  ctx: CanvasRenderingContext2D,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  thick: number
+): void {
+  const dx = x1 - x0;
+  const dy = y1 - y0;
+  const steps = Math.min(90, Math.ceil(Math.max(Math.abs(dx), Math.abs(dy))));
+  const off = thick * 0.5;
+  if (steps <= 0) {
+    ctx.fillRect(Math.round(x0 - off), Math.round(y0 - off), thick, thick);
+    return;
+  }
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    ctx.fillRect(Math.round(x0 + dx * t - off), Math.round(y0 + dy * t - off), thick, thick);
+  }
+}
+
+function fillDisc(ctx: CanvasRenderingContext2D, cx: number, cy: number, r: number): void {
+  const ix = Math.round(cx);
+  const iy = Math.round(cy);
+  const rr = r * r + r * 0.6;
+  for (let y = -r; y <= r; y++) {
+    for (let x = -r; x <= r; x++) {
+      if (x * x + y * y <= rr) ctx.fillRect(ix + x, iy + y, 1, 1);
+    }
+  }
+}
+
+function trailColor(u: number, s: MissileStyle): string {
+  if (u < 0.1) return s.trailHot;
+  if (u < 0.24) return s.trailWarm;
+  if (u < 0.55) return s.trailSmoke;
+  return s.trailFade;
+}
+
+function drawTrail(
+  ctx: CanvasRenderingContext2D,
+  nodes: readonly TrailNode[],
+  head: { x: number; y: number; scale: number } | null,
+  s: MissileStyle
+): void {
+  ctx.save();
+
+  // Ribbon: oldest first so the hot, fresh smoke paints on top.
+  for (let k = nodes.length - 1; k >= 0; k--) {
+    const a = nodes[k];
+    if (!a.visible) continue;
+    const b = k > 0 ? nodes[k - 1] : null;
+    const next = b && b.visible ? { x: b.x, y: b.y } : k === 0 && head ? head : null;
+    const thick = clamp(Math.round((0.7 + a.u * 4.6) * a.scale), 1, 8);
+    const fade = Math.pow(1 - a.u, 1.3);
+    ctx.globalAlpha = (a.u < 0.1 ? 0.9 : 0.78) * fade;
+    ctx.fillStyle = trailColor(a.u, s);
+    if (next) plotLine(ctx, a.x, a.y, next.x, next.y, thick);
+    else dot(ctx, a.x - thick * 0.5, a.y - thick * 0.5, thick);
+
+    // Lumpy puffs in the older smoke so it doesn't read as a plain line
+    if (a.u > 0.16 && thick >= 2) {
+      const jx = (a.seed - 0.5) * thick * 1.6;
+      const jy = (((a.seed * 7.3) % 1) - 0.5) * thick * 1.6;
+      ctx.globalAlpha = 0.5 * fade;
+      dot(ctx, a.x + jx - thick * 0.5, a.y + jy - thick * 0.5, thick);
+    }
+  }
+  ctx.restore();
+}
+
+function drawMissileBody(ctx: CanvasRenderingContext2D, d: BodyDraw): void {
+  const { cx, cy, scale, age, style } = d;
+  const ignition = clamp((age - 0.08) / 0.18, 0, 1); // motor lights shortly after leaving the rail
+  const flick = ((((Math.floor(age * 55) * 2654435761) >>> 0) % 100) / 100);
+  void style;
+
+  ctx.save();
+
+  // Launch flash
+  if (age < 0.16) {
+    ctx.globalAlpha = 1 - age / 0.16;
+    ctx.fillStyle = '#fff7c2';
+    fillDisc(ctx, cx, cy, Math.round((2 + age * 55) * Math.max(0.8, scale)));
+  }
+
+  // Enemy missiles pulse red so they're easy to spot at range
+  if (d.enemy && !d.evaded) {
+    const pulse = 0.5 + 0.5 * Math.sin(age * 16);
+    const farFactor = clamp(1.5 - scale, 0, 1); // only needed while the missile is small on screen
+    ctx.globalAlpha = (0.22 + 0.28 * pulse) * farFactor;
+    ctx.fillStyle = '#ef4444';
+    if (farFactor > 0.02) fillDisc(ctx, cx, cy, Math.max(3, Math.round(2.5 * scale + 2 + pulse)));
+  }
+  ctx.globalAlpha = 1;
+
+  const axisLen = Math.hypot(d.axisX, d.axisY);
+  const sideView = d.hasAxis && axisLen >= 3.5;
+
+  if (sideView) {
+    drawSideView(ctx, d, axisLen, ignition, flick);
+  } else {
+    drawEndOn(ctx, d, scale, ignition, flick);
+  }
+
+  // Enemy missile target brackets (corner ticks, same visual language as the lock reticle)
+  if (d.enemy && !d.evaded) {
+    const r = Math.max(6, Math.round(axisLen * 0.5) + 4) + (Math.floor(age * 5) % 2);
+    const arm = 3;
+    ctx.fillStyle = '#f87171';
+    const x0 = Math.round(cx) - r;
+    const x1 = Math.round(cx) + r;
+    const y0 = Math.round(cy) - r;
+    const y1 = Math.round(cy) + r;
+    ctx.fillRect(x0, y0, arm, 1);
+    ctx.fillRect(x0, y0, 1, arm);
+    ctx.fillRect(x1 - arm + 1, y0, arm, 1);
+    ctx.fillRect(x1, y0, 1, arm);
+    ctx.fillRect(x0, y1, arm, 1);
+    ctx.fillRect(x0, y1 - arm + 1, 1, arm);
+    ctx.fillRect(x1 - arm + 1, y1, arm, 1);
+    ctx.fillRect(x1, y1 - arm + 1, 1, arm);
+  }
+
+  ctx.restore();
+}
+
+function drawSideView(
+  ctx: CanvasRenderingContext2D,
+  d: BodyDraw,
+  axisLen: number,
+  ignition: number,
+  flick: number
+): void {
+  const s = d.style;
+  const L = clamp(axisLen, 6, 46);
+  const ux = d.axisX / axisLen;
+  const uy = d.axisY / axisLen;
+  const px = -uy;
+  const py = ux;
+  const thick = clamp(Math.round(L * 0.15), 1, 4);
+
+  const tailX = d.cx - ux * L * 0.5;
+  const tailY = d.cy - uy * L * 0.5;
+  const n = Math.ceil(L);
+
+  // Exhaust flame first (behind the body)
+  if (ignition > 0) {
+    const flameLen = Math.max(2, Math.round(ignition * (L * 0.28 + flick * L * 0.18)));
+    for (let j = 1; j <= flameLen; j++) {
+      const f = j / flameLen;
+      const w = Math.max(1, Math.round(thick * (1 - f * 0.75)));
+      ctx.fillStyle = f < 0.35 ? '#fef9c3' : f < 0.7 ? '#fb923c' : '#ef4444';
+      ctx.globalAlpha = f > 0.7 ? 0.8 : 1;
+      for (let k = 0; k < w; k++) {
+        const off = k - (w - 1) * 0.5;
+        dot(ctx, tailX - ux * j + px * off, tailY - uy * j + py * off);
+      }
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  // Body cross-sections, tail → nose
+  for (let i = 0; i <= n; i++) {
+    const t = i / n;
+    const bx = tailX + ux * i;
+    const by = tailY + uy * i;
+
+    let w = thick;
+    if (t < 0.1) w = Math.max(1, thick - 1);
+    else if (t > 0.8) w = Math.max(1, Math.round(thick * (1 - ((t - 0.8) / 0.2) * 0.85)));
+
+    for (let k = 0; k < w; k++) {
+      const off = k - (w - 1) * 0.5;
+      let color: string;
+      if (t < 0.1) color = NOZZLE;
+      else if (t > 0.8) color = off > 0 ? s.noseShade : s.nose;
+      else if (t > 0.44 && t < 0.54) color = s.band;
+      else color = w === 1 ? BODY_MID : off < -0.01 ? BODY_LIGHT : off > 0.01 ? BODY_SHADE : BODY_MID;
+      ctx.fillStyle = color;
+      dot(ctx, bx + px * off, by + py * off);
+    }
+  }
+
+  // Tail fins (swept back) and small nose canards
+  ctx.fillStyle = s.fin;
+  const finLen = clamp(Math.round(L * 0.11), 1, 5);
+  const finBase = tailX + ux * L * 0.14;
+  const finBaseY = tailY + uy * L * 0.14;
+  for (let j = 1; j <= finLen; j++) {
+    for (const sign of [-1, 1]) {
+      const o = (thick * 0.5 + j) * sign;
+      dot(ctx, finBase - ux * j * 0.9 + px * o, finBaseY - uy * j * 0.9 + py * o);
+      dot(ctx, finBase + ux * 1 - ux * j * 0.9 + px * o, finBaseY + uy * 1 - uy * j * 0.9 + py * o);
+    }
+  }
+  const canardLen = Math.max(1, Math.round(finLen * 0.6));
+  const cBase = tailX + ux * L * 0.68;
+  const cBaseY = tailY + uy * L * 0.68;
+  for (let j = 1; j <= canardLen; j++) {
+    for (const sign of [-1, 1]) {
+      const o = (thick * 0.5 + j) * sign;
+      dot(ctx, cBase - ux * j * 0.5 + px * o, cBaseY - uy * j * 0.5 + py * o);
+    }
+  }
+}
+
+function drawEndOn(
+  ctx: CanvasRenderingContext2D,
+  d: BodyDraw,
+  scale: number,
+  ignition: number,
+  flick: number
+): void {
+  const s = d.style;
+  const r = Math.max(2, Math.round(3.4 * scale + 0.5));
+  const cx = Math.round(d.cx);
+  const cy = Math.round(d.cy);
+
+  // Fins as an X, behind the body
+  ctx.fillStyle = s.fin;
+  const arm = r + 2;
+  for (let j = 1; j <= arm; j++) {
+    for (const sx of [-1, 1]) {
+      for (const sy of [-1, 1]) {
+        dot(ctx, cx + sx * j, cy + sy * j);
+      }
+    }
+  }
+
+  if (d.approaching) {
+    // Nose-on: outline, body, warhead
+    ctx.fillStyle = NOZZLE;
+    fillDisc(ctx, cx, cy, r + 1);
+    ctx.fillStyle = BODY_MID;
+    fillDisc(ctx, cx, cy, r);
+    ctx.fillStyle = s.nose;
+    fillDisc(ctx, cx, cy, Math.max(1, Math.round(r * 0.62)));
+    ctx.fillStyle = BODY_LIGHT;
+    dot(ctx, cx - 1, cy - 1);
+  } else {
+    // Tail-on: hot exhaust disc
+    const fr = r + Math.round(ignition * (1 + flick * 1.5));
+    ctx.fillStyle = NOZZLE;
+    fillDisc(ctx, cx, cy, r + 1);
+    ctx.fillStyle = '#ef4444';
+    fillDisc(ctx, cx, cy, fr);
+    ctx.fillStyle = '#fb923c';
+    fillDisc(ctx, cx, cy, Math.max(1, fr - 1));
+    ctx.fillStyle = '#fef9c3';
+    fillDisc(ctx, cx, cy, Math.max(1, Math.round(fr * 0.5)));
+  }
+}

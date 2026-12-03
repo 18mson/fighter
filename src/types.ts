@@ -16,7 +16,10 @@ export interface AircraftState {
   throttle: number;
   boost: number;
   isBoosting: boolean;
+  health: number;
   altitudeAboveGround: number;
+  barrelRollTimer: number;
+  barrelRollDuration: number;
 }
 
 export interface CameraState {

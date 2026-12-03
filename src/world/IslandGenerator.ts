@@ -19,6 +19,8 @@ export interface TerrainCell {
   height: number;
   level: number;
   isShoreline: boolean;
+  isCoarse2: boolean;
+  isCoarse4: boolean;
   jitterX: number;
   jitterY: number;
   hasTree: boolean;
@@ -54,12 +56,17 @@ export function generateIslandChunk(
       const ny = (gy - half) / half;
       const dist = Math.sqrt(nx * nx + ny * ny);
 
+      // Scale noise coordinates by cellSize so finer grids preserve island proportions
+      const ns = cellSize / 14;
+      const sx = gx * ns;
+      const sy = gy * ns;
+
       // Domain warp for organic coastline
-      const warpX = fbm2D(gx * 0.06, gy * 0.06, seed + 17, 3) - 0.5;
-      const warpY = fbm2D(gx * 0.06 + 5.2, gy * 0.06 + 1.3, seed + 53, 3) - 0.5;
+      const warpX = fbm2D(sx * 0.06, sy * 0.06, seed + 17, 3) - 0.5;
+      const warpY = fbm2D(sx * 0.06 + 5.2, sy * 0.06 + 1.3, seed + 53, 3) - 0.5;
       const elevationNoise = fbm2D(
-        (gx + warpX * 10) * 0.075,
-        (gy + warpY * 10) * 0.075,
+        (sx + warpX * 10) * 0.075,
+        (sy + warpY * 10) * 0.075,
         seed,
         4
       );
@@ -128,6 +135,8 @@ export class IslandTerrain {
           height: LEVEL_HEIGHTS[level],
           level,
           isShoreline,
+          isCoarse2: (gx & 1) === 0 && (gy & 1) === 0,
+          isCoarse4: (gx & 3) === 0 && (gy & 3) === 0,
           jitterX,
           jitterY,
           hasTree,
@@ -159,6 +168,16 @@ export class IslandTerrain {
     height = 360
   ): void {
     const cellSize = this.chunk.cellSize;
+    const islandRadius = this.chunk.size * cellSize * 0.72;
+    const icx = this.chunk.worldX - camera.position.x;
+    const icy = this.chunk.worldY - camera.position.y;
+    const sinYaw = Math.sin(camera.yaw);
+    const cosYaw = Math.cos(camera.yaw);
+    const islandForward = icx * sinYaw + icy * cosYaw;
+    if (islandForward < -islandRadius - 60 || islandForward > 4200 + islandRadius) {
+      return;
+    }
+
     const foamPulse = 0.5 + 0.5 * Math.sin(time * 2.4);
     const ke = Math.max(0.22, Math.min(1, 0.22 + Math.abs(Math.sin(camera.pitch)) * 0.9));
 
@@ -168,9 +187,15 @@ export class IslandTerrain {
       const dx = cell.worldX - camera.position.x;
       const dy = cell.worldY - camera.position.y;
       const approxDistSq = dx * dx + dy * dy;
-      // Coarse LOD skip before projection for very distant cells
-      if (approxDistSq > 1850 * 1850 && i % 3 !== 0) continue;
-      if (approxDistSq > 1050 * 1050 && approxDistSq <= 1850 * 1850 && i % 2 === 1) continue;
+
+      let strideScale = 1;
+      if (approxDistSq > 1750 * 1750) {
+        if (!cell.isCoarse4) continue;
+        strideScale = 3.6;
+      } else if (approxDistSq > 720 * 720) {
+        if (!cell.isCoarse2) continue;
+        strideScale = 2.0;
+      }
 
       const topProj = projectPoint(
         { x: cell.worldX, y: cell.worldY, z: cell.height },
@@ -181,7 +206,7 @@ export class IslandTerrain {
 
       const lod = selectTerrainLod(topProj.depth);
       const radiusMul = lod === 'far' ? 1.05 : 0.72;
-      const radiusPx = Math.max(2, Math.ceil(cellSize * radiusMul * topProj.scale));
+      const radiusPx = Math.max(2, Math.ceil(cellSize * strideScale * radiusMul * topProj.scale));
       if (
         topProj.screenX + radiusPx < 0 ||
         topProj.screenX - radiusPx > width ||

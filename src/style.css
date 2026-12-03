@@ -121,6 +121,18 @@ body,
   background: var(--hud-warn);
 }
 
+.hud-bar-fill.hp-good {
+  background: #22c55e;
+}
+
+.hud-bar-fill.hp-warn {
+  background: #fbbf24;
+}
+
+.hud-bar-fill.hp-crit {
+  background: #ef4444;
+}
+
 #debug-overlay {
   position: absolute;
   top: 14px;

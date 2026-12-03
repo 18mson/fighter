@@ -23,7 +23,10 @@ export class Aircraft {
     this.state.throttle = fresh.throttle;
     this.state.boost = fresh.boost;
     this.state.isBoosting = fresh.isBoosting;
+    this.state.health = fresh.health;
     this.state.altitudeAboveGround = fresh.altitudeAboveGround;
+    this.state.barrelRollTimer = fresh.barrelRollTimer;
+    this.state.barrelRollDuration = fresh.barrelRollDuration;
   }
 
   readInput(input: InputManager): FlightInput {
@@ -74,7 +77,9 @@ export class Aircraft {
     width = 640,
     height = 360
   ): void {
-    // 1. Ground/water shadow
+    const relativeYaw = wrapAngle(this.state.yaw - camera.yaw);
+
+    // 1. Ground/water shadow matching the aircraft's 3D silhouette & maneuver
     const groundZ = getGroundHeight(this.state.position.x, this.state.position.y);
     const shadowProj = projectPoint(
       { x: this.state.position.x, y: this.state.position.y, z: groundZ + 0.5 },
@@ -83,28 +88,26 @@ export class Aircraft {
     );
 
     if (shadowProj.visible) {
-      const shadowScale = Math.max(0.35, shadowProj.scale);
-      const fade = Math.max(0.14, 0.5 - this.state.altitudeAboveGround * 0.0012);
-      const sw = Math.max(5, Math.round(24 * shadowScale));
-      const sh = Math.max(3, Math.round(12 * shadowScale));
+      const shadowScale = shadowProj.scale * 0.88;
+      const fade = Math.max(0.14, 0.48 - this.state.altitudeAboveGround * 0.0012);
 
       out.push({
         depth: shadowProj.depth - 0.1,
         draw: (ctx) => {
-          ctx.save();
-          ctx.fillStyle = `rgba(8, 16, 32, ${fade.toFixed(2)})`;
-          ctx.beginPath();
-          ctx.ellipse(
-            Math.round(shadowProj.screenX),
-            Math.round(shadowProj.screenY),
-            sw,
-            sh,
-            0,
-            0,
-            Math.PI * 2
+          spriteRenderer.renderShadow(
+            ctx,
+            {
+              screenX: shadowProj.screenX,
+              screenY: shadowProj.screenY,
+              scale: shadowScale,
+              relativeYaw,
+              cameraPitch: camera.pitch,
+              aircraftPitch: this.state.pitch,
+              aircraftRoll: this.state.roll,
+              cameraRoll: camera.roll,
+            },
+            fade
           );
-          ctx.fill();
-          ctx.restore();
         },
       });
     }
@@ -117,7 +120,6 @@ export class Aircraft {
     const proj = projectPoint(this.state.position, camera, { width, height });
     if (!proj.visible) return;
 
-    const relativeYaw = wrapAngle(this.state.yaw - camera.yaw);
     // Scale tuned so the 32x32 sprite feels bold and readable in chase & overhead
     const renderScale = proj.scale * 0.88;
 

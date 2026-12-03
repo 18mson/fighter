@@ -34,6 +34,8 @@ export class SpriteStackRenderer {
   private styles: string[] = [];
   private sx!: Float32Array; private sy!: Float32Array; private dp!: Float32Array; private lit!: Uint8Array;
   private order!: Int32Array; private bucket!: Int32Array;
+  private shadowCanvas: HTMLCanvasElement | null = null;
+  private shadowCtx: CanvasRenderingContext2D | null = null;
 
   constructor(atlas: HTMLCanvasElement, private readonly data: SpriteStackData) {
     const W = data.sliceWidth, H = data.sliceHeight, NZ = data.slices.length;
@@ -119,5 +121,57 @@ export class SpriteStackRenderer {
       ctx.fillRect(Math.round(this.sx[i] - s / 2), Math.round(this.sy[i] - s / 2), s, s);
     }
     if (p.debugMode) { ctx.fillStyle = '#f43f5e'; ctx.fillRect(Math.round(p.screenX) - 1, Math.round(p.screenY) - 1, 3, 3); }
+  }
+
+  /**
+   * Projects the aircraft's rotated 3D voxels onto the horizontal ground plane
+   * into an offscreen buffer and blits it once so shadow opacity stays uniform.
+   */
+  renderShadow(ctx: CanvasRenderingContext2D, p: SpriteStackRenderParams, alpha: number): void {
+    const n = this.n;
+    if (!n) return;
+
+    if (!this.shadowCanvas) {
+      this.shadowCanvas = document.createElement('canvas');
+      this.shadowCanvas.width = 128;
+      this.shadowCanvas.height = 128;
+      this.shadowCtx = this.shadowCanvas.getContext('2d');
+    }
+    const sCtx = this.shadowCtx;
+    const sCan = this.shadowCanvas;
+    if (!sCtx || !sCan) return;
+
+    const unit = Math.min(2.2, Math.max(0.2, p.scale) * (32 / this.data.sliceWidth));
+    const e = Math.min(1.5, Math.max(0.1, Math.abs(p.cameraPitch) + 0.1));
+    const se = Math.sin(e);
+    const cr = Math.cos(p.aircraftRoll), sr = Math.sin(p.aircraftRoll);
+    const cp = Math.cos(p.aircraftPitch), sp = Math.sin(p.aircraftPitch);
+    const cy = Math.cos(p.relativeYaw), sy = Math.sin(p.relativeYaw);
+    const ca = Math.cos(-p.cameraRoll), sa = Math.sin(-p.cameraRoll);
+
+    sCtx.clearRect(0, 0, sCan.width, sCan.height);
+    sCtx.fillStyle = '#081020';
+    const half = sCan.width * 0.5;
+    const s = Math.max(1, Math.ceil(unit + 0.5));
+
+    for (let i = 0; i < n; i += 2) {
+      const X = this.vx[i], F = this.vf[i], Z = this.vz[i];
+      const x1 = X * cr + Z * sr;
+      const z1 = -X * sr + Z * cr;
+      const f2 = F * cp - z1 * sp;
+      const x3 = x1 * cy + f2 * sy;
+      const f3 = -x1 * sy + f2 * cy;
+
+      const ux = x3 * unit;
+      const uy = -(f3 * se) * unit;
+      const px = half + ux * ca - uy * sa;
+      const py = half + ux * sa + uy * ca;
+      sCtx.fillRect(Math.round(px - s * 0.5), Math.round(py - s * 0.5), s, s);
+    }
+
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.drawImage(sCan, Math.round(p.screenX - half), Math.round(p.screenY - half));
+    ctx.restore();
   }
 }
