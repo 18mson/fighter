@@ -492,6 +492,7 @@ describe('Barrel Roll & MissileSystem', () => {
   it('player missile curves onto and destroys a moving target', () => {
     const missiles = new MissileSystem();
     const target = {
+      id: 0,
       position: { x: 160, y: 520, z: 110 },
       yaw: Math.PI / 2,
       pitch: 0,
@@ -843,5 +844,31 @@ describe('Banded dithering (clean pixel look)', () => {
     let sparkles = 0;
     for (let i = 0; i < W * H; i++) if (pb.pixels[i] >>> 0 === sparkle) sparkles++;
     expect(sparkles).toBeLessThan(W * H * 0.004);
+  });
+});
+
+import { EnemyManager } from '../entities/EnemyManager';
+
+describe('R1: ids and seeded gameplay RNG', () => {
+  it('same seed spawns identical enemies, different seed does not', () => {
+    const a = new EnemyManager(5, new SeededRandom(7));
+    const b = new EnemyManager(5, new SeededRandom(7));
+    const c = new EnemyManager(5, new SeededRandom(8));
+    const p = { x: 0, y: 0, z: 100 };
+    a.spawnProcedural(p, 0);
+    b.spawnProcedural(p, 0);
+    c.spawnProcedural(p, 0);
+    const strip = (m: EnemyManager) => m.getEnemies().map((e) => ({ ...e, id: 0 }));
+    expect(strip(a)).toEqual(strip(b));
+    expect(strip(a)).not.toEqual(strip(c));
+  });
+
+  it('enemies have unique ids and are found by id', () => {
+    const m = new EnemyManager(5, new SeededRandom(1));
+    const ids = m.getEnemies().map((e) => e.id);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(m.getEnemyById(ids[2])).toBe(m.getEnemies()[2]);
+    m.destroyEnemy(ids[2]);
+    expect(m.getEnemies()[2].alive).toBe(false);
   });
 });

@@ -319,6 +319,22 @@ export class EjectionSequence {
     this.evaluateAt(0);
   }
 
+  /** Network/snapshot support: the sequence is a pure function of (origin, yaw, elapsed). */
+  exportState(): { active: boolean; elapsed: number; origin: Vector3; yaw: number } {
+    return { active: this.active, elapsed: this.elapsed, origin: { ...this.originPos }, yaw: this.jetYaw };
+  }
+
+  importState(st: { active: boolean; elapsed: number; origin: Vector3; yaw: number }): void {
+    if (!st.active) {
+      this.active = false;
+      this.phase = 'idle';
+      return;
+    }
+    this.start(st.origin, st.yaw);
+    this.elapsed = st.elapsed;
+    this.evaluateAt(st.elapsed);
+  }
+
   update(dt: number): {
     completed: boolean;
     finalPos: Vector3;

@@ -1,0 +1,69 @@
+import { RoguelikeManager, type BuffDefinition } from '../core/RoguelikeManager';
+import { Aircraft } from '../entities/Aircraft';
+import { EjectionSequence } from '../entities/EjectionSequence';
+import { EMPTY_INCOMING_STATUS, type IncomingMissileStatus } from '../entities/MissileSystem';
+import type { AircraftState } from '../types';
+import type { EntityId, PlayerId } from './ids';
+import type { LockTargetKind } from './LockOn';
+
+export type PlayerPhase = 'alive' | 'ejecting';
+
+export interface PlayerWeapons {
+  cannonCooldown: number;
+  missileCooldown: number;
+  rearMissileCooldown: number;
+  lockTargetId: EntityId;
+  lockTargetKind: LockTargetKind;
+  lockTimer: number;
+}
+
+export interface PlayerCooldowns {
+  evade: number;
+  emp: number;
+  repair: number;
+}
+
+/**
+ * Everything the simulation knows about one pilot. There is exactly one of these per human,
+ * whether they are local or a remote peer.
+ */
+export class PlayerSim {
+  readonly airframe = new Aircraft();
+  readonly ejection = new EjectionSequence();
+  readonly progression = new RoguelikeManager();
+
+  readonly weapons: PlayerWeapons = {
+    cannonCooldown: 0,
+    missileCooldown: 0,
+    rearMissileCooldown: 0,
+    lockTargetId: -1,
+    lockTargetKind: 'enemy',
+    lockTimer: 0,
+  };
+
+  readonly cooldowns: PlayerCooldowns = { evade: 0, emp: 0, repair: 0 };
+
+  score = 0;
+  incoming: IncomingMissileStatus = EMPTY_INCOMING_STATUS;
+  /** Buff cards waiting for this player to pick one (null when none). */
+  pendingBuffs: readonly BuffDefinition[] | null = null;
+
+  constructor(
+    readonly id: PlayerId,
+    readonly name: string,
+    readonly team: number
+  ) {}
+
+  get state(): AircraftState {
+    return this.airframe.state;
+  }
+
+  get phase(): PlayerPhase {
+    return this.ejection.isActive() ? 'ejecting' : 'alive';
+  }
+
+  resetLock(): void {
+    this.weapons.lockTargetId = -1;
+    this.weapons.lockTimer = 0;
+  }
+}

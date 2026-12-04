@@ -1,0 +1,33 @@
+import type { BuffDefinition } from '../core/RoguelikeManager';
+import type { Vector3 } from '../types';
+import type { EntityId, PlayerId } from './ids';
+
+/**
+ * Things that happened during a simulation step. The simulation never plays sounds or spawns
+ * particles itself; presentation (and later the network layer) reacts to these.
+ */
+export type SimEvent =
+  | { type: 'cannonFired'; ownerId: PlayerId }
+  | { type: 'missileLaunched'; ownerId: PlayerId; enemy: boolean; position: Vector3 }
+  | { type: 'enemyDestroyed'; enemyId: EntityId; position: Vector3; killerId: PlayerId }
+  | {
+      type: 'playerHit';
+      playerId: PlayerId;
+      attackerId: PlayerId;
+      damage: number;
+      position: Vector3;
+      fatal: boolean;
+    }
+  | { type: 'playerCrashed'; playerId: PlayerId; position: Vector3; yaw: number; byAttacker: PlayerId }
+  | { type: 'ejectionStarted'; playerId: PlayerId; position: Vector3; yaw: number }
+  | { type: 'ejectionFinished'; playerId: PlayerId }
+  | { type: 'explosion'; position: Vector3; size: number }
+  | { type: 'spark'; position: Vector3; count: number }
+  | { type: 'evade'; playerId: PlayerId; result: 'evaded' | 'early' | 'none' }
+  | { type: 'emp'; playerId: PlayerId; position: Vector3 }
+  | { type: 'repair'; playerId: PlayerId }
+  | { type: 'missileDodge'; position: Vector3 }
+  | { type: 'missileDetonate'; position: Vector3 }
+  | { type: 'wreckSmoke'; position: Vector3 }
+  | { type: 'wreckImpact'; position: Vector3 }
+  | { type: 'buffOffer'; playerId: PlayerId; level: number; cards: readonly BuffDefinition[] };

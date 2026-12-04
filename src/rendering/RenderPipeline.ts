@@ -9,10 +9,12 @@ import type { EnemyManager } from '../entities/EnemyManager';
 import type { IncomingMissileStatus, MissileSystem } from '../entities/MissileSystem';
 import type { ProjectileSystem } from '../entities/ProjectileSystem';
 import type { WreckSystem } from '../entities/WreckSystem';
-import type { CameraMode, CameraState, RenderableItem } from '../types';
+import type { PlayerSim } from '../sim/PlayerSim';
+import type { CameraMode, CameraState, RenderableItem, Vector3 } from '../types';
 import type { CockpitRadarBlip, HUD } from '../ui/HUD';
 import type { World } from '../world/World';
 import { renderCloudFogOverlay } from './AtmosphereRenderer';
+import type { EnemyView } from '../view/EnemyView';
 import { RenderProfiler, type ProfilerSnapshot } from './RenderProfiler';
 import { TerrainRaycaster } from './TerrainRaycaster';
 
@@ -22,6 +24,7 @@ export interface RenderSceneInput {
   world: World;
   aircraft: Aircraft;
   enemies: EnemyManager;
+  enemyView: EnemyView;
   projectiles: ProjectileSystem;
   missiles: MissileSystem;
   wrecks: WreckSystem;
@@ -29,7 +32,10 @@ export interface RenderSceneInput {
   ejection: EjectionSequence;
   spriteRenderer: SpriteStackRenderer;
   hud: HUD;
-  lockTargetIdx: number;
+  /** World position of the current lock target (enemy or player), or null. */
+  lockTargetPosition: Vector3 | null;
+  /** Every other pilot in the match, drawn like the local aircraft. */
+  remotePlayers: readonly PlayerSim[];
   lockProgress: number;
   incoming: IncomingMissileStatus;
   ringSmooth: number;
@@ -106,13 +112,21 @@ export class RenderPipeline {
     this.renderables.length = 0;
     const depthBuf = this.terrainRaycaster.depthBuffer;
     world.collectRenderables(camera, this.renderables, width, height, depthBuf);
-    scene.enemies.collectRenderables(camera, this.renderables, width, height, world.time, depthBuf);
+    scene.enemyView.collectRenderables(
+      scene.enemies.getEnemies(),
+      camera,
+      this.renderables,
+      width,
+      height,
+      world.time,
+      depthBuf
+    );
     scene.projectiles.collectRenderables(camera, this.renderables, width, height, depthBuf);
     scene.missiles.collectRenderables(camera, this.renderables, width, height, depthBuf);
     scene.wrecks.collectRenderables(
       camera,
       scene.spriteRenderer,
-      scene.enemies.getSpriteRenderer(),
+      scene.enemyView.getSpriteRenderer(),
       this.renderables,
       width,
       height,
@@ -142,6 +156,32 @@ export class RenderPipeline {
         depthBuf
       );
     }
+    for (const other of scene.remotePlayers) {
+      if (other.ejection.isActive()) {
+        other.ejection.collectRenderables(
+          camera,
+          camera.yaw,
+          scene.spriteRenderer,
+          this.renderables,
+          world.time,
+          depthBuf,
+          (x, y) => world.getGroundHeightAt(x, y),
+          width,
+          height
+        );
+      } else {
+        other.airframe.collectRenderables(
+          camera,
+          'chase',
+          scene.spriteRenderer,
+          (x, y) => world.getGroundHeightAt(x, y),
+          this.renderables,
+          false,
+          world.time,
+          depthBuf
+        );
+      }
+    }
     scene.particles.collectRenderables(camera, this.renderables, width, height, depthBuf);
 
     const sortStart = performance.now();
@@ -158,11 +198,8 @@ export class RenderPipeline {
     if (!scene.ejection.isActive()) {
       scene.hud.renderEnemyEdgeMarkers(ctx, camera, scene.enemies.getEnemies());
     }
-    if (!scene.ejection.isActive() && scene.lockTargetIdx >= 0 && scene.lockProgress > 0) {
-      const targetEnemy = scene.enemies.getEnemies()[scene.lockTargetIdx];
-      if (targetEnemy && targetEnemy.alive) {
-        scene.hud.renderLockReticle(ctx, camera, targetEnemy.position, scene.lockProgress);
-      }
+    if (!scene.ejection.isActive() && scene.lockTargetPosition && scene.lockProgress > 0) {
+      scene.hud.renderLockReticle(ctx, camera, scene.lockTargetPosition, scene.lockProgress);
     }
 
     if (!scene.ejection.isActive() && scene.incoming.ringVisible) {

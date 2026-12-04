@@ -1,9 +1,31 @@
 import { projectPoint } from '../engine/Projection';
 import type { CameraState, RenderableItem, Vector3 } from '../types';
 import { clamp, lerp } from '../utils/MathUtils';
+import { NO_ID, type EntityId, type PlayerId } from '../sim/ids';
 import type { EnemyAircraft } from './EnemyManager';
 
 export type MissileOwner = 'player' | 'enemy';
+export type MissileTargetKind = 'none' | 'enemy' | 'player';
+
+/** A player as seen by missile guidance and hit detection. */
+export interface MissileTargetPlayer {
+  id: PlayerId;
+  position: Vector3;
+  velocity: Vector3;
+}
+
+export interface MissileUpdateContext {
+  players: readonly MissileTargetPlayer[];
+  enemies: readonly EnemyAircraft[];
+  getGroundHeight: (x: number, y: number) => number;
+  onEnemyHit: (enemyId: EntityId, pos: Vector3, ownerId: PlayerId) => void;
+  onPlayerHit: (playerId: PlayerId, ownerId: PlayerId, pos: Vector3) => void;
+}
+
+export interface MissileOwnerInfo {
+  ownerId: PlayerId;
+  ownerTeam: number;
+}
 
 export interface MissileEvent {
   type: 'dodge' | 'detonate';
@@ -41,6 +63,25 @@ export const EMPTY_INCOMING_STATUS: IncomingMissileStatus = {
   ringProgress: 0,
 };
 
+export interface MissileState {
+  owner: MissileOwner;
+  position: Vector3;
+  velocity: Vector3;
+  speed: number;
+  cruiseSpeed: number;
+  launchSpeed: number;
+  rampTime: number;
+  turnRate: number;
+  age: number;
+  life: number;
+  evaded: boolean;
+  targetId: EntityId;
+  targetKind: MissileTargetKind;
+  ownerId: PlayerId;
+  ownerTeam: number;
+  lateralOffset: number;
+}
+
 const MAX_MISSILES = 24;
 const HIT_RADIUS = 24;
 const PLAYER_HIT_RADIUS = 32;
@@ -65,7 +106,10 @@ interface Missile {
   age: number;
   life: number;
   evaded: boolean;
-  targetEnemyIdx: number;
+  targetId: EntityId;
+  targetKind: MissileTargetKind;
+  ownerId: PlayerId;
+  ownerTeam: number;
   lateralOffset: number;
   trail: Float32Array;
   trailHead: number;
@@ -83,8 +127,17 @@ interface SpawnParams {
   rampTime: number;
   turnRate: number;
   life: number;
-  targetEnemyIdx: number;
+  targetId: EntityId;
+  targetKind?: MissileTargetKind;
+  ownerId?: PlayerId;
+  ownerTeam?: number;
   lateralOffset: number;
+}
+
+/** True while a missile is homing on `playerId` (or on any player when omitted, enemy-owned only) and can still be dodged. */
+function isIncoming(m: Missile, playerId?: PlayerId): boolean {
+  if (!m.alive || m.evaded || m.targetKind !== 'player') return false;
+  return playerId === undefined ? m.owner === 'enemy' : m.targetId === playerId;
 }
 
 /** Seconds until a missile reaches the player, using the real closing speed along the line of sight. */
@@ -116,6 +169,7 @@ function smoothstep01(t: number): number {
 }
 
 export class MissileSystem {
+  private trailSeedCounter = 1;
   private readonly pool: Missile[] = [];
   private events: MissileEvent[] = [];
   private pylonSide = 1;
@@ -136,7 +190,10 @@ export class MissileSystem {
         age: 0,
         life: 0,
         evaded: false,
-        targetEnemyIdx: -1,
+        targetId: -1,
+        targetKind: 'none',
+        ownerId: NO_ID,
+        ownerTeam: -1,
         lateralOffset: 0,
         trail: new Float32Array(TRAIL_POINTS * TRAIL_STRIDE),
         trailHead: 0,
@@ -145,6 +202,47 @@ export class MissileSystem {
         trailSeed: 0,
       });
     }
+  }
+
+  /** Flying missiles only. Smoke trails are cosmetic and are rebuilt locally. */
+  exportState(): MissileState[] {
+    return this.pool
+      .filter((m) => m.alive)
+      .map((m) => ({
+        owner: m.owner,
+        position: { ...m.position },
+        velocity: { ...m.velocity },
+        speed: m.speed,
+        cruiseSpeed: m.cruiseSpeed,
+        launchSpeed: m.launchSpeed,
+        rampTime: m.rampTime,
+        turnRate: m.turnRate,
+        age: m.age,
+        life: m.life,
+        evaded: m.evaded,
+        targetId: m.targetId,
+        targetKind: m.targetKind,
+        ownerId: m.ownerId,
+        ownerTeam: m.ownerTeam,
+        lateralOffset: m.lateralOffset,
+      }));
+  }
+
+  importState(list: readonly MissileState[]): void {
+    for (const m of this.pool) {
+      m.active = false;
+      m.alive = false;
+      m.trailCount = 0;
+    }
+    list.slice(0, this.pool.length).forEach((st, i) => {
+      const m = this.pool[i];
+      Object.assign(m, st, { active: true, alive: true });
+      m.position = { ...st.position };
+      m.velocity = { ...st.velocity };
+      m.trailHead = 0;
+      m.trailCount = 0;
+      m.trailTimer = TRAIL_INTERVAL;
+    });
   }
 
   /** Events (near-miss, detonation) produced since the last call, for particles/sound. */
@@ -158,8 +256,9 @@ export class MissileSystem {
     origin: Vector3,
     yaw: number,
     pitch: number,
-    targetEnemyIdx: number,
-    inheritSpeed = 160
+    targetId: EntityId,
+    inheritSpeed = 160,
+    opts: Partial<MissileOwnerInfo> & { targetKind?: MissileTargetKind } = {}
   ): void {
     // Alternate under-wing pylons; missile drops slightly, then ignites and curves onto the target.
     this.pylonSide = -this.pylonSide;
@@ -182,7 +281,10 @@ export class MissileSystem {
       rampTime: 0.5,
       turnRate: 4.2,
       life: 4.5,
-      targetEnemyIdx,
+      targetId,
+      targetKind: opts.targetKind,
+      ownerId: opts.ownerId,
+      ownerTeam: opts.ownerTeam,
       lateralOffset: 0,
     });
   }
@@ -192,7 +294,12 @@ export class MissileSystem {
    * Does not home on enemies (easy for flanking enemies to dodge),
    * while able to intercept incoming enemy missiles tailing the player.
    */
-  launchPlayerRearMissile(origin: Vector3, yaw: number, pitch: number): void {
+  launchPlayerRearMissile(
+    origin: Vector3,
+    yaw: number,
+    pitch: number,
+    opts: Partial<MissileOwnerInfo> = {}
+  ): void {
     const backYaw = yaw + Math.PI;
     const cp = Math.cos(-pitch);
     const speed = 285;
@@ -213,12 +320,15 @@ export class MissileSystem {
       rampTime: 0.1,
       turnRate: 0,
       life: 2.6,
-      targetEnemyIdx: -1,
+      targetId: -1,
+      targetKind: 'none',
+      ownerId: opts.ownerId,
+      ownerTeam: opts.ownerTeam,
       lateralOffset: 0,
     });
   }
 
-  launchEnemyTwinSalvo(origin: Vector3, targetPos: Vector3): void {
+  launchEnemyTwinSalvo(origin: Vector3, targetPos: Vector3, targetPlayerId: PlayerId = 0): void {
     const dx = targetPos.x - origin.x;
     const dy = targetPos.y - origin.y;
     const dz = targetPos.z - origin.z;
@@ -246,7 +356,8 @@ export class MissileSystem {
         rampTime: 0.55,
         turnRate: 2.6,
         life: 5.5,
-        targetEnemyIdx: -1,
+        targetId: targetPlayerId,
+        targetKind: 'player',
         lateralOffset: side * 16,
       });
     }
@@ -274,12 +385,15 @@ export class MissileSystem {
       m.age = 0;
       m.life = p.life;
       m.evaded = false;
-      m.targetEnemyIdx = p.targetEnemyIdx;
+      m.targetId = p.targetId;
+      m.targetKind = p.targetKind ?? (p.owner === 'enemy' ? 'player' : p.targetId >= 0 ? 'enemy' : 'none');
+      m.ownerId = p.ownerId ?? NO_ID;
+      m.ownerTeam = p.ownerTeam ?? (p.owner === 'enemy' ? -1 : 0);
       m.lateralOffset = p.lateralOffset;
       m.trailHead = 0;
       m.trailCount = 0;
       m.trailTimer = TRAIL_INTERVAL; // first puff right at the rail
-      m.trailSeed = Math.floor(Math.random() * 1000);
+      m.trailSeed = (this.trailSeedCounter = (this.trailSeedCounter * 7 + 13) % 1000);
       return;
     }
   }
@@ -289,12 +403,17 @@ export class MissileSystem {
    * Dodged missiles lose guidance, veer off sideways and fly past the aircraft.
    * Returns how many were dodged (0 = pressed too early).
    */
-  triggerEvasion(playerPos: Vector3, playerVel: Vector3, evadeBonus = 0): number {
+  triggerEvasion(
+    playerPos: Vector3,
+    playerVel: Vector3,
+    evadeBonus = 0,
+    playerId?: PlayerId
+  ): number {
     let evadedCount = 0;
     const maxTti = EVADE_TTI_MAX + evadeBonus;
     for (let i = 0; i < this.pool.length; i++) {
       const m = this.pool[i];
-      if (!m.alive || m.owner !== 'enemy' || m.evaded) continue;
+      if (!isIncoming(m, playerId)) continue;
       if (timeToImpact(m, playerPos, playerVel) > maxTti) continue;
 
       m.evaded = true;
@@ -322,11 +441,11 @@ export class MissileSystem {
   }
 
   /** Detonates all active incoming enemy missiles (used by [Q] EMP Flare). */
-  clearAllIncomingEnemyMissiles(): number {
+  clearAllIncomingEnemyMissiles(playerId?: PlayerId): number {
     let cleared = 0;
     for (let i = 0; i < this.pool.length; i++) {
       const m = this.pool[i];
-      if (!m.alive || m.owner !== 'enemy' || m.evaded) continue;
+      if (!isIncoming(m, playerId)) continue;
       m.alive = false;
       this.events.push({ type: 'detonate', position: { ...m.position } });
       cleared++;
@@ -337,7 +456,8 @@ export class MissileSystem {
   getIncomingStatus(
     playerPos: Vector3,
     playerVel: Vector3,
-    evadeBonus = 0
+    evadeBonus = 0,
+    playerId?: PlayerId
   ): IncomingMissileStatus {
     let count = 0;
     let minDistance = Infinity;
@@ -346,7 +466,7 @@ export class MissileSystem {
 
     for (let i = 0; i < this.pool.length; i++) {
       const m = this.pool[i];
-      if (!m.alive || m.owner !== 'enemy' || m.evaded) continue;
+      if (!isIncoming(m, playerId)) continue;
       count++;
       const dist = Math.hypot(
         m.position.x - playerPos.x,
@@ -373,11 +493,18 @@ export class MissileSystem {
     };
   }
 
-  getActiveEnemyMissileCount(): number {
+  getActiveEnemyMissileCount(targetPlayerId?: PlayerId): number {
     let count = 0;
     for (let i = 0; i < this.pool.length; i++) {
       const m = this.pool[i];
-      if (m.alive && m.owner === 'enemy' && !m.evaded) count++;
+      if (
+        m.alive &&
+        m.owner === 'enemy' &&
+        !m.evaded &&
+        (targetPlayerId === undefined || m.targetId === targetPlayerId)
+      ) {
+        count++;
+      }
     }
     return count;
   }
@@ -393,14 +520,26 @@ export class MissileSystem {
     return out;
   }
 
+  /** Single-player convenience wrapper (player id 0). Kept for tests and simple callers. */
   update(
     dt: number,
     playerPos: Vector3,
     enemies: readonly EnemyAircraft[],
-    onEnemyHit: (enemyIdx: number, pos: Vector3) => void,
+    onEnemyHit: (enemyId: EntityId, pos: Vector3) => void,
     onPlayerHit: () => void,
     getGroundHeight: (x: number, y: number) => number = () => 0
   ): void {
+    this.step(dt, {
+      players: [{ id: 0, position: playerPos, velocity: { x: 0, y: 0, z: 0 } }],
+      enemies,
+      getGroundHeight,
+      onEnemyHit: (id, pos) => onEnemyHit(id, pos),
+      onPlayerHit: () => onPlayerHit(),
+    });
+  }
+
+  step(dt: number, ctx: MissileUpdateContext): void {
+    const { players, enemies, getGroundHeight } = ctx;
     for (let i = 0; i < this.pool.length; i++) {
       const m = this.pool[i];
       if (!m.active) continue;
@@ -423,8 +562,10 @@ export class MissileSystem {
       // Motor ramp: slides off the rail, then accelerates to cruise speed.
       m.speed = lerp(m.launchSpeed, m.cruiseSpeed, smoothstep01(m.age / m.rampTime));
 
-      if (m.owner === 'player') {
-        const target = m.targetEnemyIdx >= 0 ? enemies[m.targetEnemyIdx] : undefined;
+      if (m.targetKind !== 'player') {
+        // Player-fired missile that hunts an enemy aircraft (or flies unguided).
+        const target =
+          m.targetId >= 0 ? enemies.find((en) => en.id === m.targetId) : undefined;
         if (target && target.alive && m.turnRate > 0) {
           // Lead pursuit: aim where the target will be, not where it is.
           const dist = Math.hypot(
@@ -449,10 +590,12 @@ export class MissileSystem {
         }
         this.advance(m, dt);
 
-        // Mid-air interception against incoming enemy missiles
+        // Mid-air interception against hostile incoming missiles
         for (let j = 0; j < this.pool.length; j++) {
           const em = this.pool[j];
-          if (!em.alive || em.owner !== 'enemy' || em.evaded) continue;
+          if (em === m || !em.alive || em.evaded || em.targetKind !== 'player') continue;
+          const hostile = em.owner === 'enemy' || em.ownerTeam !== m.ownerTeam;
+          if (!hostile) continue;
           const mDist = Math.hypot(
             m.position.x - em.position.x,
             m.position.y - em.position.y,
@@ -467,7 +610,7 @@ export class MissileSystem {
         }
         if (!m.alive) continue;
 
-        if (m.targetEnemyIdx >= 0) {
+        if (m.targetId >= 0) {
           if (target && target.alive) {
             const dist = Math.hypot(
               m.position.x - target.position.x,
@@ -476,7 +619,7 @@ export class MissileSystem {
             );
             if (dist <= PLAYER_HIT_RADIUS) {
               m.alive = false;
-              onEnemyHit(m.targetEnemyIdx, { ...target.position });
+              ctx.onEnemyHit(m.targetId, { ...target.position }, m.ownerId);
             }
           }
         } else {
@@ -490,38 +633,46 @@ export class MissileSystem {
             );
             if (dist <= PLAYER_HIT_RADIUS) {
               m.alive = false;
-              onEnemyHit(ei, { ...e.position });
+              ctx.onEnemyHit(e.id, { ...e.position }, m.ownerId);
               break;
             }
           }
         }
       } else {
+        // Missile homing on a player aircraft (enemy salvo, or a PvP lock-on).
+        const tp = players.find((pl) => pl.id === m.targetId);
+        const playerPos = tp ? tp.position : undefined;
         if (!m.evaded) {
-          const lx = playerPos.x - m.position.x;
-          const ly = playerPos.y - m.position.y;
-          const lz = playerPos.z - m.position.z;
-          const distToPlayer = Math.hypot(lx, ly, lz);
-          // Twin formation offset, measured from the line of sight so it never feeds back
-          // into the heading. Fades out so both missiles converge on the aircraft.
-          const lenXY = Math.hypot(lx, ly) || 1;
-          const offsetScale = clamp((distToPlayer - 60) / 160, 0, 1);
-          this.steer(
-            m,
-            {
-              x: playerPos.x + (ly / lenXY) * m.lateralOffset * offsetScale,
-              y: playerPos.y - (lx / lenXY) * m.lateralOffset * offsetScale,
-              z: playerPos.z,
-            },
-            m.turnRate,
-            dt
-          );
+          if (playerPos) {
+            const lx = playerPos.x - m.position.x;
+            const ly = playerPos.y - m.position.y;
+            const lz = playerPos.z - m.position.z;
+            const distToPlayer = Math.hypot(lx, ly, lz);
+            // Twin formation offset, measured from the line of sight so it never feeds back
+            // into the heading. Fades out so both missiles converge on the aircraft.
+            const lenXY = Math.hypot(lx, ly) || 1;
+            const offsetScale = clamp((distToPlayer - 60) / 160, 0, 1);
+            this.steer(
+              m,
+              {
+                x: playerPos.x + (ly / lenXY) * m.lateralOffset * offsetScale,
+                y: playerPos.y - (lx / lenXY) * m.lateralOffset * offsetScale,
+                z: playerPos.z,
+              },
+              m.turnRate,
+              dt
+            );
+          } else {
+            this.holdSpeed(m);
+          }
         } else {
           // Once the evaded missile has passed ahead of the aircraft, drop it downward
-          const relX = m.position.x - playerPos.x;
-          const relY = m.position.y - playerPos.y;
-          const relZ = m.position.z - playerPos.z;
+          const ref = playerPos ?? m.position;
+          const relX = m.position.x - ref.x;
+          const relY = m.position.y - ref.y;
+          const relZ = m.position.z - ref.z;
           const passedAircraft =
-            relX * m.velocity.x + relY * m.velocity.y + relZ * m.velocity.z > 0;
+            !playerPos || relX * m.velocity.x + relY * m.velocity.y + relZ * m.velocity.z > 0;
           if (passedAircraft) {
             m.velocity.z -= 95 * dt;
             m.velocity.x *= Math.max(0, 1 - 0.12 * dt);
@@ -540,7 +691,7 @@ export class MissileSystem {
           }
         }
 
-        if (!m.evaded) {
+        if (!m.evaded && playerPos) {
           const dist = Math.hypot(
             m.position.x - playerPos.x,
             m.position.y - playerPos.y,
@@ -548,7 +699,7 @@ export class MissileSystem {
           );
           if (dist <= HIT_RADIUS) {
             m.alive = false;
-            onPlayerHit();
+            ctx.onPlayerHit(m.targetId, m.ownerId, { ...m.position });
           }
         }
       }

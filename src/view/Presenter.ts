@@ -1,0 +1,450 @@
+import { SoundEngine } from '../audio/SoundEngine';
+import { CameraController } from '../camera/CameraController';
+import { RescueCamera } from '../camera/RescueCamera';
+import type { InputManager } from '../core/InputManager';
+import { type QualityPreset } from '../core/GameConfig';
+import type { LoopStats } from '../core/GameLoop';
+import { ParticleSystem } from '../effects/ParticleSystem';
+import { CanvasRenderer } from '../engine/CanvasRenderer';
+import { SpriteStackRenderer } from '../engine/SpriteStack';
+import { EMPTY_INCOMING_STATUS } from '../entities/MissileSystem';
+import { RenderPipeline } from '../rendering/RenderPipeline';
+import type { PlayerId } from '../sim/ids';
+import type { PlayerSim } from '../sim/PlayerSim';
+import type { SimEvent } from '../sim/SimEvents';
+import type { Simulation } from '../sim/Simulation';
+import { createAircraftSpriteAtlas } from '../sprites/AircraftSprite';
+import { BuffModal } from '../ui/BuffModal';
+import { DebugPanel } from '../ui/DebugPanel';
+import { HUD, type EvadeFeedback } from '../ui/HUD';
+import { saveSettings, type GameSettings } from '../ui/SettingsPanel';
+import { expLerp } from '../utils/MathUtils';
+import type { Vector3 } from '../types';
+import type { World } from '../world/World';
+import { EnemyView } from './EnemyView';
+
+export interface PresenterDeps {
+  canvas: HTMLCanvasElement;
+  hudContainer: HTMLElement;
+  debugContainer: HTMLElement;
+  buffContainer: HTMLElement;
+  sim: Simulation;
+  world: World;
+  localPlayerId: PlayerId;
+  input: InputManager;
+  settings: GameSettings;
+  initialQuality: QualityPreset;
+  getLoopStats: () => LoopStats;
+}
+
+/**
+ * Everything the player sees and hears: camera, HUD, sound, particles, screen shake and the
+ * rescue cutscene. It only reads the Simulation and reacts to SimEvents; it never changes
+ * gameplay state (the one exception is relaying a buff choice, which goes through the sim API).
+ */
+export class Presenter {
+  readonly renderer: CanvasRenderer;
+  readonly camera = new CameraController();
+
+  private readonly rescueCamera = new RescueCamera();
+  private readonly particles = new ParticleSystem();
+  private readonly sound = new SoundEngine();
+  private readonly pipeline = new RenderPipeline();
+  private readonly enemyView = new EnemyView();
+  private readonly spriteRenderer: SpriteStackRenderer;
+  private readonly hud: HUD;
+  private readonly debugPanel: DebugPanel;
+  private readonly buffModal: BuffModal;
+
+  private readonly sim: Simulation;
+  private readonly world: World;
+  private readonly localId: PlayerId;
+  private readonly settings: GameSettings;
+  private readonly getLoopStats: () => LoopStats;
+
+  private showGrid = false;
+  private showSliceDebug = false;
+  private shakeIntensity = 0;
+  private departureVaporTimer = 0;
+  private evadeFeedback: EvadeFeedback = 'none';
+  private evadeFeedbackTimer = 0;
+  private ringSmooth = 0;
+  private warningBeepTimer = 0;
+
+  private readonly onWindowResize = (): void => {
+    this.renderer.resize();
+  };
+
+  private readonly onFirstInteraction = (): void => {
+    this.sound.unlock();
+  };
+
+  private readonly onHudClick = (e: MouseEvent): void => {
+    const target = (e.target as HTMLElement | null)?.closest<HTMLElement>('[data-hud-action]');
+    if (!target) return;
+    const action = target.dataset.hudAction;
+    if (action === 'cam') this.camera.cycleMode();
+    else if (action === 'weather') {
+      this.settings.weather = this.world.cycleWeather();
+      saveSettings(this.settings);
+    } else if (action === 'quality') this.cycleQuality();
+    else if (action === 'mute') {
+      this.settings.muted = this.sound.toggleMute();
+      saveSettings(this.settings);
+    } else if (action === 'debug') this.debugPanel.toggle();
+  };
+
+  constructor(private readonly deps: PresenterDeps) {
+    this.sim = deps.sim;
+    this.world = deps.world;
+    this.localId = deps.localPlayerId;
+    this.settings = deps.settings;
+    this.getLoopStats = deps.getLoopStats;
+
+    this.renderer = new CanvasRenderer(deps.canvas, deps.initialQuality);
+    this.hud = new HUD(deps.hudContainer);
+    this.debugPanel = new DebugPanel(deps.debugContainer);
+    this.buffModal = new BuffModal(deps.buffContainer);
+    this.sound.setMuted(this.settings.muted);
+
+    const atlas = createAircraftSpriteAtlas();
+    this.spriteRenderer = new SpriteStackRenderer(atlas.canvas, atlas.stack);
+
+    deps.hudContainer.addEventListener('click', this.onHudClick);
+    window.addEventListener('resize', this.onWindowResize);
+    window.addEventListener('keydown', this.onFirstInteraction, { once: true });
+    window.addEventListener('pointerdown', this.onFirstInteraction, { once: true });
+  }
+
+  private get local(): PlayerSim {
+    const p = this.sim.getPlayer(this.localId);
+    if (!p) throw new Error('Local player is not in the simulation');
+    return p;
+  }
+
+  destroy(): void {
+    window.removeEventListener('resize', this.onWindowResize);
+    this.deps.hudContainer.removeEventListener('click', this.onHudClick);
+  }
+
+  // ───────────────────────────── queries used by Game ─────────────────────────────
+
+  isBuffModalOpen(): boolean {
+    return this.buffModal.isOpen();
+  }
+
+  pickBuffIndex(index: number): void {
+    this.buffModal.pickIndex(index);
+  }
+
+  snapCamera(): void {
+    this.camera.snapToTarget(this.local.state);
+  }
+
+  getQuality(): QualityPreset {
+    return this.renderer.quality;
+  }
+
+  // ───────────────────────────── UI keys (never touch the simulation) ─────────────────────────────
+
+  handleUiKeys(input: InputManager): void {
+    if (input.wasJustPressed('KeyC')) this.camera.cycleMode();
+    if (input.wasJustPressed('F1') || input.wasJustPressed('Backquote')) this.debugPanel.toggle();
+    if (input.wasJustPressed('KeyG')) this.showGrid = !this.showGrid;
+    if (input.wasJustPressed('KeyV')) this.showSliceDebug = !this.showSliceDebug;
+    if (input.wasJustPressed('KeyM')) input.toggleMouseSteer();
+    if (input.wasJustPressed('KeyN')) {
+      this.settings.muted = this.sound.toggleMute();
+      saveSettings(this.settings);
+    }
+    if (input.wasJustPressed('KeyT')) {
+      this.settings.weather = this.world.cycleWeather();
+      saveSettings(this.settings);
+    }
+    if (input.wasJustPressed('KeyP')) this.cycleQuality();
+    // Re-rolling the island is only allowed offline; online the host owns the seed.
+    if (input.wasJustPressed('KeyR') && this.sim.mode.kind === 'single') {
+      const nextSeed = Math.floor(Math.random() * 900000) + 100000;
+      this.world.regenerate(nextSeed, this.local.state.position);
+    }
+  }
+
+  private cycleQuality(): void {
+    const order: QualityPreset[] = ['low', 'medium', 'high'];
+    const next = order[(order.indexOf(this.renderer.quality) + 1) % order.length];
+    this.renderer.setQuality(next);
+    this.settings.quality = next;
+    saveSettings(this.settings);
+  }
+
+  // ───────────────────────────── per simulation tick ─────────────────────────────
+
+  /** Reacts to one simulation step: sounds, particles, camera, world animation. */
+  onSimStep(dt: number, events: readonly SimEvent[]): void {
+    for (const ev of events) this.handleEvent(ev);
+
+    const local = this.local;
+    const ejecting = local.ejection.isActive();
+
+    if (this.shakeIntensity > 0) this.shakeIntensity = Math.max(0, this.shakeIntensity - 18 * dt);
+    if (this.evadeFeedbackTimer > 0) {
+      this.evadeFeedbackTimer = Math.max(0, this.evadeFeedbackTimer - dt);
+      if (this.evadeFeedbackTimer === 0) this.evadeFeedback = 'none';
+    }
+
+    if (ejecting) {
+      this.rescueCamera.updateTimeline(
+        dt,
+        local.ejection.getElapsed(),
+        local.ejection.getPilotPosition(),
+        local.ejection.getJetPosition()
+      );
+      if (local.ejection.getPhase() === 'departure') {
+        this.departureVaporTimer -= dt;
+        if (this.departureVaporTimer <= 0) {
+          this.departureVaporTimer = 0.06;
+          this.particles.emitDepartureVapor(local.ejection.getJetPosition(), local.ejection.getJetYaw());
+        }
+      }
+    }
+
+    this.updateEvadeRing(local, dt);
+
+    const cameraTargetPos: Vector3 = ejecting ? local.ejection.getFocusPosition() : local.state.position;
+    this.world.update(dt, cameraTargetPos);
+
+    if (!ejecting) {
+      this.particles.update(
+        local.state,
+        dt,
+        this.world.getGroundHeightAt(local.state.position.x, local.state.position.y)
+      );
+    } else {
+      // Keep existing explosion particles alive without emitting player engine exhaust
+      this.particles.update({ ...local.state, position: { x: 999999, y: 999999, z: 999 } }, dt, 0);
+    }
+    this.camera.update(local.state, dt);
+    this.sound.update(local.state, ejecting);
+  }
+
+  private updateEvadeRing(local: PlayerSim, dt: number): void {
+    const incoming = local.incoming;
+    // Smooth the ring so it never jitters, but snap to exactly 1 the moment the real
+    // evade window opens so the ring and the gameplay rule can never disagree.
+    if (!incoming.ringVisible) {
+      this.ringSmooth = 0;
+    } else if (incoming.inEvadeWindow) {
+      this.ringSmooth = 1;
+    } else if (this.ringSmooth === 0) {
+      this.ringSmooth = incoming.ringProgress;
+    } else {
+      this.ringSmooth = Math.min(0.999, expLerp(this.ringSmooth, incoming.ringProgress, 18, dt));
+    }
+
+    if (!local.ejection.isActive() && incoming.count > 0) {
+      this.warningBeepTimer -= dt;
+      if (this.warningBeepTimer <= 0) {
+        this.sound.playWarningBeep(incoming.inEvadeWindow);
+        this.warningBeepTimer = incoming.inEvadeWindow ? 0.16 : 0.42;
+      }
+    } else {
+      this.warningBeepTimer = 0;
+    }
+  }
+
+  private handleEvent(ev: SimEvent): void {
+    const mine = (id: PlayerId): boolean => id === this.localId;
+    switch (ev.type) {
+      case 'cannonFired':
+        if (mine(ev.ownerId)) this.sound.playShoot();
+        break;
+      case 'missileLaunched':
+        this.sound.playMissileLaunch();
+        break;
+      case 'explosion':
+        this.particles.emitExplosion(ev.position, ev.size);
+        this.sound.playExplosion();
+        break;
+      case 'spark':
+        this.particles.emitSpark(ev.position, ev.count);
+        break;
+      case 'emp':
+        this.particles.emitSpark(ev.position, 22);
+        if (mine(ev.playerId)) this.sound.playEvadeWhoosh();
+        break;
+      case 'repair':
+        if (mine(ev.playerId)) this.sound.playWarningBeep(false);
+        break;
+      case 'evade':
+        if (!mine(ev.playerId)) break;
+        this.sound.playEvadeWhoosh();
+        if (ev.result === 'evaded') {
+          this.evadeFeedback = 'evaded';
+          this.evadeFeedbackTimer = 1.25;
+        } else if (ev.result === 'early') {
+          this.evadeFeedback = 'early';
+          this.evadeFeedbackTimer = 0.9;
+        }
+        break;
+      case 'missileDodge':
+        this.particles.emitSpark(ev.position, 12);
+        break;
+      case 'missileDetonate':
+        this.particles.emitExplosion(ev.position, 10);
+        break;
+      case 'wreckSmoke':
+        this.particles.emitFireSmoke(ev.position);
+        break;
+      case 'wreckImpact':
+        this.particles.emitExplosion(ev.position, 24);
+        this.sound.playExplosion();
+        break;
+      case 'playerHit':
+        if (mine(ev.playerId) && !ev.fatal) this.shakeIntensity = 4.5;
+        break;
+      case 'playerCrashed':
+        if (mine(ev.playerId)) this.shakeIntensity = 6.5;
+        break;
+      case 'ejectionStarted':
+        if (mine(ev.playerId)) this.beginLocalCinematic(ev.position, ev.yaw);
+        break;
+      case 'ejectionFinished':
+        if (mine(ev.playerId)) this.camera.endCinematic();
+        break;
+      case 'enemyDestroyed':
+        if (mine(ev.killerId)) {
+          const score = this.local.score;
+          if (score > this.settings.bestScore) {
+            this.settings.bestScore = score;
+            saveSettings(this.settings);
+          }
+        }
+        break;
+      case 'buffOffer':
+        if (mine(ev.playerId)) {
+          this.buffModal.show(ev.level, [ev.cards[0], ev.cards[1], ev.cards[2]], (chosenId) => {
+            this.sim.chooseBuff(this.localId, chosenId);
+          });
+        }
+        break;
+    }
+  }
+
+  private beginLocalCinematic(crashPos: Vector3, yaw: number): void {
+    const local = this.local;
+    this.rescueCamera.reset(crashPos, yaw);
+    this.rescueCamera.updateTimeline(
+      0,
+      0,
+      local.ejection.getPilotPosition(),
+      local.ejection.getJetPosition()
+    );
+    this.camera.beginCinematic(this.rescueCamera);
+    this.departureVaporTimer = 0;
+  }
+
+  /** Debug harness: attach the cutscene to an ejection the simulation already started. */
+  attachLocalCinematic(): void {
+    const local = this.local;
+    this.beginLocalCinematic(local.ejection.getFocusPosition(), local.ejection.getJetYaw());
+  }
+
+  // ───────────────────────────── per frame ─────────────────────────────
+
+  render(): void {
+    const local = this.local;
+    const mods = local.progression.modifiers;
+    const lockProgress = local.weapons.lockTimer / Math.max(0.1, mods.lockTimeMul);
+    const evadeReady = local.cooldowns.evade <= 0;
+    const cameraMode = this.camera.getMode();
+
+    this.hud.update({
+      aircraft: local.state,
+      maxHealth: mods.maxHealth,
+      level: local.progression.level,
+      killsInLevel: local.progression.killsInLevel,
+      killsRequired: local.progression.killsRequired,
+      empUnlocked: mods.empUnlocked,
+      empCooldown: local.cooldowns.emp,
+      repairUnlocked: mods.repairUnlocked,
+      repairCooldown: local.cooldowns.repair,
+      activeBuffs: local.progression.activeBuffs,
+      cameraMode,
+      quality: this.renderer.quality,
+      seed: this.world.seed,
+      mouseSteer: this.deps.input.isMouseSteerEnabled(),
+      weather: this.world.weather,
+      muted: this.sound.isMuted(),
+      score: local.score,
+      bestScore: this.settings.bestScore,
+      ejectionPhase: local.ejection.getPhase(),
+      lockProgress,
+      incoming: local.incoming ?? EMPTY_INCOMING_STATUS,
+      evadeFeedback: this.evadeFeedback,
+      evadeReady,
+    });
+
+    this.debugPanel.update({
+      loop: this.getLoopStats(),
+      profiler: this.pipeline.getProfilerSnapshot(),
+      cameraMode,
+      quality: this.renderer.quality,
+      internalWidth: this.renderer.internalWidth,
+      internalHeight: this.renderer.internalHeight,
+      aircraft: local.state,
+      visibleObjects: this.pipeline.getVisibleObjectsCount(),
+      activeChunks: this.world.getActiveChunkCount(),
+      enemiesAlive: this.sim.enemies.getAliveCount(),
+      seed: this.world.seed,
+      showGrid: this.showGrid,
+      showSliceDebug: this.showSliceDebug,
+    });
+
+    let lockTargetPosition: Vector3 | null = null;
+    const w = local.weapons;
+    if (w.lockTargetId >= 0) {
+      if (w.lockTargetKind === 'enemy') {
+        const e = this.sim.enemies.getEnemyById(w.lockTargetId);
+        if (e && e.alive) lockTargetPosition = e.position;
+      } else {
+        const t = this.sim.getPlayer(w.lockTargetId);
+        if (t && t.phase === 'alive') lockTargetPosition = t.state.position;
+      }
+    }
+
+    this.pipeline.render(this.renderer, {
+      camera: this.camera.getState(),
+      cameraMode,
+      world: this.world,
+      aircraft: local.airframe,
+      enemies: this.sim.enemies,
+      enemyView: this.enemyView,
+      projectiles: this.sim.projectiles,
+      missiles: this.sim.missiles,
+      wrecks: this.sim.wrecks,
+      particles: this.particles,
+      ejection: local.ejection,
+      remotePlayers: [...this.sim.players.values()].filter((p) => p.id !== this.localId),
+      spriteRenderer: this.spriteRenderer,
+      hud: this.hud,
+      lockTargetPosition,
+      lockProgress,
+      incoming: local.incoming ?? EMPTY_INCOMING_STATUS,
+      ringSmooth: this.ringSmooth,
+      evadeReady,
+      showGrid: this.showGrid,
+      showSliceDebug: this.showSliceDebug,
+      shakeIntensity: this.shakeIntensity,
+      cockpitOptions: {
+        maxHealth: mods.maxHealth,
+        level: local.progression.level,
+        killsInLevel: local.progression.killsInLevel,
+        killsRequired: local.progression.killsRequired,
+        empUnlocked: mods.empUnlocked,
+        empCooldown: local.cooldowns.emp,
+        repairUnlocked: mods.repairUnlocked,
+        repairCooldown: local.cooldowns.repair,
+      },
+    });
+  }
+}

@@ -1,6 +1,6 @@
-import type { ParticleSystem } from '../effects/ParticleSystem';
 import { projectPoint } from '../engine/Projection';
 import type { SpriteStackRenderer } from '../engine/SpriteStack';
+import type { SimEvent } from '../sim/SimEvents';
 import type { CameraState, RenderableItem, Vector3 } from '../types';
 import { wrapAngle } from '../utils/MathUtils';
 
@@ -18,6 +18,8 @@ interface Wreck {
 }
 
 const MAX_WRECKS = 8;
+
+export type WreckState = Omit<Wreck, 'active'>;
 
 export class WreckSystem {
   private readonly pool: Wreck[] = [];
@@ -60,8 +62,11 @@ export class WreckSystem {
         w.yaw = yaw;
         w.pitch = pitch;
         w.roll = roll;
-        w.spinRoll = (Math.random() > 0.5 ? 1 : -1) * (3.2 + Math.random() * 1.8);
-        w.spinPitch = -0.9 - Math.random() * 0.6;
+        // Deterministic "randomness" derived from where the wreck was born, so every peer agrees.
+        const h = Math.abs(Math.sin(position.x * 12.9898 + position.y * 78.233 + position.z * 37.719) * 43758.5453) % 1;
+        const h2 = Math.abs(Math.sin(position.x * 39.346 + position.y * 11.135) * 24634.6345) % 1;
+        w.spinRoll = (h > 0.5 ? 1 : -1) * (3.2 + h2 * 1.8);
+        w.spinPitch = -0.9 - h * 0.6;
         w.smokeTimer = 0;
         w.isEnemy = isEnemy;
         return;
@@ -69,11 +74,30 @@ export class WreckSystem {
     }
   }
 
+  exportState(): WreckState[] {
+    return this.pool
+      .filter((w) => w.active)
+      .map(({ active: _a, ...rest }) => ({
+        ...rest,
+        position: { ...rest.position },
+        velocity: { ...rest.velocity },
+      }));
+  }
+
+  importState(list: readonly WreckState[]): void {
+    for (const w of this.pool) w.active = false;
+    list.slice(0, this.pool.length).forEach((st, i) => {
+      const w = this.pool[i];
+      Object.assign(w, st, { active: true });
+      w.position = { ...st.position };
+      w.velocity = { ...st.velocity };
+    });
+  }
+
   update(
     dt: number,
-    particles: ParticleSystem,
     getGroundHeight: (x: number, y: number) => number,
-    onImpact: (pos: Vector3) => void
+    events: SimEvent[]
   ): void {
     for (let i = 0; i < this.pool.length; i++) {
       const w = this.pool[i];
@@ -93,13 +117,16 @@ export class WreckSystem {
       w.smokeTimer -= dt;
       if (w.smokeTimer <= 0) {
         w.smokeTimer = 0.032;
-        particles.emitFireSmoke(w.position);
+        events.push({ type: 'wreckSmoke', position: { ...w.position } });
       }
 
       const groundZ = getGroundHeight(w.position.x, w.position.y);
       if (w.position.z <= groundZ) {
         w.active = false;
-        onImpact({ x: w.position.x, y: w.position.y, z: groundZ });
+        events.push({
+          type: 'wreckImpact',
+          position: { x: w.position.x, y: w.position.y, z: groundZ },
+        });
       }
     }
   }

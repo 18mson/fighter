@@ -1,0 +1,155 @@
+import { describe, expect, it } from 'vitest';
+import { createNeutralIntent, type InputIntent } from './InputIntent';
+import { GAME_MODES } from './GameMode';
+import type { PlayerId } from './ids';
+import { Simulation } from './Simulation';
+import type { SimEvent } from './SimEvents';
+
+const FLAT = { getGroundHeightAt: () => 0 };
+const DT = 1 / 60;
+
+function scripted(tick: number, id: PlayerId): InputIntent {
+  const i = createNeutralIntent();
+  i.yaw = Math.sin((tick + id * 40) / 45);
+  i.pitch = Math.cos((tick + id * 13) / 70) * 0.3;
+  i.fireCannon = tick % 50 < 25;
+  i.boost = tick % 300 > 250;
+  i.evade = tick % 400 === 399;
+  i.rearMissile = tick % 500 === 499;
+  return i;
+}
+
+function run(sim: Simulation, from: number, ticks: number): SimEvent[] {
+  const all: SimEvent[] = [];
+  for (let t = from; t < from + ticks; t++) {
+    const intents = new Map<PlayerId, InputIntent>();
+    for (const id of sim.players.keys()) intents.set(id, scripted(t, id));
+    all.push(...sim.step(DT, intents));
+  }
+  return all;
+}
+
+function makeSim(seed = 1234, mode = GAME_MODES.coop, players = 2): Simulation {
+  const sim = new Simulation({ seed, mode, terrain: FLAT });
+  for (let i = 0; i < players; i++) sim.addPlayer(`P${i + 1}`);
+  return sim;
+}
+
+describe('Simulation runs headless', () => {
+  it('steps several players without any DOM', () => {
+    expect(typeof document).toBe('undefined');
+    const sim = makeSim();
+    run(sim, 0, 1200);
+    expect(sim.tick).toBe(1200);
+    expect(sim.players.size).toBe(2);
+  });
+
+  it('is deterministic: same seed + same inputs give identical snapshots', () => {
+    const a = makeSim(99);
+    const b = makeSim(99);
+    run(a, 0, 1500);
+    run(b, 0, 1500);
+    expect(JSON.stringify(a.getSnapshot())).toBe(JSON.stringify(b.getSnapshot()));
+    const c = makeSim(100);
+    run(c, 0, 1500);
+    expect(JSON.stringify(c.getSnapshot())).not.toBe(JSON.stringify(a.getSnapshot()));
+  });
+
+  it('applySnapshot then step matches continuous stepping', () => {
+    const live = makeSim(7);
+    run(live, 0, 700);
+    const snap = live.getSnapshot();
+
+    const restored = new Simulation({ seed: 7, mode: GAME_MODES.coop, terrain: FLAT });
+    restored.applySnapshot(snap);
+    expect(JSON.stringify(restored.getSnapshot())).toBe(JSON.stringify(snap));
+
+    run(live, 700, 400);
+    run(restored, 700, 400);
+    expect(JSON.stringify(restored.getSnapshot())).toBe(JSON.stringify(live.getSnapshot()));
+  });
+});
+
+describe('Players, teams and friendly fire', () => {
+  function faceOff(mode: typeof GAME_MODES.pvp) {
+    const sim = new Simulation({ seed: 5, mode, terrain: FLAT, enemyCount: 0 });
+    const a = sim.addPlayer('A');
+    const b = sim.addPlayer('B');
+    for (const [p, y] of [[a, 0], [b, 300]] as const) {
+      p.state.position = { x: 0, y, z: 150 };
+      p.state.yaw = 0;
+      p.state.pitch = 0;
+      p.state.velocity = { x: 0, y: p.state.speed, z: 0 };
+    }
+    const fire = createNeutralIntent();
+    fire.fireCannon = true;
+    const events: SimEvent[] = [];
+    for (let t = 0; t < 120; t++) {
+      events.push(...sim.step(DT, new Map([[a.id, fire]])));
+    }
+    return { sim, a, b, events };
+  }
+
+  it('PvP: a cannon bolt from one player damages the other and credits the kill', () => {
+    const { b, events } = faceOff(GAME_MODES.pvp);
+    expect(events.some((e) => e.type === 'playerHit' && e.playerId === b.id)).toBe(true);
+    expect(b.state.health).toBeLessThan(100);
+  });
+
+  it('Coop: teammates cannot hurt each other', () => {
+    const { b, events } = faceOff(GAME_MODES.coop);
+    expect(events.some((e) => e.type === 'playerHit')).toBe(false);
+    expect(b.state.health).toBe(100);
+  });
+
+  it('PvP: different teams by default, same team in coop', () => {
+    const pvp = new Simulation({ seed: 1, mode: GAME_MODES.pvp, terrain: FLAT });
+    const coop = new Simulation({ seed: 1, mode: GAME_MODES.coop, terrain: FLAT });
+    expect(pvp.addPlayer('a').team).not.toBe(pvp.addPlayer('b').team);
+    expect(coop.addPlayer('a').team).toBe(coop.addPlayer('b').team);
+  });
+
+  it('refuses players beyond the mode limit', () => {
+    const sim = new Simulation({ seed: 1, mode: GAME_MODES.single, terrain: FLAT });
+    sim.addPlayer('only');
+    expect(() => sim.addPlayer('extra')).toThrow();
+  });
+});
+
+describe('Lifecycle', () => {
+  it('crash starts an ejection that finishes and emits events', () => {
+    const sim = new Simulation({ seed: 3, mode: GAME_MODES.single, terrain: { getGroundHeightAt: () => 500 } });
+    const p = sim.addPlayer('solo');
+    const events: SimEvent[] = [];
+    for (let t = 0; t < 600; t++) events.push(...sim.step(DT, new Map()));
+    expect(events.some((e) => e.type === 'playerCrashed' && e.playerId === p.id)).toBe(true);
+    expect(events.some((e) => e.type === 'ejectionStarted')).toBe(true);
+    expect(events.some((e) => e.type === 'ejectionFinished')).toBe(true);
+  });
+
+  it('buff offers do not pause the simulation and can be chosen later', () => {
+    const sim = new Simulation({ seed: 3, mode: GAME_MODES.coop, terrain: FLAT, enemyCount: 0 });
+    const p = sim.addPlayer('solo');
+    p.progression.killsInLevel = p.progression.killsRequired - 1;
+    // Fake a kill through the public combat path: drop an enemy-less kill by calling recordKill + offer manually.
+    expect(p.progression.recordKill()).toBe(true);
+    p.pendingBuffs = p.progression.drawThreeBuffs(sim.seed);
+    const tickBefore = sim.tick;
+    sim.step(DT, new Map());
+    expect(sim.tick).toBe(tickBefore + 1);
+    expect(sim.chooseBuff(p.id, p.pendingBuffs![0].id)).toBe(true);
+    expect(p.progression.level).toBe(2);
+    expect(p.pendingBuffs).toBeNull();
+  });
+});
+
+describe('Wrecks', () => {
+  it('spawn identically for identical inputs (no hidden randomness)', () => {
+    const a = new Simulation({ seed: 1, mode: GAME_MODES.coop, terrain: FLAT, enemyCount: 0 });
+    const b = new Simulation({ seed: 1, mode: GAME_MODES.coop, terrain: FLAT, enemyCount: 0 });
+    for (const s of [a, b]) {
+      s.wrecks.spawn({ x: 10, y: 20, z: 100 }, { x: 1, y: 2, z: 3 }, 1, 0.2, 0.1, true);
+    }
+    expect(JSON.stringify(a.wrecks.exportState())).toBe(JSON.stringify(b.wrecks.exportState()));
+  });
+});

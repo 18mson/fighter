@@ -1,13 +1,12 @@
-import { projectPoint } from '../engine/Projection';
-import { SpriteStackRenderer } from '../engine/SpriteStack';
-import { createAircraftSpriteAtlas } from '../sprites/AircraftSprite';
-import { ENEMY_PALETTE } from '../sprites/SpritePalette';
-import type { CameraState, RenderableItem, Vector3 } from '../types';
+import type { Vector3 } from '../types';
 import { clamp, expLerp, shortestAngleDelta, wrapAngle } from '../utils/MathUtils';
 import type { MissileSystem } from './MissileSystem';
-import type { ProjectileSystem } from './ProjectileSystem';
+import { SeededRandom } from '../core/Random';
+import { IdAllocator, NO_ID, type EntityId, type PlayerId } from '../sim/ids';
+import type { SimEvent } from '../sim/SimEvents';
 
 export interface EnemyAircraft {
+  id: EntityId;
   position: Vector3;
   yaw: number;
   pitch: number;
@@ -19,30 +18,45 @@ export interface EnemyAircraft {
   alive: boolean;
 }
 
-export interface LockCandidate {
-  index: number;
+export interface EnemyTarget {
+  id: PlayerId;
   position: Vector3;
-  distance: number;
+  /** False while the player is ejecting/dead: enemies keep circling but stop shooting. */
+  active: boolean;
+}
+
+function nearestTarget(from: Vector3, targets: readonly EnemyTarget[]): EnemyTarget {
+  let best = targets[0];
+  let bestD = Infinity;
+  for (const t of targets) {
+    const d = Math.hypot(t.position.x - from.x, t.position.y - from.y, t.position.z - from.z);
+    if (d < bestD) {
+      bestD = d;
+      best = t;
+    }
+  }
+  return best;
 }
 
 export class EnemyManager {
   private readonly enemies: EnemyAircraft[] = [];
-  private readonly spriteRenderer: SpriteStackRenderer;
   private level = 1;
   private levelSpeedMul = 1;
-  private globalSalvoCooldown = 5.5;
+  private readonly salvoCooldown = new Map<PlayerId, number>();
+  private readonly rng: SeededRandom;
+  private readonly ids: IdAllocator;
 
   setLevelScale(level: number): void {
     this.level = Math.max(1, level);
     this.levelSpeedMul = Math.min(1.45, 1 + (this.level - 1) * 0.06);
   }
 
-  constructor(count = 5) {
-    const atlas = createAircraftSpriteAtlas(ENEMY_PALETTE, 'enemy-v1');
-    this.spriteRenderer = new SpriteStackRenderer(atlas.canvas, atlas.stack);
-
+  constructor(count = 5, rng: SeededRandom = new SeededRandom(1), ids: IdAllocator = new IdAllocator()) {
+    this.rng = rng;
+    this.ids = ids;
     for (let i = 0; i < count; i++) {
       this.enemies.push({
+        id: this.ids.next(),
         position: { x: 0, y: 0, z: 100 },
         yaw: 0,
         pitch: 0,
@@ -67,7 +81,7 @@ export class EnemyManager {
 
     for (let i = 0; i < this.enemies.length; i++) {
       const e = this.enemies[i];
-      let angle = Math.random() * Math.PI * 2;
+      let angle = this.rng.next() * Math.PI * 2;
       // Ensure not directly in front of player nose (dot < 0.55)
       for (let attempt = 0; attempt < 8; attempt++) {
         const ax = Math.sin(angle);
@@ -76,95 +90,91 @@ export class EnemyManager {
         angle += Math.PI * 0.65;
       }
 
-      const dist = 480 + Math.random() * 480;
+      const dist = 480 + this.rng.next() * 480;
       e.position = {
         x: playerPos.x + Math.sin(angle) * dist,
         y: playerPos.y + Math.cos(angle) * dist,
-        z: 95 + Math.random() * 75,
+        z: 95 + this.rng.next() * 75,
       };
-      e.yaw = wrapAngle(angle + Math.PI * 0.5 + (Math.random() - 0.5) * 0.6);
+      e.yaw = wrapAngle(angle + Math.PI * 0.5 + (this.rng.next() - 0.5) * 0.6);
       e.pitch = 0;
       e.roll = 0;
-      e.missileCooldown = 7.5 + i * 2.2 + Math.random() * 2.0;
+      e.missileCooldown = 7.5 + i * 2.2 + this.rng.next() * 2.0;
       e.respawnTimer = 0;
       e.alive = true;
+      e.id = this.ids.next();
     }
+  }
+
+  exportState(): { enemies: EnemyAircraft[]; level: number; salvo: [number, number][] } {
+    return {
+      enemies: this.enemies.map((e) => ({ ...e, position: { ...e.position } })),
+      level: this.level,
+      salvo: [...this.salvoCooldown.entries()],
+    };
+  }
+
+  importState(st: { enemies: EnemyAircraft[]; level: number; salvo: [number, number][] }): void {
+    st.enemies.slice(0, this.enemies.length).forEach((src, i) => {
+      Object.assign(this.enemies[i], src);
+      this.enemies[i].position = { ...src.position };
+    });
+    this.setLevelScale(st.level);
+    this.salvoCooldown.clear();
+    for (const [k, v] of st.salvo) this.salvoCooldown.set(k, v);
   }
 
   getEnemies(): readonly EnemyAircraft[] {
     return this.enemies;
   }
 
-  getSpriteRenderer(): SpriteStackRenderer {
-    return this.spriteRenderer;
+  getEnemyById(id: EntityId): EnemyAircraft | undefined {
+    for (let i = 0; i < this.enemies.length; i++) {
+      if (this.enemies[i].id === id) return this.enemies[i];
+    }
+    return undefined;
   }
 
-  destroyEnemy(index: number): void {
-    const e = this.enemies[index];
+  destroyEnemy(id: EntityId): void {
+    const e = this.getEnemyById(id);
     if (!e || !e.alive) return;
     e.alive = false;
     e.respawnTimer = 4.0;
   }
 
   private respawnNear(enemy: EnemyAircraft, playerPos: Vector3): void {
-    const angle = Math.random() * Math.PI * 2;
-    const dist = 500 + Math.random() * 440;
+    const angle = this.rng.next() * Math.PI * 2;
+    const dist = 500 + this.rng.next() * 440;
     enemy.position.x = playerPos.x + Math.cos(angle) * dist;
     enemy.position.y = playerPos.y + Math.sin(angle) * dist;
-    enemy.position.z = 80 + Math.random() * 85;
+    enemy.position.z = 80 + this.rng.next() * 85;
     enemy.yaw = wrapAngle(Math.atan2(playerPos.x - enemy.position.x, playerPos.y - enemy.position.y));
-    enemy.missileCooldown = 3.5 + Math.random() * 3.0;
+    enemy.missileCooldown = 3.5 + this.rng.next() * 3.0;
     enemy.alive = true;
     enemy.respawnTimer = 0;
+    enemy.id = this.ids.next();
   }
 
-  findLockCandidate(
-    playerPos: Vector3,
-    playerYaw: number,
-    playerPitch: number
-  ): LockCandidate | null {
-    const cosPitch = Math.cos(playerPitch);
-    const fwdX = Math.sin(playerYaw) * cosPitch;
-    const fwdY = Math.cos(playerYaw) * cosPitch;
-    const fwdZ = Math.sin(playerPitch);
-
-    let best: LockCandidate | null = null;
-
-    for (let i = 0; i < this.enemies.length; i++) {
-      const e = this.enemies[i];
-      if (!e.alive) continue;
-
-      const dx = e.position.x - playerPos.x;
-      const dy = e.position.y - playerPos.y;
-      const dz = e.position.z - playerPos.z;
-      const dist = Math.hypot(dx, dy, dz);
-      if (dist < 40 || dist > 1150) continue;
-
-      const dot = (dx * fwdX + dy * fwdY + dz * fwdZ) / dist;
-      if (dot >= 0.86) {
-        if (!best || dist < best.distance) {
-          best = { index: i, position: e.position, distance: dist };
-        }
-      }
-    }
-
-    return best;
-  }
-
+  /**
+   * Advances enemy AI. `targets` are the players in the match; enemies chase the nearest one
+   * and only fire at it while it is active (not ejecting).
+   */
   update(
     dt: number,
-    playerPos: Vector3,
-    playerActive: boolean,
-    projectiles: ProjectileSystem,
+    targets: readonly EnemyTarget[],
     missiles: MissileSystem,
-    onEnemyDestroyed: (pos: Vector3) => void,
-    onEnemyFiredMissile: () => void
+    events: SimEvent[]
   ): void {
-    const activeProjectiles = projectiles.getActiveProjectiles();
-    const hitRadiusSq = 28 * 28;
-    const activeEnemyMissiles = missiles.getActiveEnemyMissileCount();
-    if (activeEnemyMissiles === 0 && this.globalSalvoCooldown > 0) {
-      this.globalSalvoCooldown = Math.max(0, this.globalSalvoCooldown - dt);
+    if (targets.length === 0) return;
+
+    // Per-target salvo gap: it only counts down while nothing is already inbound for that player.
+    for (const t of targets) {
+      const cd = this.salvoCooldown.get(t.id) ?? 5.5;
+      if (missiles.getActiveEnemyMissileCount(t.id) === 0 && cd > 0) {
+        this.salvoCooldown.set(t.id, Math.max(0, cd - dt));
+      } else if (!this.salvoCooldown.has(t.id)) {
+        this.salvoCooldown.set(t.id, cd);
+      }
     }
 
     // Scale pursuit & turn aggression gently with roguelike level
@@ -174,6 +184,9 @@ export class EnemyManager {
 
     for (let i = 0; i < this.enemies.length; i++) {
       const e = this.enemies[i];
+      const target = nearestTarget(e.position, targets);
+      const playerPos = target.position;
+
       if (!e.alive) {
         e.respawnTimer -= dt;
         if (e.respawnTimer <= 0) {
@@ -211,36 +224,26 @@ export class EnemyManager {
         continue;
       }
 
-      // Fire twin homing missiles when aligned, in range, and global salvo gap has elapsed
+      // Fire twin homing missiles when aligned, in range, and the salvo gap has elapsed
       e.missileCooldown -= dt;
       if (
-        playerActive &&
+        target.active &&
         e.missileCooldown <= 0 &&
-        this.globalSalvoCooldown <= 0 &&
+        (this.salvoCooldown.get(target.id) ?? 0) <= 0 &&
         distToPlayer > 280 &&
         distToPlayer < 1000 &&
         Math.abs(yawErr) < 0.48 &&
-        activeEnemyMissiles === 0
+        missiles.getActiveEnemyMissileCount(target.id) === 0
       ) {
-        e.missileCooldown = 9.0 + Math.random() * 4.0;
-        this.globalSalvoCooldown = salvoGap;
-        missiles.launchEnemyTwinSalvo(e.position, playerPos);
-        onEnemyFiredMissile();
-      }
-
-      // Check projectile hits
-      for (let j = 0; j < activeProjectiles.length; j++) {
-        const p = activeProjectiles[j];
-        if (!p.active) continue;
-        const dx = p.position.x - e.position.x;
-        const dy = p.position.y - e.position.y;
-        const dz = p.position.z - e.position.z;
-        if (dx * dx + dy * dy + dz * dz <= hitRadiusSq) {
-          p.active = false;
-          this.destroyEnemy(i);
-          onEnemyDestroyed({ ...e.position });
-          break;
-        }
+        e.missileCooldown = 9.0 + this.rng.next() * 4.0;
+        this.salvoCooldown.set(target.id, salvoGap);
+        missiles.launchEnemyTwinSalvo(e.position, playerPos, target.id);
+        events.push({
+          type: 'missileLaunched',
+          ownerId: NO_ID,
+          enemy: true,
+          position: { ...e.position },
+        });
       }
     }
   }
@@ -251,49 +254,5 @@ export class EnemyManager {
       if (this.enemies[i].alive) count++;
     }
     return count;
-  }
-
-  collectRenderables(
-    camera: CameraState,
-    out: RenderableItem[],
-    width = 384,
-    height = 216,
-    timeSec = 0,
-    depthBuffer?: Float32Array
-  ): void {
-    for (let i = 0; i < this.enemies.length; i++) {
-      const e = this.enemies[i];
-      if (!e.alive) continue;
-
-      const proj = projectPoint(e.position, camera, { width, height });
-      if (!proj.visible) continue;
-
-      if (depthBuffer) {
-        const px = Math.min(width - 1, Math.max(0, Math.round(proj.screenX)));
-        const py = Math.min(height - 1, Math.max(0, Math.round(proj.screenY)));
-        if (proj.depth > depthBuffer[py * width + px] + 18) continue;
-      }
-
-      const relativeYaw = wrapAngle(e.yaw - camera.yaw);
-      const renderScale = proj.scale * 1.0;
-
-      out.push({
-        depth: proj.depth,
-        draw: (ctx) => {
-          this.spriteRenderer.render(ctx, {
-            screenX: proj.screenX,
-            screenY: proj.screenY,
-            scale: renderScale,
-            relativeYaw,
-            cameraPitch: camera.pitch,
-            aircraftPitch: e.pitch,
-            aircraftRoll: e.roll,
-            cameraRoll: camera.roll,
-            flameLevel: 1,
-            flameTime: timeSec + i * 0.37,
-          });
-        },
-      });
-    }
   }
 }

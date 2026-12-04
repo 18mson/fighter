@@ -1,8 +1,7 @@
-import type { InputManager } from '../core/InputManager';
 import { getProjectionViewport, projectPoint } from '../engine/Projection';
 import type { SpriteStackRenderer } from '../engine/SpriteStack';
 import type { AircraftState, CameraMode, CameraState, RenderableItem } from '../types';
-import { clamp, wrapAngle } from '../utils/MathUtils';
+import { wrapAngle } from '../utils/MathUtils';
 import {
   createInitialAircraftState,
   stepAircraftPhysics,
@@ -84,38 +83,13 @@ export class Aircraft {
     }
   }
 
-  readInput(input: InputManager): FlightInput {
-    let yawInput = 0;
-    if (input.isDown('KeyA') || input.isDown('ArrowLeft')) yawInput -= 1;
-    if (input.isDown('KeyD') || input.isDown('ArrowRight')) yawInput += 1;
-
-    let pitchInput = 0;
-    if (input.isDown('KeyW') || input.isDown('ArrowUp')) pitchInput += 1;
-    if (input.isDown('KeyS') || input.isDown('ArrowDown')) pitchInput -= 1;
-
-    const pointer = input.getPointerSteer();
-    if (pointer.active) {
-      if (yawInput === 0) yawInput = pointer.x;
-      if (pitchInput === 0) pitchInput = -pointer.y;
-    }
-
-    return {
-      throttleDelta: 0,
-      yawInput: clamp(yawInput, -1, 1),
-      pitchInput: clamp(pitchInput, -1, 1),
-      boostPressed: input.isDown('ShiftLeft') || input.isDown('ShiftRight'),
-      brakePressed: input.isDown('KeyB'),
-    };
-  }
-
   update(
-    input: InputManager,
+    flightInput: FlightInput,
     dt: number,
     getGroundHeight: (x: number, y: number) => number,
     speedMul = 1,
     boostRegenMul = 1
   ): boolean {
-    const flightInput = this.readInput(input);
     const result = stepAircraftPhysics(
       this.state,
       flightInput,

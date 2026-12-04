@@ -1,0 +1,99 @@
+import type { BuffId } from '../core/RoguelikeManager';
+import type { EnemyAircraft } from '../entities/EnemyManager';
+import type { MissileState } from '../entities/MissileSystem';
+import type { ProjectileState } from '../entities/ProjectileSystem';
+import type { WreckState } from '../entities/WreckSystem';
+import type { AircraftState, Vector3 } from '../types';
+import type { PlayerId } from './ids';
+import { PlayerSim, type PlayerCooldowns, type PlayerWeapons } from './PlayerSim';
+import type { Simulation } from './Simulation';
+
+/** Plain JSON-able description of the whole match. Cosmetic state (trails, particles) is excluded. */
+export interface PlayerSnapshot {
+  id: PlayerId;
+  name: string;
+  team: number;
+  state: AircraftState;
+  ejection: { active: boolean; elapsed: number; origin: Vector3; yaw: number };
+  weapons: PlayerWeapons;
+  cooldowns: PlayerCooldowns;
+  score: number;
+  progression: { level: number; killsInLevel: number; buffs: BuffId[] };
+}
+
+export interface SimSnapshot {
+  tick: number;
+  time: number;
+  rng: number;
+  nextEntityId: number;
+  players: PlayerSnapshot[];
+  enemies: { enemies: EnemyAircraft[]; level: number; salvo: [number, number][] };
+  projectiles: ProjectileState[];
+  missiles: MissileState[];
+  wrecks: WreckState[];
+}
+
+export function takeSnapshot(sim: Simulation): SimSnapshot {
+  const snap: SimSnapshot = {
+    tick: sim.tick,
+    time: sim.time,
+    rng: sim.rng.getState(),
+    nextEntityId: sim.ids.peek(),
+    players: [...sim.players.values()].map((p) => ({
+      id: p.id,
+      name: p.name,
+      team: p.team,
+      state: p.state,
+      ejection: p.ejection.exportState(),
+      weapons: p.weapons,
+      cooldowns: p.cooldowns,
+      score: p.score,
+      progression: {
+        level: p.progression.level,
+        killsInLevel: p.progression.killsInLevel,
+        buffs: [...p.progression.activeBuffs],
+      },
+    })),
+    enemies: sim.enemies.exportState(),
+    projectiles: sim.projectiles.exportState(),
+    missiles: sim.missiles.exportState(),
+    wrecks: sim.wrecks.exportState(),
+  };
+  // Deep copy so the snapshot never aliases live state.
+  return JSON.parse(JSON.stringify(snap)) as SimSnapshot;
+}
+
+export function applySnapshot(sim: Simulation, snapshot: SimSnapshot): void {
+  const snap = JSON.parse(JSON.stringify(snapshot)) as SimSnapshot;
+  sim.tick = snap.tick;
+  sim.time = snap.time;
+  sim.rng.setState(snap.rng);
+  sim.ids.restore(snap.nextEntityId);
+
+  const seen = new Set<PlayerId>();
+  for (const ps of snap.players) {
+    seen.add(ps.id);
+    let p = sim.players.get(ps.id);
+    if (!p) {
+      p = new PlayerSim(ps.id, ps.name, ps.team);
+      sim.players.set(ps.id, p);
+    }
+    Object.assign(p.state, ps.state);
+    p.ejection.importState(ps.ejection);
+    Object.assign(p.weapons, ps.weapons);
+    Object.assign(p.cooldowns, ps.cooldowns);
+    p.score = ps.score;
+    p.progression.resetRun();
+    for (const id of ps.progression.buffs) p.progression.applyBuff(id);
+    p.progression.level = ps.progression.level;
+    p.progression.killsInLevel = ps.progression.killsInLevel;
+  }
+  for (const id of [...sim.players.keys()]) {
+    if (!seen.has(id)) sim.players.delete(id);
+  }
+
+  sim.enemies.importState(snap.enemies);
+  sim.projectiles.importState(snap.projectiles);
+  sim.missiles.importState(snap.missiles);
+  sim.wrecks.importState(snap.wrecks);
+}
