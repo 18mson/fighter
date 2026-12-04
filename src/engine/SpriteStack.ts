@@ -29,7 +29,7 @@ export interface SpriteStackRenderParams {
 
 const SHADES = 10;
 const BUCKETS = 96;
-const BUF_SIZE = 112;
+const BUF_SIZE = 256;
 const BUF_HALF = BUF_SIZE >> 1;
 const OUTLINE_ABGR = packAbgr(10, 15, 28, 255) >>> 0;
 const SHADOW_ABGR = packAbgr(8, 16, 32, 230) >>> 0;
@@ -339,10 +339,16 @@ export class SpriteStackRenderer {
     let maxY = 1;
 
     const plotBlock = (bx: number, by: number, size: number, abgr: number): void => {
-      const x0 = Math.max(1, Math.round(bx - size * 0.5));
-      const y0 = Math.max(1, Math.round(by - size * 0.5));
-      const x1 = Math.min(BUF_SIZE - 2, x0 + size - 1);
-      const y1 = Math.min(BUF_SIZE - 2, y0 + size - 1);
+      const rx0 = Math.round(bx - size * 0.5);
+      const ry0 = Math.round(by - size * 0.5);
+      const rx1 = rx0 + size - 1;
+      const ry1 = ry0 + size - 1;
+      if (rx1 < 1 || ry1 < 1 || rx0 > BUF_SIZE - 2 || ry0 > BUF_SIZE - 2) return;
+
+      const x0 = Math.max(1, rx0);
+      const y0 = Math.max(1, ry0);
+      const x1 = Math.min(BUF_SIZE - 2, rx1);
+      const y1 = Math.min(BUF_SIZE - 2, ry1);
       if (x0 < minX) minX = x0;
       if (y0 < minY) minY = y0;
       if (x1 > maxX) maxX = x1;
@@ -389,13 +395,20 @@ export class SpriteStackRenderer {
     }
 
     // Back-to-front solid voxels
+    // Back-to-front solid voxels
     for (let k = 0; k < n; k++) {
       const i = this.order[k];
+      const rx0 = Math.round(this.sx[i] - halfS);
+      const ry0 = Math.round(this.sy[i] - halfS);
+      const rx1 = rx0 + s - 1;
+      const ry1 = ry0 + s - 1;
+      if (rx1 < 1 || ry1 < 1 || rx0 > BUF_SIZE - 2 || ry0 > BUF_SIZE - 2) continue;
+
       const abgr = this.stylesAbgr[this.ci[i] * SHADES + this.lit[i]];
-      const x0 = Math.max(1, Math.round(this.sx[i] - halfS));
-      const y0 = Math.max(1, Math.round(this.sy[i] - halfS));
-      const x1 = Math.min(BUF_SIZE - 2, x0 + s - 1);
-      const y1 = Math.min(BUF_SIZE - 2, y0 + s - 1);
+      const x0 = Math.max(1, rx0);
+      const y0 = Math.max(1, ry0);
+      const x1 = Math.min(BUF_SIZE - 2, rx1);
+      const y1 = Math.min(BUF_SIZE - 2, ry1);
       if (x0 < minX) minX = x0;
       if (y0 < minY) minY = y0;
       if (x1 > maxX) maxX = x1;
