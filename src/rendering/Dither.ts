@@ -60,3 +60,82 @@ export function ditherRamp(ramp: readonly number[], t: number, x: number, y: num
   const frac = scaled - idx;
   return frac > bayer8(x, y) ? ramp[Math.min(n - 1, idx + 1)] : ramp[idx];
 }
+
+/**
+ * Width of the dithered transition window around the midpoint of each color band.
+ * Outside the window a band is a single flat color (clean pixel-art look);
+ * inside it Bayer dithering blends the two neighbouring colors.
+ * 1 = classic full-range dithering, smaller = flatter bands with thinner transitions.
+ */
+export const DITHER_ZONE = {
+  sky: 0.38,
+  water: 0.34,
+  foam: 0.4,
+  shadow: 0.35,
+  fog: 0.4,
+  light: 0.45,
+} as const;
+
+/**
+ * Remaps a band fraction in [0, 1] so only a `zone`-wide window around 0.5 stays fractional.
+ * Returns exactly 0 or 1 outside of that window (never dithers there).
+ */
+export function sharpenFrac(frac: number, zone: number): number {
+  const f = (frac - 0.5) / zone + 0.5;
+  return f <= 0 ? 0 : f >= 1 ? 1 : f;
+}
+
+/**
+ * Like `ditherRamp`, but bands are flat and Bayer dithering only occurs in a narrow window
+ * (`zone`) around the boundary between two ramp colors. Uses the finer 4x4 matrix.
+ */
+export function ditherRampBanded(
+  ramp: readonly number[],
+  t: number,
+  x: number,
+  y: number,
+  zone: number = DITHER_ZONE.sky
+): number {
+  const n = ramp.length;
+  if (n === 0) return 0;
+  if (n === 1 || t <= 0) return ramp[0];
+  if (t >= 1) return ramp[n - 1];
+  const scaled = t * (n - 1);
+  const idx = scaled | 0;
+  const frac = sharpenFrac(scaled - idx, zone);
+  return frac > bayer4(x, y) ? ramp[Math.min(n - 1, idx + 1)] : ramp[idx];
+}
+
+/** Precomputed reciprocals of DITHER_ZONE for hot loops (multiply instead of divide). */
+export const DITHER_INV_ZONE = {
+  sky: 1 / DITHER_ZONE.sky,
+  water: 1 / DITHER_ZONE.water,
+  foam: 1 / DITHER_ZONE.foam,
+  shadow: 1 / DITHER_ZONE.shadow,
+  fog: 1 / DITHER_ZONE.fog,
+  light: 1 / DITHER_ZONE.light,
+} as const;
+
+/** `sharpenFrac` taking the reciprocal of the zone width (hot-loop variant). */
+export function sharpenFracInv(frac: number, invZone: number): number {
+  const f = (frac - 0.5) * invZone + 0.5;
+  return f <= 0 ? 0 : f >= 1 ? 1 : f;
+}
+
+/** `ditherRampBanded` taking the reciprocal of the zone width (hot-loop variant). */
+export function ditherRampBandedInv(
+  ramp: readonly number[],
+  t: number,
+  x: number,
+  y: number,
+  invZone: number
+): number {
+  const n = ramp.length;
+  if (n === 0) return 0;
+  if (n === 1 || t <= 0) return ramp[0];
+  if (t >= 1) return ramp[n - 1];
+  const scaled = t * (n - 1);
+  const idx = scaled | 0;
+  const frac = sharpenFracInv(scaled - idx, invZone);
+  return frac > bayer4(x, y) ? ramp[Math.min(n - 1, idx + 1)] : ramp[idx];
+}

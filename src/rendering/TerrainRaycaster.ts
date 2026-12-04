@@ -17,7 +17,7 @@ import {
   type TerrainAtlas,
   type TerrainTile,
 } from '../world/TerrainAtlas';
-import { BAYER_8X8, ditherRamp } from './Dither';
+import { BAYER_8X8, DITHER_INV_ZONE, ditherRampBandedInv, sharpenFracInv } from './Dither';
 import { WORLD_FOG_CACHES, WORLD_PALETTES } from './Palette';
 
 export interface CloudShadowCaster {
@@ -39,9 +39,32 @@ const WORLD_BIAS = 1048576;
 const BIAS_TILES = 2048;
 const FOG_STEPS_M1 = 9;
 
+/** Sparkle density: tiny everywhere, higher only near the sun's reflection path. */
+const SPARKLE_BASE = 0.0004;
+const SPARKLE_SUN = 0.0045;
+const SPARKLE_MAX_P = SPARKLE_BASE + SPARKLE_SUN;
+const SPARKLE_SUN_ALIGN_MIN = 0.82;
+const SPARKLE_DASH_CAP = 4096;
+
 const SIN_LUT = new Float32Array(256);
 for (let i = 0; i < 256; i++) {
   SIN_LUT[i] = Math.sin((i / 256) * Math.PI * 2);
+}
+
+/** Bilinear read of the cloud shadow mask (0..255). Out of grid = no shadow. */
+function sampleShadowBilinear(mask: Uint8Array, ox: number, oy: number, x: number, y: number): number {
+  const gx = (x - ox) * INV_SHADOW_CELL - 0.5;
+  const gy = (y - oy) * INV_SHADOW_CELL - 0.5;
+  if (gx < 0 || gy < 0 || gx >= SHADOW_GRID_RES - 1 || gy >= SHADOW_GRID_RES - 1) return 0;
+  const ix = gx | 0;
+  const iy = gy | 0;
+  const fx = gx - ix;
+  const fy = gy - iy;
+  const i = iy * SHADOW_GRID_RES + ix;
+  const a = mask[i] + (mask[i + 1] - mask[i]) * fx;
+  const j = i + SHADOW_GRID_RES;
+  const b = mask[j] + (mask[j + 1] - mask[j]) * fx;
+  return a + (b - a) * fy;
 }
 
 function sampleWorldHeightFast(
@@ -81,6 +104,8 @@ export class TerrainRaycaster {
   private readonly shadowMask = new Uint8Array(SHADOW_GRID_RES * SHADOW_GRID_RES);
   private shadowOriginX = 0;
   private shadowOriginY = 0;
+  private shadowAny = false;
+  private readonly sparkleList = new Int32Array(SPARKLE_DASH_CAP);
 
   private ensureDepthSize(size: number): void {
     if (this.depthBuffer.length !== size) {
@@ -99,6 +124,7 @@ export class TerrainRaycaster {
     this.shadowOriginX = Math.floor(centerX * INV_SHADOW_CELL) * SHADOW_CELL_SIZE - SHADOW_HALF_SPAN;
     this.shadowOriginY = Math.floor(centerY * INV_SHADOW_CELL) * SHADOW_CELL_SIZE - SHADOW_HALF_SPAN;
     this.shadowMask.fill(0);
+    this.shadowAny = false;
 
     if (clouds.length === 0) return;
 
@@ -134,6 +160,7 @@ export class TerrainRaycaster {
             const strength = d2 < 0.55 ? 255 : Math.round((1 - (d2 - 0.55) / 0.45) * 255);
             if (strength > this.shadowMask[row + gx]) {
               this.shadowMask[row + gx] = strength;
+              this.shadowAny = true;
             }
           }
         }
@@ -165,7 +192,9 @@ export class TerrainRaycaster {
     const sunZ = pal.sunDir.z;
     const foamAbgr = pal.foamAbgr;
     const sparkleAbgr = pal.sparkleAbgr;
-    const cloudShadowAbgr = pal.cloudShadowAbgr;
+    const sparkleK = weather === 'overcast' ? 0.5 : weather === 'storm' ? 0.35 : 1;
+    const sparkleList = this.sparkleList;
+    let sparkleN = 0;
 
     const lutSand = flat.sand;
     const lutGrass = flat.grass;
@@ -187,6 +216,7 @@ export class TerrainRaycaster {
     const shadowMask = this.shadowMask;
     const shadowOrigX = this.shadowOriginX;
     const shadowOrigY = this.shadowOriginY;
+    const shadowAny = this.shadowAny;
 
     const cosY = Math.cos(camera.yaw);
     const sinY = Math.sin(camera.yaw);
@@ -254,7 +284,7 @@ export class TerrainRaycaster {
         ) {
           prevWasSky = true;
           const skyT = 1 - rayZ * 2.25;
-          pixels[idx] = ditherRamp(skyRamp, skyT < 0 ? 0 : skyT > 1 ? 1 : skyT, sx, sy);
+          pixels[idx] = ditherRampBandedInv(skyRamp, skyT < 0 ? 0 : skyT > 1 ? 1 : skyT, sx, sy, DITHER_INV_ZONE.sky);
           depthBuf[idx] = 1e9;
           rayX -= stepVX;
           rayY -= stepVY;
@@ -483,16 +513,12 @@ export class TerrainRaycaster {
                 tile.lightNy[cIdx] * sunY +
                 tile.lightNz[cIdx] * sunZ;
 
-              let lightT = 0.28 + ndotl * 0.72 + tile.grain[cIdx];
+              let lightT = 0.28 + ndotl * 0.72 + tile.grain[cIdx] * 0.6;
               if (lightT < 0.06) lightT = 0.06;
               else if (lightT > 0.9999) lightT = 0.9999;
 
-              const jx = hx + (bayer - 0.5) * 18;
-              const jy = hy + (bayer - 0.5) * 18;
-              const sgx = ((jx - shadowOrigX) * INV_SHADOW_CELL) | 0;
-              const sgy = ((jy - shadowOrigY) * INV_SHADOW_CELL) | 0;
-              if (sgx >= 0 && sgx < SHADOW_GRID_RES && sgy >= 0 && sgy < SHADOW_GRID_RES) {
-                const shByte = shadowMask[sgy * SHADOW_GRID_RES + sgx];
+              if (shadowAny) {
+                const shByte = sampleShadowBilinear(shadowMask, shadowOrigX, shadowOrigY, hx, hy);
                 if (shByte > 36) {
                   lightT *= 1 - shByte * (0.54 / 255);
                 }
@@ -514,10 +540,12 @@ export class TerrainRaycaster {
 
               const fScaled = (hazeT <= 0 ? 0 : hazeT) * FOG_STEPS_M1;
               const fBase = fScaled | 0;
-              const fIdx = fScaled - fBase > bayer && fBase < FOG_STEPS_M1 ? fBase + 1 : fBase;
+              const fIdx =
+                sharpenFracInv(fScaled - fBase, DITHER_INV_ZONE.fog) > bayer && fBase < FOG_STEPS_M1 ? fBase + 1 : fBase;
               const lScaled = lightT * 3;
               const lBase = lScaled | 0;
-              const lIdx = lScaled - lBase > bayer && lBase < 3 ? lBase + 1 : lBase;
+              const lIdx =
+                sharpenFracInv(lScaled - lBase, DITHER_INV_ZONE.light) > bayer && lBase < 3 ? lBase + 1 : lBase;
               pixels[idx] = lut[(fIdx << 2) | lIdx];
             }
           }
@@ -557,19 +585,17 @@ export class TerrainRaycaster {
               }
             }
 
-            let shadow = 0;
-            const jx = wx + (bayer - 0.5) * 18;
-            const jy = wy + (bayer - 0.5) * 18;
-            const sgx = ((jx - shadowOrigX) * INV_SHADOW_CELL) | 0;
-            const sgy = ((jy - shadowOrigY) * INV_SHADOW_CELL) | 0;
-            if (sgx >= 0 && sgx < SHADOW_GRID_RES && sgy >= 0 && sgy < SHADOW_GRID_RES) {
-              shadow = shadowMask[sgy * SHADOW_GRID_RES + sgx] * (1 / 255);
-            }
+            const shadow = shadowAny
+              ? sampleShadowBilinear(shadowMask, shadowOrigX, shadowOrigY, wx, wy) * (1 / 255)
+              : 0;
 
             if (elev > -4.6 && hazeT < 0.85) {
               const sIdx = ((wx * 5.7 + wy * 5.7 - surfPhase) | 0) & 255;
               const foamMetric = elev + SIN_LUT[sIdx] * 0.9;
-              if (foamMetric > -2.4 && (foamMetric + 2.4) * (1 / 2.1) > bayer) {
+              if (
+                foamMetric > -2.4 &&
+                sharpenFracInv((foamMetric + 2.4) * (1 / 2.1), DITHER_INV_ZONE.foam) > bayer
+              ) {
                 pixels[idx] = foamAbgr;
                 rayX -= stepVX;
                 rayY -= stepVY;
@@ -578,41 +604,62 @@ export class TerrainRaycaster {
               }
             }
 
-            const glintScale = tWater < 450 ? 0.5 : 0.14;
-            const gix = ((wx + WORLD_BIAS) * glintScale) | 0;
-            const giy = ((wy + WORLD_BIAS) * glintScale) | 0;
-            let gh = (Math.imul(gix, 374761393) + Math.imul(giy, 668265263) + Math.imul(timeTick + 313, 1274126177)) | 0;
-            gh = (gh ^ (gh >>> 13)) | 0;
-            gh = Math.imul(gh, 1103515245);
-            if (shadow < 0.22 && hazeT < 0.68 && (((gh ^ (gh >>> 15)) >>> 0) * (1 / 4294967296)) > 0.994) {
-              pixels[idx] = sparkleAbgr;
-              rayX -= stepVX;
-              rayY -= stepVY;
-              rayZ -= stepVZ;
-              continue;
+            // Sparse sparkles: rare overall, denser only along the sun's reflection path.
+            if (shadow < 0.22 && hazeT < 0.4) {
+              const glintScale = tWater < 450 ? 0.5 : 0.14;
+              const gix = ((wx + WORLD_BIAS) * glintScale) | 0;
+              const giy = ((wy + WORLD_BIAS) * glintScale) | 0;
+              let gh =
+                (Math.imul(gix, 374761393) + Math.imul(giy, 668265263) + Math.imul(timeTick + 313, 1274126177)) | 0;
+              gh = (gh ^ (gh >>> 13)) | 0;
+              gh = Math.imul(gh, 1103515245);
+              const rnd = ((gh ^ (gh >>> 15)) >>> 0) * (1 / 4294967296);
+              if (rnd > 1 - SPARKLE_MAX_P * sparkleK) {
+                const invLen = 1 / Math.sqrt(rayX * rayX + rayY * rayY + rayZ * rayZ);
+                const align = (rayX * sunX + rayY * sunY - rayZ * sunZ) * invLen;
+                let boost = align > SPARKLE_SUN_ALIGN_MIN ? (align - SPARKLE_SUN_ALIGN_MIN) * 5.5 : 0;
+                if (boost > 1) boost = 1;
+                if (rnd > 1 - (SPARKLE_BASE + SPARKLE_SUN * boost) * sparkleK) {
+                  pixels[idx] = sparkleAbgr;
+                  if (sparkleN < SPARKLE_DASH_CAP) sparkleList[sparkleN++] = idx;
+                  rayX -= stepVX;
+                  rayY -= stepVY;
+                  rayZ -= stepVZ;
+                  continue;
+                }
+              }
             }
 
-            const shallowT = 1 + elev * (1 / 25);
-            const useShallow = shallowT > bayer;
-            const wIdx1 = ((wx * 2.1 + wy * 1.4 + wavePhase) | 0) & 255;
-            let waterLight = 0.52 + SIN_LUT[wIdx1] * 0.08;
+            // Water color on one combined 8-step ramp: deep 0..3, shallow 4..7.
+            // Open sea rests at deep step 2; shore depth raises it; big flat patches lower it.
+            let shallowT = 1 + elev * (1 / 25);
+            if (shallowT < 0) shallowT = 0;
+            else if (shallowT > 1) shallowT = 1;
+            let pos = 2 + shallowT * 5;
 
-            if (shadow > 0.12 && shadow * 0.78 > bayer) {
-              waterLight *= 0.22;
+            const patchFade = hazeT > 0.5 ? 0 : 1 - hazeT * 2;
+            if (patchFade > 0) {
+              // Domain-warped sines -> large irregular blobs instead of a regular lattice.
+              const pc = SIN_LUT[((wx * 0.35 - wy * 0.45 + 41) | 0) & 255];
+              const pa = SIN_LUT[((wx * 1.3 + wy * 0.7 + wavePhase * 0.35 + pc * 48) | 0) & 255];
+              const pb = SIN_LUT[((wy * 1.1 - wx * 0.6 - wavePhase * 0.2 + 97 - pc * 36) | 0) & 255];
+              const field = pa * pb * 0.6 + pc * 0.4;
+              if (field > 0.3) pos -= (field - 0.3) * 2.6 * (1 - shallowT) * patchFade;
             }
+
+            if (shadow > 0.15 && sharpenFracInv(shadow, DITHER_INV_ZONE.shadow) > bayer) {
+              pos -= 1.4;
+            }
+
+            if (pos < 0) pos = 0;
+            const pBase = pos | 0;
+            const pIdx = sharpenFracInv(pos - pBase, DITHER_INV_ZONE.water) > bayer && pBase < 7 ? pBase + 1 : pBase;
 
             const fScaled = (hazeT <= 0 ? 0 : hazeT) * FOG_STEPS_M1;
             const fBase = fScaled | 0;
-            const fIdx = fScaled - fBase > bayer && fBase < FOG_STEPS_M1 ? fBase + 1 : fBase;
-            const lScaled = waterLight * 3;
-            const lBase = lScaled | 0;
-            const lIdx = lScaled - lBase > bayer && lBase < 3 ? lBase + 1 : lBase;
-            let col = (useShallow ? lutShallowWater : lutDeepWater)[(fIdx << 2) | lIdx];
-
-            if (shadow > 0.42 && hazeT < 0.65 && shadow * 0.65 > bayer) {
-              col = cloudShadowAbgr;
-            }
-            pixels[idx] = col;
+            const fIdx =
+              sharpenFracInv(fScaled - fBase, DITHER_INV_ZONE.fog) > bayer && fBase < FOG_STEPS_M1 ? fBase + 1 : fBase;
+            pixels[idx] = (pIdx < 4 ? lutDeepWater : lutShallowWater)[(fIdx << 2) | (pIdx & 3)];
           }
         } else if (rayZ < 0) {
           prevWasSky = false;
@@ -622,7 +669,7 @@ export class TerrainRaycaster {
         } else {
           prevWasSky = true;
           const skyT = 1 - rayZ * 2.25;
-          pixels[idx] = ditherRamp(skyRamp, skyT < 0 ? 0 : skyT > 1 ? 1 : skyT, sx, sy);
+          pixels[idx] = ditherRampBandedInv(skyRamp, skyT < 0 ? 0 : skyT > 1 ? 1 : skyT, sx, sy, DITHER_INV_ZONE.sky);
           depthBuf[idx] = 1e9;
         }
 
@@ -630,6 +677,17 @@ export class TerrainRaycaster {
         rayY -= stepVY;
         rayZ -= stepVZ;
       }
+    }
+
+    // Widen each sparkle into a short horizontal dash (2x1) on the same water surface.
+    for (let i = 0; i < sparkleN; i++) {
+      const si = sparkleList[i];
+      if ((si % width) >= width - 1) continue;
+      const di = si + 1;
+      const d0 = depthBuf[si];
+      if (Math.abs(depthBuf[di] - d0) > d0 * 0.04) continue;
+      if (pixels[di] === foamAbgr) continue;
+      pixels[di] = sparkleAbgr;
     }
   }
 }

@@ -16,7 +16,15 @@ import {
 } from '../entities/EjectionSequence';
 import { EVADE_TTI_MAX, MissileSystem } from '../entities/MissileSystem';
 import { computeFogFactor } from '../rendering/AtmosphereRenderer';
-import { bayer4, bayer8, ditherPick, quantize } from '../rendering/Dither';
+import {
+  bayer4,
+  bayer8,
+  DITHER_ZONE,
+  ditherPick,
+  ditherRampBanded,
+  quantize,
+  sharpenFrac,
+} from '../rendering/Dither';
 import { ATMOSPHERE_PRESETS } from '../rendering/LightingConfig';
 import { sampleMaterialFogDither, WORLD_FOG_CACHES, WORLD_PALETTES } from '../rendering/Palette';
 import { RenderProfiler } from '../rendering/RenderProfiler';
@@ -738,5 +746,102 @@ describe('TerrainAtlas & TerrainRaycaster (G2-G3)', () => {
     expect(GAME_CONFIG.INTERNAL_WIDTH).toBe(384);
     expect(QUALITY_HEIGHTS).toEqual({ low: 180, medium: 216, high: 270 });
     expect(QUALITY_VIEW_DISTANCE.high).toBeGreaterThan(QUALITY_VIEW_DISTANCE.low);
+  });
+});
+
+describe('Banded dithering (clean pixel look)', () => {
+  const ramp = [0x10, 0x20, 0x30, 0x40, 0x50];
+
+  it('sharpenFrac is flat outside the zone and fractional only around the midpoint', () => {
+    const zone = DITHER_ZONE.sky;
+    expect(sharpenFrac(0, zone)).toBe(0);
+    expect(sharpenFrac(0.2, zone)).toBe(0);
+    expect(sharpenFrac(0.8, zone)).toBe(1);
+    expect(sharpenFrac(1, zone)).toBe(1);
+    expect(sharpenFrac(0.5, zone)).toBeCloseTo(0.5, 6);
+    expect(sharpenFrac(0.45, zone)).toBeLessThan(0.5);
+    expect(sharpenFrac(0.55, zone)).toBeGreaterThan(0.5);
+  });
+
+  it('returns a single flat color for any 16x16 block inside a band interior', () => {
+    // t at a band center-ish interior: scaled frac = 0.1 (well outside the dither window)
+    const t = (1 + 0.1) / (ramp.length - 1);
+    const seen = new Set<number>();
+    for (let y = 0; y < 16; y++) {
+      for (let x = 0; x < 16; x++) seen.add(ditherRampBanded(ramp, t, x, y, DITHER_ZONE.sky));
+    }
+    expect(seen.size).toBe(1);
+    expect([...seen][0]).toBe(ramp[1]);
+  });
+
+  it('mixes two neighbouring colors only near the band boundary and is deterministic', () => {
+    const tMid = (1 + 0.5) / (ramp.length - 1);
+    const seen = new Set<number>();
+    let b = 0;
+    for (let y = 0; y < 16; y++) {
+      for (let x = 0; x < 16; x++) {
+        const v = ditherRampBanded(ramp, tMid, x, y, DITHER_ZONE.sky);
+        seen.add(v);
+        if (v === ramp[2]) b++;
+        expect(ditherRampBanded(ramp, tMid, x, y, DITHER_ZONE.sky)).toBe(v);
+      }
+    }
+    expect([...seen].sort()).toEqual([ramp[1], ramp[2]]);
+    expect(b / 256).toBeGreaterThan(0.35);
+    expect(b / 256).toBeLessThan(0.65);
+  });
+
+  it('mixed-pixel ratio rises monotonically toward the band edge', () => {
+    const ratio = (frac: number): number => {
+      const t = (1 + frac) / (ramp.length - 1);
+      let hi = 0;
+      for (let y = 0; y < 16; y++) {
+        for (let x = 0; x < 16; x++) if (ditherRampBanded(ramp, t, x, y) === ramp[2]) hi++;
+      }
+      return hi / 256;
+    };
+    let prev = -1;
+    for (const f of [0.1, 0.35, 0.45, 0.5, 0.55, 0.65, 0.9]) {
+      const r = ratio(f);
+      expect(r).toBeGreaterThanOrEqual(prev);
+      prev = r;
+    }
+  });
+
+  it('renders a much quieter sky and sea than full-range dithering, with sparse sparkles', () => {
+    const W = 192;
+    const H = 108;
+    const atlas = new TerrainAtlas(421337);
+    const rc = new TerrainRaycaster();
+    const pb = new PixelBuffer(W, H);
+    const cam: CameraState = {
+      position: { x: 571, y: -612, z: 169 },
+      yaw: 2.3,
+      pitch: -0.24,
+      roll: 0,
+      focalLength: 104,
+    };
+    atlas.prepareRenderWindow(cam.position.x, cam.position.y, 6400);
+    rc.render(pb, cam, atlas, 'daylight', 3.3, 6400);
+
+    let skyPairs = 0;
+    let skyDiff = 0;
+    for (let y = 0; y < H - 1; y++) {
+      for (let x = 0; x < W - 1; x++) {
+        const i = y * W + x;
+        if (rc.depthBuffer[i] >= 1e9 && rc.depthBuffer[i + 1] >= 1e9) {
+          skyPairs++;
+          if (pb.pixels[i] !== pb.pixels[i + 1]) skyDiff++;
+        }
+      }
+    }
+    expect(skyPairs).toBeGreaterThan(500);
+    // Full-range Bayer dithering gave ~0.49 here; banded must stay clearly below that.
+    expect(skyDiff / skyPairs).toBeLessThan(0.3);
+
+    const sparkle = WORLD_PALETTES.daylight.sparkleAbgr >>> 0;
+    let sparkles = 0;
+    for (let i = 0; i < W * H; i++) if (pb.pixels[i] >>> 0 === sparkle) sparkles++;
+    expect(sparkles).toBeLessThan(W * H * 0.004);
   });
 });
