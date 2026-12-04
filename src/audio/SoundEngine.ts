@@ -3,7 +3,7 @@ import type { AircraftState } from '../types';
 export class SoundEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
-  private engineOsc: OscillatorNode | null = null;
+  private engineSource: AudioBufferSourceNode | null = null;
   private engineGain: GainNode | null = null;
   private windGain: GainNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
@@ -33,21 +33,11 @@ export class SoundEngine {
       data[i] = Math.random() * 2 - 1;
     }
 
-    // Engine hum oscillator
-    const engineFilter = this.ctx.createBiquadFilter();
-    engineFilter.type = 'lowpass';
-    engineFilter.frequency.value = 240;
-
+    // Player jet engine audio file
     this.engineGain = this.ctx.createGain();
-    this.engineGain.gain.value = 0.08;
-
-    this.engineOsc = this.ctx.createOscillator();
-    this.engineOsc.type = 'sawtooth';
-    this.engineOsc.frequency.value = 65;
-    this.engineOsc.connect(engineFilter);
-    engineFilter.connect(this.engineGain);
+    this.engineGain.gain.value = 0;
     this.engineGain.connect(this.masterGain);
-    this.engineOsc.start();
+    void this.loadEngineAudio('/audio/rocket-boost-engine.ogg');
 
     // Wind / afterburner noise
     const windFilter = this.ctx.createBiquadFilter();
@@ -67,6 +57,25 @@ export class SoundEngine {
     windSource.start();
   }
 
+  private async loadEngineAudio(url: string): Promise<void> {
+    if (!this.ctx || !this.engineGain) return;
+    try {
+      const res = await fetch(url);
+      const arrayBuf = await res.arrayBuffer();
+      const buffer = await this.ctx.decodeAudioData(arrayBuf);
+      if (!this.ctx || !this.engineGain) return;
+
+      const src = this.ctx.createBufferSource();
+      src.buffer = buffer;
+      src.loop = true;
+      src.connect(this.engineGain);
+      src.start(0);
+      this.engineSource = src;
+    } catch (err) {
+      console.warn('Failed to load engine audio:', err);
+    }
+  }
+
   setMuted(muted: boolean): void {
     this.muted = muted;
     if (this.masterGain && this.ctx) {
@@ -84,7 +93,7 @@ export class SoundEngine {
   }
 
   update(aircraft: AircraftState, isCrashed: boolean): void {
-    if (!this.ctx || !this.engineOsc || !this.engineGain || !this.windGain) return;
+    if (!this.ctx || !this.engineGain || !this.windGain) return;
     const now = this.ctx.currentTime;
 
     if (isCrashed) {
@@ -94,11 +103,13 @@ export class SoundEngine {
     }
 
     const normSpeed = Math.max(0, Math.min(1.5, (aircraft.speed - 60) / 220));
-    const freq = 52 + normSpeed * 68 + (aircraft.isBoosting ? 24 : 0);
-    const engVol = 0.07 + aircraft.throttle * 0.09 + (aircraft.isBoosting ? 0.06 : 0);
+    const playbackRate = 0.85 + normSpeed * 0.35 + (aircraft.isBoosting ? 0.2 : 0);
+    const engVol = 0.22 + aircraft.throttle * 0.25 + (aircraft.isBoosting ? 0.18 : 0);
     const windVol = 0.02 + normSpeed * 0.09 + (aircraft.isBoosting ? 0.08 : 0);
 
-    this.engineOsc.frequency.setTargetAtTime(freq, now, 0.08);
+    if (this.engineSource) {
+      this.engineSource.playbackRate.setTargetAtTime(playbackRate, now, 0.08);
+    }
     this.engineGain.gain.setTargetAtTime(engVol, now, 0.08);
     this.windGain.gain.setTargetAtTime(windVol, now, 0.08);
   }
