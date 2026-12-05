@@ -1,5 +1,5 @@
+import { LoopbackDemoDriver, parseNetHarness } from '../net/LoopbackDemoDriver';
 import { GAME_MODES, type GameMode } from '../sim/GameMode';
-import type { InputIntent } from '../sim/InputIntent';
 import type { PlayerId } from '../sim/ids';
 import { Simulation } from '../sim/Simulation';
 import { loadSettings } from '../ui/SettingsPanel';
@@ -7,6 +7,7 @@ import { Presenter } from '../view/Presenter';
 import { World } from '../world/World';
 import { GameLoop } from './GameLoop';
 import { InputManager } from './InputManager';
+import { OfflineDriver, type MatchDriver } from './MatchDriver';
 import { readLocalIntent } from './LocalInputSource';
 import { parseQueryHarness, type QueryHarnessParams } from './QueryHarness';
 
@@ -24,6 +25,7 @@ export interface GameOptions {
 export class Game {
   readonly sim: Simulation;
   readonly localPlayerId: PlayerId;
+  readonly driver: MatchDriver;
 
   private readonly input = new InputManager();
   private readonly loop: GameLoop;
@@ -48,14 +50,28 @@ export class Game {
     this.world.setCloudCount(settings.cloudCount);
     this.frozen = harness.freeze;
 
-    this.sim = new Simulation({
-      seed,
-      mode: options.mode ?? GAME_MODES.single,
-      terrain: this.world,
-    });
-    const local = this.sim.addPlayer(options.localPlayerName ?? 'Pilot');
-    this.localPlayerId = local.id;
-    applyHarnessPose(harness, local.state);
+    const net = parseNetHarness();
+    if (net) {
+      // Online-style play inside one tab: you are a client of a hidden host over a fake bad network.
+      this.driver = new LoopbackDemoDriver({
+        seed,
+        mode: net.mode,
+        terrain: this.world,
+        conditions: net.conditions,
+      });
+    } else {
+      const sim = new Simulation({
+        seed,
+        mode: options.mode ?? GAME_MODES.single,
+        terrain: this.world,
+      });
+      const offlineLocal = sim.addPlayer(options.localPlayerName ?? 'Pilot');
+      applyHarnessPose(harness, offlineLocal.state);
+      this.driver = new OfflineDriver(sim, offlineLocal.id);
+    }
+    this.sim = this.driver.sim;
+    this.localPlayerId = this.driver.localPlayerId;
+    const local = this.sim.getPlayer(this.localPlayerId)!;
 
     this.loop = new GameLoop(
       (dt) => this.update(dt),
@@ -74,6 +90,8 @@ export class Game {
       settings,
       initialQuality: harness.quality ?? settings.quality,
       getLoopStats: () => this.loop.getStats(),
+      onChooseBuff: (id) => this.driver.chooseBuff(id),
+      getNetStatus: () => this.driver.netStatus(),
     });
 
     this.world.update(harness.time ?? 0, local.state.position);
@@ -81,7 +99,7 @@ export class Game {
     if (harness.cam) this.presenter.camera.setMode(harness.cam);
     this.presenter.snapCamera();
 
-    if (harness.eject) this.replayEjection(harness);
+    if (harness.eject && this.driver.kind === 'offline') this.replayEjection(harness);
 
     this.input.attach(canvas);
   }
@@ -102,7 +120,7 @@ export class Game {
       else if (this.input.wasJustPressed('Digit2')) this.presenter.pickBuffIndex(1);
       else if (this.input.wasJustPressed('Digit3')) this.presenter.pickBuffIndex(2);
       // Offline the world holds still while you choose; online it never pauses.
-      if (this.sim.mode.pauseOnBuffPick) {
+      if (this.sim.mode.pauseOnBuffPick && this.driver.kind === 'offline') {
         this.input.endFrame();
         return;
       }
@@ -111,8 +129,7 @@ export class Game {
     this.presenter.handleUiKeys(this.input);
 
     if (!this.frozen) {
-      const intents = new Map<PlayerId, InputIntent>([[this.localPlayerId, readLocalIntent(this.input)]]);
-      const events = this.sim.step(dt, intents);
+      const events = this.driver.step(dt, readLocalIntent(this.input));
       this.presenter.onSimStep(dt, events);
     }
 

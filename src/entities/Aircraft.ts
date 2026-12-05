@@ -98,7 +98,12 @@ export class Aircraft {
       speedMul,
       boostRegenMul
     );
+    this.updateContrail(dt);
+    return result.crashed;
+  }
 
+  /** Cosmetic wingtip ribbon. Safe to call for any aircraft, including remote ones we only display. */
+  updateContrail(dt: number): void {
     // Update wingtip contrail ribbon
     for (let k = 0; k < this.trailCount; k++) {
       const idx = (this.trailHead - k + CONTRAIL_MAX) % CONTRAIL_MAX;
@@ -146,8 +151,6 @@ export class Aircraft {
         arr[base + 3] = 0;
       }
     }
-
-    return result.crashed;
   }
 
   collectRenderables(

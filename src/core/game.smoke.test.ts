@@ -45,4 +45,22 @@ describe('Game wiring (jsdom + node-canvas)', () => {
     expect(game.sim.players.size).toBe(2);
     expect(other.state.position.y).not.toBe(0);
   }, 60000);
+
+  it('loopback demo: you are a client of a hidden host with a bot pilot, over a bad link', () => {
+    window.history.replaceState(null, '', '/?net=loopback&lat=100&jit=30&loss=0.05');
+    try {
+      const game = mount();
+      const g = game as unknown as Steppable;
+      expect(game.driver.kind).toBe('loopback');
+      for (let t = 0; t < 600; t++) {
+        g.update(1 / 60);
+        if (t % 6 === 0) g.render();
+      }
+      // The bot (id 1) is only known to us through snapshots.
+      expect(game.sim.getPlayer(1)).toBeDefined();
+      expect(game.driver.netStatus()).toMatch(/rtt/);
+    } finally {
+      window.history.replaceState(null, '', '/');
+    }
+  }, 60000);
 });

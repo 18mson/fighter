@@ -17,6 +17,8 @@ export interface DebugSnapshot {
   seed: number;
   showGrid: boolean;
   showSliceDebug: boolean;
+  /** One-line network status (RTT, corrections...) when playing online. */
+  net?: string;
 }
 
 export class DebugPanel {
@@ -53,12 +55,14 @@ export class DebugPanel {
       seed,
       showGrid,
       showSliceDebug,
+      net,
     } = snap;
     this.element.textContent =
       `FPS: ${loop.fps} (${loop.frameTimeMs.toFixed(1)}ms | upd ${loop.updateTimeMs.toFixed(2)}ms | rnd ${profiler.avgFrameMs.toFixed(2)}ms p95 ${profiler.p95FrameMs.toFixed(2)}ms)\n` +
       `STAGES: ter ${profiler.terrainMs.toFixed(2)}ms | spr ${profiler.spritesMs.toFixed(2)}ms | sort ${profiler.sortTimeMs.toFixed(2)}ms | pst ${profiler.postMs.toFixed(2)}ms | hud ${profiler.hudMs.toFixed(2)}ms\n` +
       `CAM: ${cameraMode} | QUAL: ${quality} (${internalWidth}x${internalHeight}) | POS: (${aircraft.position.x.toFixed(0)}, ${aircraft.position.y.toFixed(0)}, ${aircraft.position.z.toFixed(0)})\n` +
       `SPD: ${aircraft.speed.toFixed(1)} | AGL: ${aircraft.altitudeAboveGround.toFixed(1)} | OBJ: ${visibleObjects} | CHUNKS: ${activeChunks} | ENM: ${enemiesAlive} | SEED: ${seed}\n` +
-      `[G] Grid: ${showGrid ? 'ON' : 'OFF'} | [V] Slice: ${showSliceDebug ? 'ON' : 'OFF'} | [P] Quality`;
+      `[G] Grid: ${showGrid ? 'ON' : 'OFF'} | [V] Slice: ${showSliceDebug ? 'ON' : 'OFF'} | [P] Quality` +
+      (net ? `\nNET: ${net}` : '');
   }
 }

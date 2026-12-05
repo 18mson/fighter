@@ -2,6 +2,7 @@ import { SoundEngine } from '../audio/SoundEngine';
 import { CameraController } from '../camera/CameraController';
 import { RescueCamera } from '../camera/RescueCamera';
 import type { InputManager } from '../core/InputManager';
+import type { BuffId } from '../core/RoguelikeManager';
 import { type QualityPreset } from '../core/GameConfig';
 import type { LoopStats } from '../core/GameLoop';
 import { ParticleSystem } from '../effects/ParticleSystem';
@@ -35,6 +36,10 @@ export interface PresenterDeps {
   settings: GameSettings;
   initialQuality: QualityPreset;
   getLoopStats: () => LoopStats;
+  /** Relays the player's buff pick to whoever owns the simulation (local sim or the host). */
+  onChooseBuff: (id: BuffId) => void;
+  /** Optional one-line network status for the debug panel. */
+  getNetStatus?: () => string | null;
 }
 
 /**
@@ -323,7 +328,7 @@ export class Presenter {
       case 'buffOffer':
         if (mine(ev.playerId)) {
           this.buffModal.show(ev.level, [ev.cards[0], ev.cards[1], ev.cards[2]], (chosenId) => {
-            this.sim.chooseBuff(this.localId, chosenId);
+            this.deps.onChooseBuff(chosenId);
           });
         }
         break;
@@ -398,6 +403,7 @@ export class Presenter {
       seed: this.world.seed,
       showGrid: this.showGrid,
       showSliceDebug: this.showSliceDebug,
+      net: this.deps.getNetStatus?.() ?? undefined,
     });
 
     let lockTargetPosition: Vector3 | null = null;

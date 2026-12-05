@@ -63,8 +63,36 @@ export function takeSnapshot(sim: Simulation): SimSnapshot {
   return JSON.parse(JSON.stringify(snap)) as SimSnapshot;
 }
 
-export function applySnapshot(sim: Simulation, snapshot: SimSnapshot): void {
-  const snap = JSON.parse(JSON.stringify(snapshot)) as SimSnapshot;
+export interface ApplyOptions {
+  /** Players whose state is managed elsewhere (e.g. the locally predicted pilot on a client). */
+  skipPlayerIds?: ReadonlySet<PlayerId>;
+  /** Set false when the caller already owns a private copy and wants to skip the deep clone. */
+  clone?: boolean;
+}
+
+/** Writes one pilot's authoritative state into the simulation, creating the pilot if needed. */
+export function applyPlayerSnapshot(sim: Simulation, ps: PlayerSnapshot): PlayerSim {
+  let p = sim.players.get(ps.id);
+  if (!p) {
+    p = new PlayerSim(ps.id, ps.name, ps.team);
+    sim.players.set(ps.id, p);
+  }
+  Object.assign(p.state, ps.state);
+  p.state.position = { ...ps.state.position };
+  p.state.velocity = { ...ps.state.velocity };
+  p.ejection.importState(ps.ejection);
+  Object.assign(p.weapons, ps.weapons);
+  Object.assign(p.cooldowns, ps.cooldowns);
+  p.score = ps.score;
+  p.progression.resetRun();
+  for (const id of ps.progression.buffs) p.progression.applyBuff(id);
+  p.progression.level = ps.progression.level;
+  p.progression.killsInLevel = ps.progression.killsInLevel;
+  return p;
+}
+
+export function applySnapshot(sim: Simulation, snapshot: SimSnapshot, opts: ApplyOptions = {}): void {
+  const snap = opts.clone === false ? snapshot : (JSON.parse(JSON.stringify(snapshot)) as SimSnapshot);
   sim.tick = snap.tick;
   sim.time = snap.time;
   sim.rng.setState(snap.rng);
@@ -73,20 +101,8 @@ export function applySnapshot(sim: Simulation, snapshot: SimSnapshot): void {
   const seen = new Set<PlayerId>();
   for (const ps of snap.players) {
     seen.add(ps.id);
-    let p = sim.players.get(ps.id);
-    if (!p) {
-      p = new PlayerSim(ps.id, ps.name, ps.team);
-      sim.players.set(ps.id, p);
-    }
-    Object.assign(p.state, ps.state);
-    p.ejection.importState(ps.ejection);
-    Object.assign(p.weapons, ps.weapons);
-    Object.assign(p.cooldowns, ps.cooldowns);
-    p.score = ps.score;
-    p.progression.resetRun();
-    for (const id of ps.progression.buffs) p.progression.applyBuff(id);
-    p.progression.level = ps.progression.level;
-    p.progression.killsInLevel = ps.progression.killsInLevel;
+    if (opts.skipPlayerIds?.has(ps.id) && sim.players.has(ps.id)) continue;
+    applyPlayerSnapshot(sim, ps);
   }
   for (const id of [...sim.players.keys()]) {
     if (!seen.has(id)) sim.players.delete(id);

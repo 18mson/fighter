@@ -1,0 +1,189 @@
+import { describe, expect, it } from 'vitest';
+import { GAME_MODES, type GameMode } from '../sim/GameMode';
+import { createNeutralIntent, type InputIntent } from '../sim/InputIntent';
+import { Simulation } from '../sim/Simulation';
+import type { SimEvent } from '../sim/SimEvents';
+import { ClientSession } from './ClientSession';
+import { HostSession } from './HostSession';
+import { LoopbackNetwork, PERFECT_LINK, type LinkConditions } from './LoopbackNetwork';
+
+const FLAT = { getGroundHeightAt: () => 0 };
+const DT = 1 / 60;
+
+function weave(tick: number, phase: number): InputIntent {
+  const i = createNeutralIntent();
+  i.yaw = Math.sin((tick + phase) / 40);
+  i.pitch = Math.cos((tick + phase) / 90) * 0.25;
+  i.boost = tick % 240 > 200;
+  return i;
+}
+
+interface Rig {
+  net: LoopbackNetwork;
+  host: HostSession;
+  clients: ClientSession[];
+  links: ReturnType<LoopbackNetwork['createLink']>[];
+  clientEvents: SimEvent[][];
+  tick(n: number, clientIntent?: (clientIdx: number, t: number) => InputIntent, hostIntent?: InputIntent): void;
+}
+
+function makeRig(cond: LinkConditions, nClients = 1, mode: GameMode = GAME_MODES.coop, enemies = 0): Rig {
+  const net = new LoopbackNetwork(7);
+  const sim = new Simulation({ seed: 11, mode, terrain: FLAT, enemyCount: enemies });
+  const host = new HostSession(sim);
+  sim.addPlayer('Host', undefined, 1);
+  const clients: ClientSession[] = [];
+  const links: Rig['links'] = [];
+  for (let i = 0; i < nClients; i++) {
+    const link = net.createLink(cond);
+    host.acceptPeer(2 + i, `C${i}`, link.a);
+    clients.push(
+      new ClientSession({
+        playerId: 2 + i,
+        name: `C${i}`,
+        seed: 11,
+        mode,
+        terrain: FLAT,
+        endpoint: link.b,
+        enemyCount: enemies,
+      })
+    );
+    links.push(link);
+  }
+  const clientEvents: SimEvent[][] = clients.map(() => []);
+  let t = 0;
+  return {
+    net,
+    host,
+    clients,
+    links,
+    clientEvents,
+    tick(n, clientIntent = (i, tt) => weave(tt, i * 50), hostIntent = createNeutralIntent()) {
+      for (let k = 0; k < n; k++, t++) {
+        net.advance(1000 * DT);
+        host.setLocalIntent(1, hostIntent);
+        clients.forEach((c, i) => clientEvents[i].push(...c.step(DT, clientIntent(i, t))));
+        host.tick(DT);
+      }
+    },
+  };
+}
+
+describe('LoopbackNetwork', () => {
+  it('delivers after the configured latency and keeps order with jitter', () => {
+    const net = new LoopbackNetwork(3);
+    const link = net.createLink({ latencyMs: 100, jitterMs: 40, loss: 0, reliable: true });
+    const got: number[] = [];
+    link.b.onMessage((m) => got.push((m as { n: number }).n));
+    for (let n = 0; n < 50; n++) {
+      link.a.send({ n });
+      net.advance(5);
+    }
+    expect(got.length).toBeLessThan(50); // latency means not everything has arrived yet
+    net.advance(500);
+    expect(got).toEqual([...Array(50).keys()]);
+  });
+
+  it('is not delivered before its latency has elapsed', () => {
+    const net = new LoopbackNetwork(1);
+    const link = net.createLink({ latencyMs: 100, jitterMs: 0, loss: 0, reliable: true });
+    let received = 0;
+    link.b.onMessage(() => received++);
+    link.a.send({});
+    net.advance(99);
+    expect(received).toBe(0);
+    net.advance(1);
+    expect(received).toBe(1);
+  });
+
+  it('reliable links only delay lost packets; unreliable links drop them', () => {
+    const run = (reliable: boolean) => {
+      const net = new LoopbackNetwork(5);
+      const link = net.createLink({ latencyMs: 20, jitterMs: 0, loss: 0.3, reliable });
+      let n = 0;
+      link.b.onMessage(() => n++);
+      for (let i = 0; i < 400; i++) link.a.send({ i });
+      net.advance(2000);
+      return n;
+    };
+    expect(run(true)).toBe(400);
+    const unreliable = run(false);
+    expect(unreliable).toBeLessThan(340);
+    expect(unreliable).toBeGreaterThan(220);
+  });
+});
+
+describe('Host + client over a simulated network', () => {
+  it('client receives the host pilot through snapshots', () => {
+    const rig = makeRig({ latencyMs: 60, jitterMs: 10, loss: 0, reliable: true });
+    rig.tick(120, undefined, { ...createNeutralIntent(), yaw: 0.5 });
+    const replicaHost = rig.clients[0].sim.getPlayer(1);
+    expect(replicaHost).toBeDefined();
+    const truth = rig.host.sim.getPlayer(1)!;
+    const d = Math.hypot(
+      replicaHost!.state.position.x - truth.state.position.x,
+      replicaHost!.state.position.y - truth.state.position.y
+    );
+    // The replica shows the past (latency + interpolation delay), so allow ~0.35 s of travel.
+    expect(d).toBeLessThan(truth.state.speed * 0.35);
+    expect(d).toBeGreaterThan(0);
+  });
+
+  it('prediction matches authority almost exactly on a clean link (no rubber-banding)', () => {
+    const rig = makeRig(PERFECT_LINK);
+    rig.tick(40);
+    rig.clients[0].stats.maxCorrection = 0;
+    rig.tick(600);
+    expect(rig.clients[0].stats.snapshotsReceived).toBeGreaterThan(100);
+    expect(rig.clients[0].stats.maxCorrection).toBeLessThan(0.01);
+  });
+
+  it('on a bad link (120 ms, jitter 40, 5% loss) corrections stay small', () => {
+    const rig = makeRig({ latencyMs: 120, jitterMs: 40, loss: 0.05, reliable: true });
+    rig.tick(60);
+    rig.clients[0].stats.maxCorrection = 0;
+    rig.tick(900);
+    console.log(`[net] bad link max correction: ${rig.clients[0].stats.maxCorrection.toFixed(1)} units`);
+    expect(rig.clients[0].stats.maxCorrection).toBeLessThan(40);
+    expect(rig.clients[0].stats.rttMs).toBeGreaterThan(150);
+  });
+
+  it('host events (e.g. cannon fire) reach the client', () => {
+    const rig = makeRig({ latencyMs: 50, jitterMs: 0, loss: 0, reliable: true });
+    rig.tick(90, undefined, { ...createNeutralIntent(), fireCannon: true });
+    expect(rig.clientEvents[0].some((e) => e.type === 'cannonFired' && e.ownerId === 1)).toBe(true);
+  });
+
+  it('PvP: client A shoots client B through the host and B sees the damage', () => {
+    const rig = makeRig({ latencyMs: 60, jitterMs: 10, loss: 0, reliable: true }, 2, GAME_MODES.pvp);
+    const [a, b] = [rig.host.sim.getPlayer(2)!, rig.host.sim.getPlayer(3)!];
+    for (const [p, y] of [[a, 0], [b, 300]] as const) {
+      p.state.position = { x: 0, y, z: 150 };
+      p.state.yaw = 0;
+      p.state.pitch = 0;
+      p.state.velocity = { x: 0, y: p.state.speed, z: 0 };
+    }
+    const fire = (i: number): InputIntent => ({ ...createNeutralIntent(), fireCannon: i === 0 });
+    rig.tick(150, (i) => fire(i));
+    expect(rig.host.sim.getPlayer(3)!.state.health).toBeLessThan(100);
+    const bOnB = rig.clients[1].sim.getPlayer(3)!;
+    expect(bOnB.state.health).toBeLessThan(100);
+    expect(rig.clientEvents[1].some((e) => e.type === 'playerHit' && e.playerId === 3)).toBe(true);
+  });
+
+  it('disconnecting removes the pilot from the match', () => {
+    const rig = makeRig(PERFECT_LINK, 2);
+    rig.tick(10);
+    expect(rig.host.sim.players.size).toBe(3);
+    rig.links[0].a.close();
+    expect(rig.host.sim.players.size).toBe(2);
+  });
+
+  it('snapshot traffic stays reasonable (reports bytes/second per client)', () => {
+    const rig = makeRig({ latencyMs: 40, jitterMs: 5, loss: 0, reliable: true }, 2, GAME_MODES.coop, 5);
+    rig.tick(600);
+    const bytesPerSec = rig.links[0].a.stats.bytesSent / 10;
+    console.log(`[net] host -> client: ${(bytesPerSec / 1024).toFixed(1)} KB/s (2 clients, 5 enemies)`);
+    expect(bytesPerSec).toBeLessThan(150 * 1024);
+  });
+});
