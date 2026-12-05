@@ -320,6 +320,54 @@ export class HUD {
     }
   }
 
+  /** Name and health bar above other pilots who are on screen (teal = teammate, orange = rival). */
+  renderPlayerTags(
+    ctx: CanvasRenderingContext2D,
+    camera: CameraState,
+    players: readonly {
+      name: string;
+      team: number;
+      phase: string;
+      state: { position: Vector3; health: number };
+      progression: { modifiers: { maxHealth: number } };
+    }[],
+    localTeam: number
+  ): void {
+    const vp = getProjectionViewport();
+    const k = vp.height / 216;
+    for (const p of players) {
+      if (p.phase !== 'alive') continue;
+      const proj = projectPoint(p.state.position, camera, vp);
+      if (!proj.visible) continue;
+      const dist = Math.hypot(
+        p.state.position.x - camera.position.x,
+        p.state.position.y - camera.position.y,
+        p.state.position.z - camera.position.z
+      );
+      if (dist > 1800) continue;
+
+      const color = p.team === localTeam ? '#5eead4' : '#fb923c';
+      const cx = Math.round(proj.screenX);
+      const top = Math.round(proj.screenY - 16 * k);
+      const barW = Math.round(24 * k);
+      const barH = Math.max(1, Math.round(2 * k));
+      const frac = Math.max(0, Math.min(1, p.state.health / Math.max(1, p.progression.modifiers.maxHealth)));
+
+      ctx.save();
+      ctx.font = `bold ${Math.max(6, Math.round(6 * k))}px monospace`;
+      ctx.textAlign = 'center';
+      ctx.fillStyle = 'rgba(2,6,23,0.75)';
+      ctx.fillText(p.name, cx + 1, top + 1);
+      ctx.fillStyle = color;
+      ctx.fillText(p.name, cx, top);
+      ctx.fillStyle = 'rgba(2,6,23,0.75)';
+      ctx.fillRect(cx - Math.floor(barW / 2) - 1, top + 3, barW + 2, barH + 2);
+      ctx.fillStyle = frac > 0.35 ? color : '#ef4444';
+      ctx.fillRect(cx - Math.floor(barW / 2), top + 4, Math.round(barW * frac), barH);
+      ctx.restore();
+    }
+  }
+
   /** Draws screen-edge indicators for other human pilots when they are offscreen. */
   renderPlayerEdgeMarkers(
     ctx: CanvasRenderingContext2D,

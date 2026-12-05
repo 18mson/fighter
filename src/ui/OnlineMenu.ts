@@ -32,7 +32,12 @@ function ensureStyle(): void {
   document.head.appendChild(s);
 }
 
-export function showOnlineMenu(handlers: OnlineMenuHandlers, error = '', lobby?: LobbyService): void {
+export function showOnlineMenu(
+  handlers: OnlineMenuHandlers,
+  error = '',
+  lobby?: LobbyService,
+  lobbyNote = ''
+): void {
   ensureStyle();
   const overlay = document.createElement('div');
   overlay.className = 'fm-overlay';
@@ -44,11 +49,13 @@ export function showOnlineMenu(handlers: OnlineMenuHandlers, error = '', lobby?:
       ${lobby ? '<div class="fm-sub">Open rooms <button id="fm-refresh" style="padding:2px 8px">refresh</button></div><div class="fm-rooms" id="fm-rooms"></div>' : ''}
       <div class="fm-row"><input id="fm-code" maxlength="8" placeholder="Room code" /><button id="fm-join">Join</button></div>
       <button id="fm-offline">Play offline</button>
+      <div class="fm-sub" id="fm-note"></div>
       <div class="fm-err" id="fm-err"></div>
     </div>`;
   document.body.appendChild(overlay);
   const $ = <T extends HTMLElement>(id: string): T => overlay.querySelector<T>('#' + id)!;
   $('fm-err').textContent = error;
+  $('fm-note').textContent = lobbyNote;
   const name = (): string => $<HTMLInputElement>('fm-name').value.trim() || 'Pilot';
   let refreshTimer: ReturnType<typeof setInterval> | null = null;
   const close = (): void => {

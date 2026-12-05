@@ -29,9 +29,9 @@ interface Rig {
   tick(n: number, clientIntent?: (clientIdx: number, t: number) => InputIntent, hostIntent?: InputIntent): void;
 }
 
-function makeRig(cond: LinkConditions, nClients = 1, mode: GameMode = GAME_MODES.coop, enemies = 0): Rig {
+function makeRig(cond: LinkConditions, nClients = 1, mode: GameMode = GAME_MODES.coop, enemies: number | 'auto' = 0): Rig {
   const net = new LoopbackNetwork(7);
-  const sim = new Simulation({ seed: 11, mode, terrain: FLAT, enemyCount: enemies });
+  const sim = new Simulation({ seed: 11, mode, terrain: FLAT, enemyCount: enemies === 'auto' ? undefined : enemies });
   const host = new HostSession(sim);
   sim.addPlayer('Host', undefined, 1);
   const clients: ClientSession[] = [];
@@ -47,7 +47,7 @@ function makeRig(cond: LinkConditions, nClients = 1, mode: GameMode = GAME_MODES
         mode,
         terrain: FLAT,
         endpoint: link.b,
-        enemyCount: enemies,
+        enemyCount: enemies === 'auto' ? 0 : enemies,
       })
     );
     links.push(link);
@@ -257,5 +257,32 @@ describe('Host-computed incoming status and lag compensation (phase 3.2)', () =>
     const lag = rig.host.sim.getPlayer(2)!.lagCompensation;
     expect(lag).toBeGreaterThan(0.05);
     expect(lag).toBeLessThanOrEqual(0.15);
+  });
+});
+
+describe('Late join and enemy scaling over the network (phase 5)', () => {
+  it('a pilot who joins 10 s into the match spawns beside the host and sees the same enemies', () => {
+    const rig = makeRig({ latencyMs: 50, jitterMs: 10, loss: 0, reliable: true }, 1, GAME_MODES.coop, 'auto');
+    rig.tick(600);
+
+    const link = rig.net.createLink({ latencyMs: 50, jitterMs: 10, loss: 0, reliable: true });
+    rig.host.acceptPeer(3, 'Late', link.a);
+    // Measured at the moment of joining (afterwards the pilots fly their own courses).
+    const spawn = rig.host.sim.getPlayer(3)!.state.position;
+    const leader = rig.host.sim.getPlayer(1)!.state.position;
+    expect(Math.hypot(spawn.x - leader.x, spawn.y - leader.y)).toBeLessThan(160);
+    const late = new ClientSession({
+      playerId: 3, name: 'Late', seed: 11, mode: GAME_MODES.coop, terrain: FLAT, endpoint: link.b,
+    });
+    rig.clients.push(late);
+    rig.clientEvents.push([]);
+    rig.tick(180);
+
+    expect(late.sim.players.size).toBe(3);
+    expect(late.sim.getPlayer(1)).toBeDefined();
+    // Three pilots means 9 enemies, and the late joiner sees exactly the host's enemies.
+    const hostEnemies = rig.host.sim.enemies.getEnemies();
+    expect(hostEnemies.length).toBe(9);
+    expect(late.sim.enemies.getEnemies().length).toBe(9);
   });
 });

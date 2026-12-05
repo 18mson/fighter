@@ -47,6 +47,8 @@ export class Simulation {
   time = 0;
 
   private readonly terrain: TerrainQuery;
+  /** Enemy count follows the number of pilots unless a fixed count was requested (tests, replicas). */
+  private readonly autoScaleEnemies: boolean;
   private events: SimEvent[] = [];
   private nextPlayerId = 1;
 
@@ -55,7 +57,8 @@ export class Simulation {
     this.mode = opts.mode ?? GAME_MODES.single;
     this.terrain = opts.terrain;
     this.rng = new SeededRandom(this.seed ^ 0x9e3779b9);
-    this.enemies = new EnemyManager(opts.enemyCount ?? 5, this.rng, this.ids);
+    this.autoScaleEnemies = opts.enemyCount === undefined && this.mode.enemiesEnabled;
+    this.enemies = new EnemyManager(opts.enemyCount ?? this.mode.enemyScaling.base, this.rng, this.ids);
   }
 
   // ───────────────────────────── players ─────────────────────────────
@@ -72,28 +75,7 @@ export class Simulation {
     const leader = this.players.values().next().value as PlayerSim | undefined;
     if (leader && !this.mode.playersHostile && this.time > 0.5) {
       // Spawn joining coop wingmen behind and to the side of the leader so they immediately see the leader & enemies.
-      const slot = this.players.size;
-      const side = slot % 2 === 1 ? 1 : -1;
-      const backDist = 50 + Math.floor((slot - 1) / 2) * 35;
-      const sideDist = 35 * side;
-      const sy = Math.sin(leader.state.yaw);
-      const cy = Math.cos(leader.state.yaw);
-      const x = leader.state.position.x - sy * backDist + cy * sideDist;
-      const y = leader.state.position.y - cy * backDist - sy * sideDist;
-      const groundZ = this.terrain.getGroundHeightAt(x, y);
-      const z = Math.max(leader.state.position.z, groundZ + 60);
-      player.airframe.setProceduralStart(this.seed + 17 * slot);
-      player.state.position = { x, y, z };
-      player.state.yaw = leader.state.yaw;
-      player.state.pitch = 0;
-      player.state.roll = 0;
-      player.state.speed = leader.state.speed;
-      player.state.velocity = {
-        x: sy * leader.state.speed,
-        y: cy * leader.state.speed,
-        z: 0,
-      };
-      player.state.altitudeAboveGround = z - groundZ;
+      this.placeBehind(player, leader, this.players.size);
     } else {
       player.airframe.setProceduralStart(this.seed + 17 * this.players.size);
     }
@@ -101,11 +83,45 @@ export class Simulation {
     if (this.players.size === 1 && this.mode.enemiesEnabled) {
       this.enemies.spawnProcedural(player.state.position, player.state.yaw);
     }
+    this.rescaleEnemies();
+    this.refreshEnemyLevel();
     return player;
   }
 
   removePlayer(id: PlayerId): void {
     this.players.delete(id);
+    this.rescaleEnemies();
+    this.refreshEnemyLevel();
+  }
+
+  /** Puts `player` in formation behind and beside `leader` (slot picks the side and distance). */
+  private placeBehind(player: PlayerSim, leader: PlayerSim, slot: number): void {
+    const side = slot % 2 === 1 ? 1 : -1;
+    const backDist = 50 + Math.floor((slot - 1) / 2) * 35;
+    const sideDist = 35 * side;
+    const sy = Math.sin(leader.state.yaw);
+    const cy = Math.cos(leader.state.yaw);
+    const x = leader.state.position.x - sy * backDist + cy * sideDist;
+    const y = leader.state.position.y - cy * backDist - sy * sideDist;
+    const groundZ = this.terrain.getGroundHeightAt(x, y);
+    const z = Math.max(leader.state.position.z, groundZ + 60);
+    player.airframe.setProceduralStart(this.seed + 17 * slot);
+    player.state.position = { x, y, z };
+    player.state.yaw = leader.state.yaw;
+    player.state.pitch = 0;
+    player.state.roll = 0;
+    player.state.speed = leader.state.speed;
+    player.state.velocity = { x: sy * leader.state.speed, y: cy * leader.state.speed, z: 0 };
+    player.state.altitudeAboveGround = z - groundZ;
+  }
+
+  /** More pilots, more enemies (coop). Fixed-count simulations are left alone. */
+  private rescaleEnemies(): void {
+    if (!this.autoScaleEnemies) return;
+    const sc = this.mode.enemyScaling;
+    const n = Math.min(sc.max, sc.base + sc.perExtraPlayer * Math.max(0, this.players.size - 1));
+    const first = this.players.values().next().value as PlayerSim | undefined;
+    this.enemies.setTargetCount(n, first?.state.position);
   }
 
   getPlayer(id: PlayerId): PlayerSim | undefined {
@@ -475,6 +491,27 @@ export class Simulation {
       0,
       res.finalPos.z - this.terrain.getGroundHeightAt(res.finalPos.x, res.finalPos.y)
     );
+    // Coop: come back next to a living teammate instead of wherever the cutscene ended.
+    if (!this.mode.playersHostile) {
+      let mate: PlayerSim | undefined;
+      let best = Infinity;
+      for (const other of this.players.values()) {
+        if (other.id === p.id || other.team !== p.team || other.phase !== 'alive') continue;
+        const d = Math.hypot(
+          other.state.position.x - s.position.x,
+          other.state.position.y - s.position.y
+        );
+        if (d < best) {
+          best = d;
+          mate = other;
+        }
+      }
+      if (mate) {
+        this.placeBehind(p, mate, p.id);
+        s.health = p.progression.modifiers.maxHealth;
+        s.barrelRollTimer = 0;
+      }
+    }
     this.events.push({ type: 'ejectionFinished', playerId: p.id });
   }
 
@@ -508,8 +545,14 @@ export class Simulation {
   }
 
   private refreshEnemyLevel(): void {
-    let level = 1;
-    for (const p of this.players.values()) level = Math.max(level, p.progression.level);
+    if (this.players.size === 0) return;
+    let max = 1;
+    let sum = 0;
+    for (const p of this.players.values()) {
+      max = Math.max(max, p.progression.level);
+      sum += p.progression.level;
+    }
+    const level = this.mode.enemyLevelRule === 'average' ? Math.max(1, Math.round(sum / this.players.size)) : max;
     this.enemies.setLevelScale(level);
   }
 

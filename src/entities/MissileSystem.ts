@@ -642,6 +642,12 @@ export class MissileSystem {
         // Missile homing on a player aircraft (enemy salvo, or a PvP lock-on).
         const tp = players.find((pl) => pl.id === m.targetId);
         const playerPos = tp ? tp.position : undefined;
+        if (!tp) {
+          // The pilot it was chasing left the match: do not leave an orphan flying around.
+          this.events.push({ type: 'detonate', position: { ...m.position } });
+          m.alive = false;
+          continue;
+        }
         if (!m.evaded) {
           if (playerPos) {
             const lx = playerPos.x - m.position.x;

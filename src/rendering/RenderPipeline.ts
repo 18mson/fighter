@@ -199,6 +199,7 @@ export class RenderPipeline {
     if (!scene.ejection.isActive()) {
       scene.hud.renderEnemyEdgeMarkers(ctx, camera, scene.enemies.getEnemies());
       scene.hud.renderPlayerEdgeMarkers(ctx, camera, scene.remotePlayers, scene.localTeam);
+      scene.hud.renderPlayerTags(ctx, camera, scene.remotePlayers, scene.localTeam);
     }
     if (!scene.ejection.isActive() && scene.lockTargetPosition && scene.lockProgress > 0) {
       scene.hud.renderLockReticle(ctx, camera, scene.lockTargetPosition, scene.lockProgress);

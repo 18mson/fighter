@@ -75,7 +75,7 @@ export class ClientSession {
       seed: cfg.seed,
       mode: cfg.mode,
       terrain: cfg.terrain,
-      enemyCount: cfg.enemyCount,
+      enemyCount: cfg.enemyCount ?? 0, // the host decides; the replica resizes to match each snapshot
     });
     this.sim.addPlayer(cfg.name, undefined, cfg.playerId);
     this.endpoint.onMessage((raw) => this.inbox.push(raw as HostMessage));

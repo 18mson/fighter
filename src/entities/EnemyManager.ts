@@ -45,6 +45,11 @@ export class EnemyManager {
   private readonly salvoCooldown = new Map<PlayerId, number>();
   private readonly rng: SeededRandom;
   private readonly ids: IdAllocator;
+  private targetCount: number;
+
+  getLevelScale(): number {
+    return this.level;
+  }
 
   setLevelScale(level: number): void {
     this.level = Math.max(1, level);
@@ -54,6 +59,7 @@ export class EnemyManager {
   constructor(count = 5, rng: SeededRandom = new SeededRandom(1), ids: IdAllocator = new IdAllocator()) {
     this.rng = rng;
     this.ids = ids;
+    this.targetCount = count;
     for (let i = 0; i < count; i++) {
       this.enemies.push({
         id: this.ids.next(),
@@ -106,6 +112,42 @@ export class EnemyManager {
     }
   }
 
+  /**
+   * Changes how many enemies should fly. New ones appear around `near`; when shrinking, enemies that are
+   * already dead are removed at once and living ones are retired as soon as they are destroyed.
+   */
+  setTargetCount(count: number, near: Vector3 = { x: 0, y: 0, z: 150 }): void {
+    this.targetCount = Math.max(0, count);
+    while (this.enemies.length < this.targetCount) {
+      const i = this.enemies.length;
+      const e: EnemyAircraft = {
+        id: this.ids.next(),
+        position: { x: 0, y: 0, z: 100 },
+        yaw: 0,
+        pitch: 0,
+        roll: 0,
+        speed: 112 + (i % 3) * 14,
+        turnRate: 0.72 + (i % 3) * 0.16,
+        missileCooldown: 3.5 + i * 1.4,
+        respawnTimer: 0,
+        alive: true,
+      };
+      this.respawnNear(e, near);
+      this.enemies.push(e);
+    }
+    this.trimDeadSurplus();
+  }
+
+  getTargetCount(): number {
+    return this.targetCount;
+  }
+
+  private trimDeadSurplus(): void {
+    for (let i = this.enemies.length - 1; i >= 0 && this.enemies.length > this.targetCount; i--) {
+      if (!this.enemies[i].alive) this.enemies.splice(i, 1);
+    }
+  }
+
   exportState(): { enemies: EnemyAircraft[]; level: number; salvo: [number, number][] } {
     return {
       enemies: this.enemies.map((e) => ({ ...e, position: { ...e.position } })),
@@ -115,7 +157,14 @@ export class EnemyManager {
   }
 
   importState(st: { enemies: EnemyAircraft[]; level: number; salvo: [number, number][] }): void {
-    st.enemies.slice(0, this.enemies.length).forEach((src, i) => {
+    // The host may have scaled the number of enemies with the player count: follow it.
+    while (this.enemies.length < st.enemies.length) {
+      const src = st.enemies[this.enemies.length];
+      this.enemies.push({ ...src, position: { ...src.position } });
+    }
+    this.enemies.length = st.enemies.length;
+    this.targetCount = st.enemies.length;
+    st.enemies.forEach((src, i) => {
       Object.assign(this.enemies[i], src);
       this.enemies[i].position = { ...src.position };
     });
@@ -246,6 +295,12 @@ export class EnemyManager {
         });
       }
     }
+    this.afterUpdate();
+  }
+
+  /** Called after the AI step so retired (dead, surplus) enemies disappear. */
+  private afterUpdate(): void {
+    this.trimDeadSurplus();
   }
 
   getAliveCount(): number {

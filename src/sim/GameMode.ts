@@ -13,6 +13,10 @@ export interface GameMode {
   /** The local UI may freeze the sim while a buff is being picked (only sensible offline). */
   pauseOnBuffPick: boolean;
   maxPlayers: number;
+  /** How many enemy aircraft fly: base + perExtraPlayer for each pilot beyond the first, capped at max. */
+  enemyScaling: { base: number; perExtraPlayer: number; max: number };
+  /** Enemy difficulty follows the strongest pilot or the average of all pilots' levels. */
+  enemyLevelRule: 'max' | 'average';
   /** Damage dealt to a player by one cannon bolt. */
   cannonDamage: number;
   /** Damage dealt to a player by one missile. */
@@ -28,6 +32,8 @@ export const GAME_MODES: Record<GameModeKind, GameMode> = {
     progressionEnabled: true,
     pauseOnBuffPick: true,
     maxPlayers: 1,
+    enemyScaling: { base: 5, perExtraPlayer: 0, max: 5 },
+    enemyLevelRule: 'max',
     cannonDamage: 0,
     missileDamage: 50,
   },
@@ -39,6 +45,8 @@ export const GAME_MODES: Record<GameModeKind, GameMode> = {
     progressionEnabled: true,
     pauseOnBuffPick: false,
     maxPlayers: 4,
+    enemyScaling: { base: 5, perExtraPlayer: 2, max: 11 },
+    enemyLevelRule: 'average',
     cannonDamage: 8,
     missileDamage: 50,
   },
@@ -50,6 +58,8 @@ export const GAME_MODES: Record<GameModeKind, GameMode> = {
     progressionEnabled: false,
     pauseOnBuffPick: false,
     maxPlayers: 8,
+    enemyScaling: { base: 0, perExtraPlayer: 0, max: 0 },
+    enemyLevelRule: 'max',
     cannonDamage: 8,
     missileDamage: 50,
   },
