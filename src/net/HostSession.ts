@@ -13,12 +13,11 @@ interface Peer {
   inbox: Map<number, InputIntent>;
   /** False until the jitter buffer has filled; the pilot flies hands-off until then. */
   started: boolean;
-  /** The next input sequence number the host will simulate for this peer. */
-  expectedSeq: number;
+  /** Highest client input sequence consumed by the host. */
+  ack: number;
   lastIntent: InputIntent;
   /** One-shot actions (evade, EMP...) from inputs that arrived too late to be simulated. */
   carryEdges: Pick<InputIntent, 'evade' | 'rearMissile' | 'emp' | 'repair'>;
-  ack: number;
 }
 
 export interface HostOptions {
@@ -28,9 +27,9 @@ export interface HostOptions {
 }
 
 /**
- * Authoritative side of a match. Owns the Simulation, consumes each client's inputs in order,
- * and streams snapshots + events back. The host's own pilot (and bots) are fed through
- * `setLocalIntent`.
+ * Authoritative side of a match. Owns the Simulation and consumes each client's latest input,
+ * and streams snapshots + events back. Each tick uses the newest available client input, so
+ * independent host and client clocks cannot make a pilot's input permanently fall behind.
  */
 export class HostSession {
   private readonly peers = new Map<PlayerId, Peer>();
@@ -55,10 +54,9 @@ export class HostSession {
       endpoint,
       inbox: new Map(),
       started: false,
-      expectedSeq: 0,
+      ack: 0,
       lastIntent: createNeutralIntent(),
       carryEdges: { evade: false, rearMissile: false, emp: false, repair: false },
-      ack: 0,
     };
     this.peers.set(playerId, peer);
     endpoint.onMessage((raw) => this.onClientMessage(peer, raw as ClientMessage));
@@ -101,7 +99,7 @@ export class HostSession {
   }
 
   private onInput(peer: Peer, seq: number, intent: InputIntent): void {
-    if (peer.started && seq < peer.expectedSeq) {
+    if (peer.started && seq <= peer.ack) {
       // Too late: that tick was already simulated with a held input. Keep its one-shot actions.
       peer.carryEdges.evade ||= intent.evade;
       peer.carryEdges.rearMissile ||= intent.rearMissile;
@@ -110,27 +108,26 @@ export class HostSession {
       return;
     }
     peer.inbox.set(seq, intent);
-    // Client got far ahead of us (e.g. the host tab was throttled): skip forward instead of lagging.
-    if (peer.started && seq > peer.expectedSeq + 30) {
-      peer.expectedSeq = seq - this.jitterBuffer;
-      for (const k of [...peer.inbox.keys()]) if (k < peer.expectedSeq) peer.inbox.delete(k);
-    }
   }
 
   private nextIntent(peer: Peer): InputIntent {
     if (!peer.started) {
       if (peer.inbox.size <= this.jitterBuffer) return peer.lastIntent;
       peer.started = true;
-      peer.expectedSeq = Math.min(...peer.inbox.keys());
     }
-    const seq = peer.expectedSeq;
-    const real = peer.inbox.get(seq);
-    peer.inbox.delete(seq);
-    peer.expectedSeq = seq + 1;
-    peer.ack = seq;
+    const newestSeq = peer.inbox.size > 0 ? Math.max(...peer.inbox.keys()) : peer.ack;
+    const base = newestSeq > peer.ack ? peer.inbox.get(newestSeq)! : peer.lastIntent;
+    for (const [seq, intent] of peer.inbox) {
+      if (seq > peer.ack && seq < newestSeq) {
+        peer.carryEdges.evade ||= intent.evade;
+        peer.carryEdges.rearMissile ||= intent.rearMissile;
+        peer.carryEdges.emp ||= intent.emp;
+        peer.carryEdges.repair ||= intent.repair;
+      }
+      if (seq <= newestSeq) peer.inbox.delete(seq);
+    }
+    if (newestSeq > peer.ack) peer.ack = newestSeq;
 
-    // Late/missing input: keep steering and firing, but never repeat one-shot actions.
-    const base = real ?? { ...peer.lastIntent, evade: false, rearMissile: false, emp: false, repair: false };
     const intent = {
       ...base,
       evade: base.evade || peer.carryEdges.evade,
@@ -139,7 +136,7 @@ export class HostSession {
       repair: base.repair || peer.carryEdges.repair,
     };
     peer.carryEdges = { evade: false, rearMissile: false, emp: false, repair: false };
-    peer.lastIntent = intent;
+    peer.lastIntent = { ...intent, evade: false, rearMissile: false, emp: false, repair: false };
     return intent;
   }
 
