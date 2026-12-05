@@ -1,5 +1,7 @@
 import { GAME_CONFIG } from './GameConfig';
 
+const MAX_CATCH_UP_STEPS = 4;
+
 export interface LoopStats {
   fps: number;
   frameTimeMs: number;
@@ -73,9 +75,14 @@ export class GameLoop {
     this.accumulator += clampedDelta;
 
     const updateStart = performance.now();
-    while (this.accumulator >= this.fixedDt) {
+    let steps = 0;
+    while (this.accumulator >= this.fixedDt && steps < MAX_CATCH_UP_STEPS) {
       this.onUpdate(this.fixedDt);
       this.accumulator -= this.fixedDt;
+      steps++;
+    }
+    if (steps === MAX_CATCH_UP_STEPS && this.accumulator >= this.fixedDt) {
+      this.accumulator %= this.fixedDt;
     }
     this.lastUpdateTimeMs = performance.now() - updateStart;
 

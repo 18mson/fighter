@@ -119,19 +119,27 @@ export class ClientSession {
     const local = this.local;
     this.removeRenderCorrection(local);
     const events: SimEvent[] = [];
+    const snapshotMessages: TimedHostMessage[] = [];
     let latestSnapshot: { snap: SimSnapshot; ack: number } | null = null;
 
-    for (const { message: msg, receivedAt } of this.inbox) {
+    for (const entry of this.inbox) {
+      const msg = entry.message;
       if (msg.t === 'snapshot') {
-        const snap = decodeSnapshot(msg.snap as CompactSnapshot);
         this.stats.snapshotsReceived += 1;
-        this.buffer.push({ hostTime: snap.time, receivedAt, snap });
-        if (this.buffer.length > MAX_BUFFERED_SNAPSHOTS) this.buffer.shift();
         events.push(...msg.events);
-        latestSnapshot = { snap, ack: msg.ack };
+        snapshotMessages.push(entry);
       } else if (msg.t === 'pong') this.stats.rttMs = (this.clock - msg.sentAt) * 1000;
     }
     this.inbox.length = 0;
+
+    // Older snapshots in a burst add decode cost but are no longer useful for interpolation.
+    for (const { message, receivedAt } of snapshotMessages.slice(-2)) {
+      if (message.t !== 'snapshot') continue;
+      const snap = decodeSnapshot(message.snap as CompactSnapshot);
+      this.buffer.push({ hostTime: snap.time, receivedAt, snap });
+      if (this.buffer.length > MAX_BUFFERED_SNAPSHOTS) this.buffer.shift();
+      latestSnapshot = { snap, ack: message.ack };
+    }
     if (latestSnapshot) this.reconcileLocal(latestSnapshot.snap, latestSnapshot.ack);
 
     this.seq += 1;
