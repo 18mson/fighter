@@ -1,5 +1,7 @@
 import { Game } from './core/Game';
 import { buildIceServers, type IceEnv } from './net/iceConfig';
+import type { LobbyService } from './net/lobby/LobbyService';
+import { createSupabaseLobby } from './net/lobby/SupabaseLobby';
 import { OnlineClientDriver, modeFromWelcome } from './net/OnlineClientDriver';
 import { OnlineHostDriver } from './net/OnlineHostDriver';
 import { joinRoom } from './net/PeerRoom';
@@ -20,6 +22,19 @@ const params = new URLSearchParams(window.location.search);
 const iceServers = buildIceServers(import.meta.env as IceEnv);
 const banner = createBanner();
 let game: Game | null = null;
+let lobby: LobbyService | undefined;
+
+/** Matchmaking list is optional: without Supabase env vars everything still works with room codes. */
+async function initLobby(): Promise<void> {
+  const url = import.meta.env.VITE_SUPABASE_URL as string | undefined;
+  const key = import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined;
+  if (!url || !key) return;
+  try {
+    lobby = await createSupabaseLobby(url, key);
+  } catch (e) {
+    console.warn('Lobby disabled:', e);
+  }
+}
 
 function startOffline(): void {
   game = new Game(canvas!, hud!, debug!, buff!);
@@ -41,6 +56,7 @@ function startHost(kind: 'coop' | 'pvp', name: string): void {
         name,
         iceServers,
         onRoomReady: (code) => banner.info(`Room code: ${code}  (share it, then fly)`),
+        lobby,
         onError: (msg) => banner.error(`Network error: ${msg}`),
       }),
   });
@@ -67,7 +83,7 @@ async function startJoin(code: string, name: string): Promise<void> {
     game.start();
   } catch (e) {
     banner.hide();
-    showOnlineMenu(menuHandlers, e instanceof Error ? e.message : String(e));
+    showOnlineMenu(menuHandlers, e instanceof Error ? e.message : String(e), lobby);
   }
 }
 
@@ -83,7 +99,15 @@ const menuHandlers = {
 //   ?join=ABCDE          join a room immediately
 const hostParam = params.get('host');
 const joinParam = params.get('join');
-if (hostParam === 'coop' || hostParam === 'pvp') startHost(hostParam, 'Host');
-else if (joinParam) void startJoin(joinParam, 'Pilot');
-else if (params.has('online')) showOnlineMenu(menuHandlers);
-else startOffline();
+const wantsOnline = hostParam === 'coop' || hostParam === 'pvp' || !!joinParam || params.has('online');
+
+// Best effort: take the room out of the lobby list when the tab closes (otherwise it expires in ~1 minute).
+window.addEventListener('pagehide', () => game?.destroy());
+
+void (async () => {
+  if (wantsOnline) await initLobby();
+  if (hostParam === 'coop' || hostParam === 'pvp') startHost(hostParam, 'Host');
+  else if (joinParam) void startJoin(joinParam, 'Pilot');
+  else if (params.has('online')) showOnlineMenu(menuHandlers, '', lobby);
+  else startOffline();
+})();

@@ -5,6 +5,7 @@ import { buildIceServers } from './iceConfig';
 import { assertCompatible, OnlineClientDriver } from './OnlineClientDriver';
 import { OnlineHostDriver } from './OnlineHostDriver';
 import { PeerEndpoint, type DataConnectionLike } from './PeerEndpoint';
+import { InMemoryLobby } from './lobby/InMemoryLobby';
 import { createHostRoom, joinRoom, type IncomingConnection, type PeerFactory, type PeerLike } from './PeerRoom';
 
 const FLAT = { getGroundHeightAt: () => 0 };
@@ -251,5 +252,34 @@ describe('ICE servers', () => {
     const s = buildIceServers({ VITE_TURN_URL: 'turn:t.example.com:3478', VITE_TURN_USERNAME: 'u', VITE_TURN_CREDENTIAL: 'c' });
     expect(s).toHaveLength(2);
     expect(s[1]).toMatchObject({ urls: 'turn:t.example.com:3478', username: 'u', credential: 'c' });
+  });
+});
+
+describe('Lobby listing follows who is in the match', () => {
+  it('shows 2/4 after a client joins and 1/4 after it leaves; joining works from the listed code', async () => {
+    const hub = new FakeHub();
+    const lobby = new InMemoryLobby('host-user');
+    let code = '';
+    const host = new OnlineHostDriver({
+      seed: 9, mode: GAME_MODES.coop, terrain: FLAT, name: 'Host', iceServers: [], peerFactory: hub.factory,
+      lobby, lobbyHeartbeatMs: 60_000,
+      onRoomReady: (c) => (code = c), onError: (m) => { throw new Error(m); },
+    });
+    for (let i = 0; i < 20 && !code; i++) await tick();
+
+    const bob = lobby.asUser('bob');
+    const [listed] = await bob.listRooms();
+    expect(listed.code).toBe(code);
+    expect(listed.playerCount).toBe(1);
+
+    const joined = await joinRoom({ code: listed.code, name: 'Wingman', iceServers: [], peerFactory: hub.factory });
+    const client = new OnlineClientDriver(joined, { name: 'Wingman', terrain: FLAT, onDisconnect: () => {} });
+    for (let i = 0; i < 5; i++) await tick();
+    expect((await bob.listRooms())[0].playerCount).toBe(2);
+
+    client.dispose();
+    for (let i = 0; i < 5; i++) await tick();
+    expect((await bob.listRooms())[0].playerCount).toBe(1);
+    host.dispose();
   });
 });

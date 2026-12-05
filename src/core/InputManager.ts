@@ -1,10 +1,24 @@
+export type VirtualButtonAction =
+  | 'fire'
+  | 'boost'
+  | 'brake'
+  | 'evade'
+  | 'rear'
+  | 'emp'
+  | 'repair';
+
 export class InputManager {
   private readonly downKeys = new Set<string>();
   private readonly pressedKeys = new Set<string>();
+  private readonly downVirtual = new Set<VirtualButtonAction>();
+  private readonly pressedVirtual = new Set<VirtualButtonAction>();
   private pointerX = 0; // Normalized [-1, 1] from canvas center
   private pointerY = 0; // Normalized [-1, 1] from canvas center
   private pointerActive = false;
   private mouseSteerEnabled = false;
+  private virtualStickX = 0; // Normalized [-1, 1] (left .. right)
+  private virtualStickY = 0; // Normalized [-1, 1] (down .. up)
+  private virtualStickActive = false;
 
   private readonly onKeyDown = (e: KeyboardEvent): void => {
     if (
@@ -29,7 +43,12 @@ export class InputManager {
   private readonly onBlur = (): void => {
     this.downKeys.clear();
     this.pressedKeys.clear();
+    this.downVirtual.clear();
+    this.pressedVirtual.clear();
     this.pointerActive = false;
+    this.virtualStickActive = false;
+    this.virtualStickX = 0;
+    this.virtualStickY = 0;
   };
 
   private readonly onPointerMove = (e: PointerEvent): void => {
@@ -100,7 +119,47 @@ export class InputManager {
     };
   }
 
+  setVirtualStick(x: number, y: number, active: boolean): void {
+    this.virtualStickX = Math.max(-1, Math.min(1, x));
+    this.virtualStickY = Math.max(-1, Math.min(1, y));
+    this.virtualStickActive = active;
+  }
+
+  getVirtualStick(): { x: number; y: number; active: boolean } {
+    if (!this.virtualStickActive) return { x: 0, y: 0, active: false };
+    const deadzone = 0.08;
+    const applyDeadzone = (v: number): number => {
+      if (Math.abs(v) < deadzone) return 0;
+      return (v - Math.sign(v) * deadzone) / (1 - deadzone);
+    };
+    return {
+      x: applyDeadzone(this.virtualStickX),
+      y: applyDeadzone(this.virtualStickY),
+      active: true,
+    };
+  }
+
+  setVirtualButton(action: VirtualButtonAction, down: boolean): void {
+    if (down) {
+      if (!this.downVirtual.has(action)) {
+        this.pressedVirtual.add(action);
+      }
+      this.downVirtual.add(action);
+    } else {
+      this.downVirtual.delete(action);
+    }
+  }
+
+  isVirtualDown(action: VirtualButtonAction): boolean {
+    return this.downVirtual.has(action);
+  }
+
+  wasVirtualPressed(action: VirtualButtonAction): boolean {
+    return this.pressedVirtual.has(action);
+  }
+
   endFrame(): void {
     this.pressedKeys.clear();
+    this.pressedVirtual.clear();
   }
 }

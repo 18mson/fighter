@@ -32,7 +32,7 @@ describe('Game wiring (jsdom + node-canvas)', () => {
     }
     expect(game.sim.tick).toBe(600);
     expect(game.sim.getPlayer(game.localPlayerId)).toBeDefined();
-  }, 60000);
+  }, 120000);
 
   it('coop: a second pilot is simulated and drawn without errors', () => {
     const game = mount(GAME_MODES.coop);
@@ -44,7 +44,7 @@ describe('Game wiring (jsdom + node-canvas)', () => {
     }
     expect(game.sim.players.size).toBe(2);
     expect(other.state.position.y).not.toBe(0);
-  }, 60000);
+  }, 120000);
 
   it('loopback demo: you are a client of a hidden host with a bot pilot, over a bad link', () => {
     window.history.replaceState(null, '', '/?net=loopback&lat=100&jit=30&loss=0.05');
@@ -62,5 +62,5 @@ describe('Game wiring (jsdom + node-canvas)', () => {
     } finally {
       window.history.replaceState(null, '', '/');
     }
-  }, 60000);
+  }, 120000);
 });

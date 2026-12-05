@@ -18,6 +18,7 @@ import { createAircraftSpriteAtlas } from '../sprites/AircraftSprite';
 import { BuffModal } from '../ui/BuffModal';
 import { DebugPanel } from '../ui/DebugPanel';
 import { HUD, type EvadeFeedback } from '../ui/HUD';
+import { MobileControls } from '../ui/MobileControls';
 import { saveSettings, type GameSettings } from '../ui/SettingsPanel';
 import { expLerp } from '../utils/MathUtils';
 import type { Vector3 } from '../types';
@@ -60,6 +61,7 @@ export class Presenter {
   private readonly hud: HUD;
   private readonly debugPanel: DebugPanel;
   private readonly buffModal: BuffModal;
+  private readonly mobileControls: MobileControls | null;
 
   private readonly sim: Simulation;
   private readonly world: World;
@@ -110,6 +112,9 @@ export class Presenter {
     this.hud = new HUD(deps.hudContainer);
     this.debugPanel = new DebugPanel(deps.debugContainer);
     this.buffModal = new BuffModal(deps.buffContainer);
+    const touchEl =
+      typeof document !== 'undefined' ? document.getElementById('touch-controls') : null;
+    this.mobileControls = touchEl ? new MobileControls(touchEl, deps.input) : null;
     this.sound.setMuted(this.settings.muted);
 
     const atlas = createAircraftSpriteAtlas();
@@ -130,6 +135,7 @@ export class Presenter {
   destroy(): void {
     window.removeEventListener('resize', this.onWindowResize);
     this.deps.hudContainer.removeEventListener('click', this.onHudClick);
+    this.mobileControls?.destroy();
   }
 
   // ───────────────────────────── queries used by Game ─────────────────────────────
@@ -387,6 +393,16 @@ export class Presenter {
       incoming: local.incoming ?? EMPTY_INCOMING_STATUS,
       evadeFeedback: this.evadeFeedback,
       evadeReady,
+    });
+
+    this.mobileControls?.update({
+      empUnlocked: mods.empUnlocked,
+      empCooldown: local.cooldowns.emp,
+      repairUnlocked: mods.repairUnlocked,
+      repairCooldown: local.cooldowns.repair,
+      evadeReady,
+      inEvadeWindow: (local.incoming ?? EMPTY_INCOMING_STATUS).inEvadeWindow,
+      ejectionPhase: local.ejection.getPhase(),
     });
 
     this.debugPanel.update({

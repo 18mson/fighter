@@ -14,6 +14,12 @@ export function readLocalIntent(input: InputManager): InputIntent {
   if (input.isDown('KeyW') || input.isDown('ArrowUp')) pitch += 1;
   if (input.isDown('KeyS') || input.isDown('ArrowDown')) pitch -= 1;
 
+  const stick = input.getVirtualStick();
+  if (stick.active) {
+    if (yaw === 0) yaw = stick.x;
+    if (pitch === 0) pitch = stick.y;
+  }
+
   const pointer = input.getPointerSteer();
   if (pointer.active) {
     if (yaw === 0) yaw = pointer.x;
@@ -22,12 +28,16 @@ export function readLocalIntent(input: InputManager): InputIntent {
 
   intent.yaw = clamp(yaw, -1, 1);
   intent.pitch = clamp(pitch, -1, 1);
-  intent.boost = input.isDown('ShiftLeft') || input.isDown('ShiftRight');
-  intent.brake = input.isDown('KeyB');
-  intent.fireCannon = input.isDown('Space');
-  intent.evade = input.wasJustPressed('KeyX') || input.wasJustPressed('KeyF');
-  intent.rearMissile = input.wasJustPressed('KeyZ');
-  intent.emp = input.wasJustPressed('KeyQ');
-  intent.repair = input.wasJustPressed('KeyE');
+  intent.boost =
+    input.isDown('ShiftLeft') || input.isDown('ShiftRight') || input.isVirtualDown('boost');
+  intent.brake = input.isDown('KeyB') || input.isVirtualDown('brake');
+  intent.fireCannon = input.isDown('Space') || input.isVirtualDown('fire');
+  intent.evade =
+    input.wasJustPressed('KeyX') ||
+    input.wasJustPressed('KeyF') ||
+    input.wasVirtualPressed('evade');
+  intent.rearMissile = input.wasJustPressed('KeyZ') || input.wasVirtualPressed('rear');
+  intent.emp = input.wasJustPressed('KeyQ') || input.wasVirtualPressed('emp');
+  intent.repair = input.wasJustPressed('KeyE') || input.wasVirtualPressed('repair');
   return intent;
 }

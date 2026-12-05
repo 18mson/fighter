@@ -1,3 +1,5 @@
+import type { LobbyService, RoomInfo } from '../net/lobby/LobbyService';
+
 export interface OnlineMenuHandlers {
   offline(): void;
   host(kind: 'coop' | 'pvp', name: string): void;
@@ -13,6 +15,11 @@ const STYLE = `
 .fm-card button:hover{background:#0f766e}
 .fm-row{display:flex;gap:8px}.fm-row>*{flex:1}
 .fm-err{color:#f87171;font-size:12px;min-height:16px}
+.fm-rooms{display:flex;flex-direction:column;gap:6px;max-height:180px;overflow:auto}
+.fm-room{display:flex;justify-content:space-between;align-items:center;gap:8px;background:#0b1320;border:1px solid rgba(148,163,184,.3);border-radius:6px;padding:6px 8px;font-size:12px}
+.fm-room button{flex:0 0 auto;padding:4px 10px}
+.fm-room button:disabled{opacity:.4;cursor:default}
+.fm-sub{font-size:11px;color:#94a3b8}
 .fm-banner{position:fixed;top:8px;left:50%;transform:translateX(-50%);background:rgba(20,34,56,.9);border:1px solid rgba(148,163,184,.35);border-radius:8px;padding:6px 12px;z-index:40;font:12px ui-monospace,Menlo,Consolas,monospace;color:#f1f5f9;pointer-events:none}
 .fm-banner.err{border-color:#f87171;color:#f87171}
 `;
@@ -25,7 +32,7 @@ function ensureStyle(): void {
   document.head.appendChild(s);
 }
 
-export function showOnlineMenu(handlers: OnlineMenuHandlers, error = ''): void {
+export function showOnlineMenu(handlers: OnlineMenuHandlers, error = '', lobby?: LobbyService): void {
   ensureStyle();
   const overlay = document.createElement('div');
   overlay.className = 'fm-overlay';
@@ -34,6 +41,7 @@ export function showOnlineMenu(handlers: OnlineMenuHandlers, error = ''): void {
       <h1>Fighter: multiplayer</h1>
       <input id="fm-name" maxlength="16" placeholder="Your callsign" value="Pilot${Math.floor(Math.random() * 90 + 10)}" />
       <div class="fm-row"><button id="fm-host-coop">Host coop</button><button id="fm-host-pvp">Host PvP</button></div>
+      ${lobby ? '<div class="fm-sub">Open rooms <button id="fm-refresh" style="padding:2px 8px">refresh</button></div><div class="fm-rooms" id="fm-rooms"></div>' : ''}
       <div class="fm-row"><input id="fm-code" maxlength="8" placeholder="Room code" /><button id="fm-join">Join</button></div>
       <button id="fm-offline">Play offline</button>
       <div class="fm-err" id="fm-err"></div>
@@ -42,7 +50,11 @@ export function showOnlineMenu(handlers: OnlineMenuHandlers, error = ''): void {
   const $ = <T extends HTMLElement>(id: string): T => overlay.querySelector<T>('#' + id)!;
   $('fm-err').textContent = error;
   const name = (): string => $<HTMLInputElement>('fm-name').value.trim() || 'Pilot';
-  const close = (): void => overlay.remove();
+  let refreshTimer: ReturnType<typeof setInterval> | null = null;
+  const close = (): void => {
+    if (refreshTimer) clearInterval(refreshTimer);
+    overlay.remove();
+  };
   $('fm-host-coop').onclick = () => (close(), handlers.host('coop', name()));
   $('fm-host-pvp').onclick = () => (close(), handlers.host('pvp', name()));
   $('fm-offline').onclick = () => (close(), handlers.offline());
@@ -55,6 +67,47 @@ export function showOnlineMenu(handlers: OnlineMenuHandlers, error = ''): void {
     close();
     handlers.join(code, name());
   };
+
+  if (lobby) {
+    const list = $('fm-rooms');
+    const render = (rooms: RoomInfo[]): void => {
+      list.replaceChildren();
+      if (rooms.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'fm-sub';
+        empty.textContent = 'No open rooms. Host one!';
+        list.appendChild(empty);
+        return;
+      }
+      for (const r of rooms) {
+        const row = document.createElement('div');
+        row.className = 'fm-room';
+        const label = document.createElement('span');
+        // textContent, never innerHTML: host names come from other players.
+        label.textContent = `${r.code}  ${r.hostName}  ${r.mode.toUpperCase()}  ${r.playerCount}/${r.maxPlayers}`;
+        const btn = document.createElement('button');
+        btn.textContent = r.playerCount >= r.maxPlayers ? 'Full' : 'Join';
+        btn.disabled = r.playerCount >= r.maxPlayers;
+        btn.onclick = () => (close(), handlers.join(r.code, name()));
+        row.append(label, btn);
+        list.appendChild(row);
+      }
+    };
+    const refresh = async (): Promise<void> => {
+      try {
+        render(await lobby.listRooms());
+      } catch (e) {
+        list.replaceChildren();
+        const msg = document.createElement('div');
+        msg.className = 'fm-err';
+        msg.textContent = `Lobby unavailable: ${e instanceof Error ? e.message : String(e)} You can still join with a code.`;
+        list.appendChild(msg);
+      }
+    };
+    $('fm-refresh').onclick = () => void refresh();
+    void refresh();
+    refreshTimer = setInterval(() => void refresh(), 5000);
+  }
 }
 
 export interface Banner {

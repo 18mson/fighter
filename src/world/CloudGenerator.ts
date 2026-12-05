@@ -12,6 +12,9 @@ interface CloudLobe {
   rx: number;
   ry: number;
   variant: number;
+  impactX: number;
+  impactY: number;
+  impactDelay: number;
 }
 
 export interface CloudInstance {
@@ -21,6 +24,7 @@ export interface CloudInstance {
   boundRx: number;
   boundRy: number;
   lobes: CloudLobe[];
+  aircraftInside: boolean;
 }
 
 const CLOUD_SPAN = 4200;
@@ -175,6 +179,9 @@ export class CloudField {
           rx: rx * scale,
           ry: ry * scale,
           variant: (i + k) % VARIANTS,
+          impactX: 0,
+          impactY: 0,
+          impactDelay: 0,
         });
       }
 
@@ -190,6 +197,7 @@ export class CloudField {
         boundRx: rx * 1.15,
         boundRy: ry * 1.15,
         lobes,
+        aircraftInside: false,
       });
       this.shadowCasters.push({
         x: pos.x,
@@ -231,6 +239,35 @@ export class CloudField {
       const dy = ((((c.position.y - cy + HALF_SPAN) % CLOUD_SPAN) + CLOUD_SPAN) % CLOUD_SPAN) - HALF_SPAN;
       c.position.x = cx + dx;
       c.position.y = cy + dy;
+
+      for (const lobe of c.lobes) {
+        if (lobe.impactDelay > 0) {
+          lobe.impactDelay = Math.max(0, lobe.impactDelay - dt);
+          continue;
+        }
+        lobe.impactX *= Math.exp(-1.15 * dt);
+        lobe.impactY *= Math.exp(-1.15 * dt);
+      }
+
+      if (centerPos) {
+        const dx = centerPos.x - c.position.x;
+        const dy = centerPos.y - c.position.y;
+        const dz = centerPos.z - c.position.z;
+        const inside = (dx * dx) / (c.boundRx * c.boundRx) + (dy * dy) / (c.boundRy * c.boundRy) < 0.18 && Math.abs(dz) < 20;
+
+        if (inside && !c.aircraftInside) {
+          for (let li = 0; li < c.lobes.length; li++) {
+            const lobe = c.lobes[li];
+            const radialX = lobe.dx;
+            const radialY = lobe.dy;
+            const length = Math.hypot(radialX, radialY) || 1;
+            lobe.impactDelay = 0.12 + li * 0.035;
+            lobe.impactX += (radialX / length) * 42;
+            lobe.impactY += (radialY / length) * 30;
+          }
+        }
+        c.aircraftInside = inside;
+      }
     }
   }
 
@@ -283,8 +320,8 @@ export class CloudField {
         const l = cloud.lobes[li];
         const proj = projectPoint(
           {
-            x: cloud.position.x + l.dx,
-            y: cloud.position.y + l.dy,
+            x: cloud.position.x + l.dx + l.impactX,
+            y: cloud.position.y + l.dy + l.impactY,
             z: cloud.position.z + l.dz,
           },
           camera,
