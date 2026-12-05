@@ -10,6 +10,7 @@ import { Simulation, type TerrainQuery } from '../sim/Simulation';
 import { applyPlayerSnapshot, applySnapshot, type SimSnapshot } from '../sim/Snapshot';
 import { decodeSnapshot, type CompactSnapshot } from './codec';
 import { blendSnapshots } from './interpolate';
+import { wrapAngle } from '../utils/MathUtils';
 import type { NetEndpoint } from './NetTransport';
 import type { ClientMessage, HostMessage } from './protocol';
 
@@ -45,6 +46,15 @@ interface TimedHostMessage {
   receivedAt: number;
 }
 
+interface RenderCorrection {
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  pitch: number;
+  roll: number;
+}
+
 const MAX_BUFFERED_SNAPSHOTS = 12;
 
 /**
@@ -72,6 +82,7 @@ export class ClientSession {
   private seq = 0;
   private clock = 0;
   private pingTimer = 0;
+  private readonly renderCorrection: RenderCorrection = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, roll: 0 };
 
   constructor(cfg: ClientConfig) {
     this.localId = cfg.playerId;
@@ -105,6 +116,8 @@ export class ClientSession {
   /** One client tick: returns the host events to present (sounds, particles, buff offers...). */
   step(dt: number, intent: InputIntent): SimEvent[] {
     this.clock = performance.now() / 1000;
+    const local = this.local;
+    this.removeRenderCorrection(local);
     const events: SimEvent[] = [];
     let latestSnapshot: { snap: SimSnapshot; ack: number } | null = null;
 
@@ -137,6 +150,7 @@ export class ClientSession {
     for (const p of this.sim.players.values()) {
       if (p.id !== this.localId && !p.ejection.isActive()) p.airframe.updateContrail(dt);
     }
+    this.applyRenderCorrection(local, dt);
     return events;
   }
 
@@ -149,6 +163,7 @@ export class ClientSession {
     if (!ps) return;
     const local = this.local;
     const before = { ...local.state.position };
+    const beforeAngles = { yaw: local.state.yaw, pitch: local.state.pitch, roll: local.state.roll };
 
     this.pending = this.pending.filter((p) => p.seq > ack);
     applyPlayerSnapshot(this.sim, ps);
@@ -158,6 +173,43 @@ export class ClientSession {
     const err = Math.hypot(s.x - before.x, s.y - before.y, s.z - before.z);
     this.stats.lastCorrection = err;
     this.stats.maxCorrection = Math.max(this.stats.maxCorrection, err);
+
+    if (err > 100) {
+      Object.assign(this.renderCorrection, { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, roll: 0 });
+    } else {
+      this.renderCorrection.x += before.x - s.x;
+      this.renderCorrection.y += before.y - s.y;
+      this.renderCorrection.z += before.z - s.z;
+      this.renderCorrection.yaw += wrapAngle(beforeAngles.yaw - local.state.yaw);
+      this.renderCorrection.pitch += wrapAngle(beforeAngles.pitch - local.state.pitch);
+      this.renderCorrection.roll += wrapAngle(beforeAngles.roll - local.state.roll);
+    }
+  }
+
+  private removeRenderCorrection(local: PlayerSim): void {
+    local.state.position.x -= this.renderCorrection.x;
+    local.state.position.y -= this.renderCorrection.y;
+    local.state.position.z -= this.renderCorrection.z;
+    local.state.yaw = wrapAngle(local.state.yaw - this.renderCorrection.yaw);
+    local.state.pitch -= this.renderCorrection.pitch;
+    local.state.roll = wrapAngle(local.state.roll - this.renderCorrection.roll);
+  }
+
+  private applyRenderCorrection(local: PlayerSim, dt: number): void {
+    const decay = Math.exp(-8 * dt);
+    this.renderCorrection.x *= decay;
+    this.renderCorrection.y *= decay;
+    this.renderCorrection.z *= decay;
+    this.renderCorrection.yaw *= decay;
+    this.renderCorrection.pitch *= decay;
+    this.renderCorrection.roll *= decay;
+
+    local.state.position.x += this.renderCorrection.x;
+    local.state.position.y += this.renderCorrection.y;
+    local.state.position.z += this.renderCorrection.z;
+    local.state.yaw = wrapAngle(local.state.yaw + this.renderCorrection.yaw);
+    local.state.pitch += this.renderCorrection.pitch;
+    local.state.roll = wrapAngle(local.state.roll + this.renderCorrection.roll);
   }
 
   /** Same flight code the host runs, so prediction and authority agree unless something external happens. */
