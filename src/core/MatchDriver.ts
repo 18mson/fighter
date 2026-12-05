@@ -18,6 +18,8 @@ export interface MatchDriver {
   chooseBuff(id: BuffId): void;
   /** One-line status for the debug panel, or null when offline. */
   netStatus(): string | null;
+  /** Release sockets/peers. Called when the game is destroyed. */
+  dispose?(): void;
 }
 
 export class OfflineDriver implements MatchDriver {

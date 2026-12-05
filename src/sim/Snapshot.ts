@@ -1,6 +1,6 @@
 import type { BuffId } from '../core/RoguelikeManager';
 import type { EnemyAircraft } from '../entities/EnemyManager';
-import type { MissileState } from '../entities/MissileSystem';
+import { EMPTY_INCOMING_STATUS, type IncomingMissileStatus, type MissileState } from '../entities/MissileSystem';
 import type { ProjectileState } from '../entities/ProjectileSystem';
 import type { WreckState } from '../entities/WreckSystem';
 import type { AircraftState, Vector3 } from '../types';
@@ -18,6 +18,8 @@ export interface PlayerSnapshot {
   weapons: PlayerWeapons;
   cooldowns: PlayerCooldowns;
   score: number;
+  /** Host-computed, so a client shows the same evade window the host will judge. */
+  incoming: IncomingMissileStatus;
   progression: { level: number; killsInLevel: number; buffs: BuffId[] };
 }
 
@@ -48,6 +50,12 @@ export function takeSnapshot(sim: Simulation): SimSnapshot {
       weapons: p.weapons,
       cooldowns: p.cooldowns,
       score: p.score,
+      // Infinity is not representable in JSON; 1e9 behaves the same for every comparison we make.
+      incoming: {
+        ...p.incoming,
+        minDistance: Math.min(1e9, p.incoming.minDistance),
+        minTti: Math.min(1e9, p.incoming.minTti),
+      },
       progression: {
         level: p.progression.level,
         killsInLevel: p.progression.killsInLevel,
@@ -84,6 +92,7 @@ export function applyPlayerSnapshot(sim: Simulation, ps: PlayerSnapshot): Player
   Object.assign(p.weapons, ps.weapons);
   Object.assign(p.cooldowns, ps.cooldowns);
   p.score = ps.score;
+  p.incoming = ps.incoming ?? EMPTY_INCOMING_STATUS;
   p.progression.resetRun();
   for (const id of ps.progression.buffs) p.progression.applyBuff(id);
   p.progression.level = ps.progression.level;

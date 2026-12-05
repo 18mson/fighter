@@ -1,0 +1,215 @@
+import type { BuffId } from '../core/RoguelikeManager';
+import type { EnemyAircraft } from '../entities/EnemyManager';
+import type { MissileOwner, MissileState, MissileTargetKind } from '../entities/MissileSystem';
+import type { ProjectileState } from '../entities/ProjectileSystem';
+import type { WreckState } from '../entities/WreckSystem';
+import type { PlayerSnapshot, SimSnapshot } from '../sim/Snapshot';
+import type { AircraftState, Vector3 } from '../types';
+
+/**
+ * Compact wire form of a SimSnapshot: objects become fixed-order tuples, so the (very repetitive)
+ * field names are not sent 20 times a second. `decodeSnapshot(encodeSnapshot(s))` equals `s`.
+ * The order below IS the protocol: change it only together with PROTOCOL_VERSION.
+ */
+export const PROTOCOL_VERSION = 1;
+
+type Num = number;
+export interface CompactSnapshot {
+  v: number;
+  /** [tick, time, rng, nextEntityId] */
+  k: [Num, Num, Num, Num];
+  p: unknown[][];
+  /** [level, salvoPairs, enemyTuples] */
+  e: [Num, [Num, Num][], Num[][]];
+  b: Num[][];
+  m: Num[][];
+  w: Num[][];
+}
+
+const bit = (b: boolean): number => (b ? 1 : 0);
+const owners: MissileOwner[] = ['player', 'enemy'];
+const kinds: MissileTargetKind[] = ['none', 'enemy', 'player'];
+
+const vec = (v: Vector3): number[] => [v.x, v.y, v.z];
+
+function encodePlayer(p: PlayerSnapshot): unknown[] {
+  const s = p.state;
+  const e = p.ejection;
+  const w = p.weapons;
+  const c = p.cooldowns;
+  const i = p.incoming;
+  return [
+    p.id,
+    p.name,
+    p.team,
+    [
+      ...vec(s.position),
+      ...vec(s.velocity),
+      s.yaw,
+      s.pitch,
+      s.roll,
+      s.speed,
+      s.throttle,
+      s.boost,
+      bit(s.isBoosting),
+      s.health,
+      s.altitudeAboveGround,
+      s.barrelRollTimer,
+      s.barrelRollDuration,
+      s.barrelRollDir,
+    ],
+    [bit(e.active), e.elapsed, ...vec(e.origin), e.yaw],
+    [w.cannonCooldown, w.missileCooldown, w.rearMissileCooldown, w.lockTargetId, bit(w.lockTargetKind === 'player'), w.lockTimer],
+    [c.evade, c.emp, c.repair],
+    p.score,
+    p.progression.level,
+    p.progression.killsInLevel,
+    p.progression.buffs,
+    [i.count, i.minDistance, i.minTti, bit(i.inEvadeWindow), bit(i.ringVisible), i.ringProgress],
+  ];
+}
+
+function decodePlayer(t: unknown[]): PlayerSnapshot {
+  const s = t[3] as number[];
+  const e = t[4] as number[];
+  const w = t[5] as number[];
+  const c = t[6] as number[];
+  const i = t[11] as number[];
+  const state: AircraftState = {
+    position: { x: s[0], y: s[1], z: s[2] },
+    velocity: { x: s[3], y: s[4], z: s[5] },
+    yaw: s[6],
+    pitch: s[7],
+    roll: s[8],
+    speed: s[9],
+    throttle: s[10],
+    boost: s[11],
+    isBoosting: s[12] === 1,
+    health: s[13],
+    altitudeAboveGround: s[14],
+    barrelRollTimer: s[15],
+    barrelRollDuration: s[16],
+    barrelRollDir: s[17] === -1 ? -1 : 1,
+  };
+  return {
+    id: t[0] as number,
+    name: t[1] as string,
+    team: t[2] as number,
+    state,
+    ejection: { active: e[0] === 1, elapsed: e[1], origin: { x: e[2], y: e[3], z: e[4] }, yaw: e[5] },
+    weapons: {
+      cannonCooldown: w[0],
+      missileCooldown: w[1],
+      rearMissileCooldown: w[2],
+      lockTargetId: w[3],
+      lockTargetKind: w[4] === 1 ? 'player' : 'enemy',
+      lockTimer: w[5],
+    },
+    cooldowns: { evade: c[0], emp: c[1], repair: c[2] },
+    score: t[7] as number,
+    progression: {
+      level: t[8] as number,
+      killsInLevel: t[9] as number,
+      buffs: t[10] as BuffId[],
+    },
+    incoming: {
+      count: i[0],
+      minDistance: i[1],
+      minTti: i[2],
+      inEvadeWindow: i[3] === 1,
+      ringVisible: i[4] === 1,
+      ringProgress: i[5],
+    },
+  };
+}
+
+export function encodeSnapshot(s: SimSnapshot): CompactSnapshot {
+  return {
+    v: PROTOCOL_VERSION,
+    k: [s.tick, s.time, s.rng, s.nextEntityId],
+    p: s.players.map(encodePlayer),
+    e: [
+      s.enemies.level,
+      s.enemies.salvo,
+      s.enemies.enemies.map((e) => [
+        e.id, ...vec(e.position), e.yaw, e.pitch, e.roll, e.speed, e.turnRate,
+        e.missileCooldown, e.respawnTimer, bit(e.alive),
+      ]),
+    ],
+    b: s.projectiles.map((p) => [...vec(p.position), ...vec(p.velocity), p.life, p.ownerId, p.ownerTeam]),
+    m: s.missiles.map((m) => [
+      owners.indexOf(m.owner), ...vec(m.position), ...vec(m.velocity), m.speed, m.cruiseSpeed,
+      m.launchSpeed, m.rampTime, m.turnRate, m.age, m.life, bit(m.evaded), m.targetId,
+      kinds.indexOf(m.targetKind), m.ownerId, m.ownerTeam, m.lateralOffset,
+    ]),
+    w: s.wrecks.map((w) => [
+      ...vec(w.position), ...vec(w.velocity), w.yaw, w.pitch, w.roll, w.spinRoll, w.spinPitch,
+      w.smokeTimer, bit(w.isEnemy),
+    ]),
+  };
+}
+
+export function decodeSnapshot(c: CompactSnapshot): SimSnapshot {
+  if (c.v !== PROTOCOL_VERSION) {
+    throw new Error(`Protocol version mismatch: got ${c.v}, expected ${PROTOCOL_VERSION}`);
+  }
+  const enemies: EnemyAircraft[] = c.e[2].map((t) => ({
+    id: t[0],
+    position: { x: t[1], y: t[2], z: t[3] },
+    yaw: t[4],
+    pitch: t[5],
+    roll: t[6],
+    speed: t[7],
+    turnRate: t[8],
+    missileCooldown: t[9],
+    respawnTimer: t[10],
+    alive: t[11] === 1,
+  }));
+  const projectiles: ProjectileState[] = c.b.map((t) => ({
+    position: { x: t[0], y: t[1], z: t[2] },
+    velocity: { x: t[3], y: t[4], z: t[5] },
+    life: t[6],
+    ownerId: t[7],
+    ownerTeam: t[8],
+  }));
+  const missiles: MissileState[] = c.m.map((t) => ({
+    owner: owners[t[0]] ?? 'enemy',
+    position: { x: t[1], y: t[2], z: t[3] },
+    velocity: { x: t[4], y: t[5], z: t[6] },
+    speed: t[7],
+    cruiseSpeed: t[8],
+    launchSpeed: t[9],
+    rampTime: t[10],
+    turnRate: t[11],
+    age: t[12],
+    life: t[13],
+    evaded: t[14] === 1,
+    targetId: t[15],
+    targetKind: kinds[t[16]] ?? 'none',
+    ownerId: t[17],
+    ownerTeam: t[18],
+    lateralOffset: t[19],
+  }));
+  const wrecks: WreckState[] = c.w.map((t) => ({
+    position: { x: t[0], y: t[1], z: t[2] },
+    velocity: { x: t[3], y: t[4], z: t[5] },
+    yaw: t[6],
+    pitch: t[7],
+    roll: t[8],
+    spinRoll: t[9],
+    spinPitch: t[10],
+    smokeTimer: t[11],
+    isEnemy: t[12] === 1,
+  }));
+  return {
+    tick: c.k[0],
+    time: c.k[1],
+    rng: c.k[2],
+    nextEntityId: c.k[3],
+    players: c.p.map(decodePlayer),
+    enemies: { level: c.e[0], salvo: c.e[1], enemies },
+    projectiles,
+    missiles,
+    wrecks,
+  };
+}

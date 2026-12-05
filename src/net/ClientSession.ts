@@ -8,6 +8,7 @@ import type { PlayerSim } from '../sim/PlayerSim';
 import type { SimEvent } from '../sim/SimEvents';
 import { Simulation, type TerrainQuery } from '../sim/Simulation';
 import { applyPlayerSnapshot, applySnapshot, type SimSnapshot } from '../sim/Snapshot';
+import { decodeSnapshot, type CompactSnapshot } from './codec';
 import { blendSnapshots } from './interpolate';
 import type { NetEndpoint } from './NetTransport';
 import type { ClientMessage, HostMessage } from './protocol';
@@ -97,7 +98,7 @@ export class ClientSession {
     const events: SimEvent[] = [];
 
     for (const msg of this.inbox) {
-      if (msg.t === 'snapshot') this.onSnapshot(msg.snap, msg.ack, msg.events, events);
+      if (msg.t === 'snapshot') this.onSnapshot(decodeSnapshot(msg.snap as CompactSnapshot), msg.ack, msg.events, events);
       else if (msg.t === 'pong') this.stats.rttMs = (this.clock - msg.sentAt) * 1000;
     }
     this.inbox.length = 0;
@@ -111,20 +112,13 @@ export class ClientSession {
     this.pingTimer -= dt;
     if (this.pingTimer <= 0) {
       this.pingTimer = 1;
-      this.send({ t: 'ping', sentAt: this.clock });
+      this.send({ t: 'ping', sentAt: this.clock, rttMs: this.stats.rttMs });
     }
 
     this.interpolateRemote();
     for (const p of this.sim.players.values()) {
       if (p.id !== this.localId && !p.ejection.isActive()) p.airframe.updateContrail(dt);
     }
-    const local = this.local;
-    local.incoming = this.sim.missiles.getIncomingStatus(
-      local.state.position,
-      local.state.velocity,
-      local.progression.modifiers.evadeWindowBonus,
-      local.id
-    );
     return events;
   }
 
@@ -143,7 +137,7 @@ export class ClientSession {
     const before = { ...local.state.position };
 
     this.pending = this.pending.filter((p) => p.seq > ack);
-    applyPlayerSnapshot(this.sim, JSON.parse(JSON.stringify(ps)));
+    applyPlayerSnapshot(this.sim, ps);
     for (const p of this.pending) this.predict(local, p.intent, p.dt, false);
 
     const s = local.state.position;

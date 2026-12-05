@@ -226,7 +226,7 @@ export class Simulation {
       const evaded = this.missiles.triggerEvasion(
         state.position,
         state.velocity,
-        mods.evadeWindowBonus,
+        mods.evadeWindowBonus + p.lagCompensation,
         p.id
       );
       const result = evaded > 0 ? 'evaded' : p.incoming.count > 0 ? 'early' : 'none';

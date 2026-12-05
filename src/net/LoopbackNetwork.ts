@@ -1,5 +1,6 @@
 import { SeededRandom } from '../core/Random';
 import type { LinkStats, NetEndpoint } from './NetTransport';
+import { decodeWire, encodeWire } from './wire';
 
 export interface LinkConditions {
   /** One-way delay in milliseconds. */
@@ -87,7 +88,7 @@ export class LoopbackNetwork {
 
   /** @internal */
   enqueue(from: Side, msg: unknown, c: LinkConditions): void {
-    const payload = JSON.stringify(msg);
+    const payload = encodeWire(msg);
     from.stats.messagesSent += 1;
     from.stats.bytesSent += payload.length;
 
@@ -115,7 +116,7 @@ export class LoopbackNetwork {
     if (due.length === 0) return;
     this.pending = this.pending.filter((p) => p.at > this.now);
     for (const p of due) {
-      if (p.target.open) p.target.handler?.(JSON.parse(p.payload));
+      if (p.target.open) p.target.handler?.(decodeWire(p.payload));
     }
   }
 

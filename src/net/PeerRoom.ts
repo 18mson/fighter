@@ -1,0 +1,149 @@
+import { Peer, type PeerJSOption } from 'peerjs';
+import type { HostMessage } from './protocol';
+import { PeerEndpoint, type DataConnectionLike } from './PeerEndpoint';
+
+/** The part of a PeerJS `Peer` we use. Lets tests inject a fake signaling hub. */
+export interface PeerLike {
+  readonly id: string;
+  on(event: string, cb: (arg?: unknown) => void): unknown;
+  connect(id: string, options?: { reliable?: boolean; serialization?: string; metadata?: unknown }): IncomingConnection;
+  destroy(): void;
+}
+export type IncomingConnection = DataConnectionLike & { metadata?: unknown };
+export type PeerFactory = (id: string | undefined, options: PeerJSOption) => PeerLike;
+
+export const defaultPeerFactory: PeerFactory = (id, options) =>
+  (id ? new Peer(id, options) : new Peer(options)) as unknown as PeerLike;
+
+const ROOM_PREFIX = 'fighter-';
+const CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'; // no 0/O/1/I/L
+
+export function randomRoomCode(length = 5): string {
+  let out = '';
+  for (let i = 0; i < length; i++) out += CODE_ALPHABET[Math.floor(Math.random() * CODE_ALPHABET.length)];
+  return out;
+}
+
+export const roomCodeToPeerId = (code: string): string => ROOM_PREFIX + code.trim().toUpperCase();
+
+export interface RoomOptions {
+  iceServers: RTCIceServer[];
+  peerFactory?: PeerFactory;
+}
+
+// ───────────────────────────── host ─────────────────────────────
+
+export interface HostRoom {
+  code: string;
+  peerId: string;
+  destroy(): void;
+}
+
+export interface HostRoomHandlers {
+  /** A client finished connecting. Call `HostSession.acceptPeer` (or reject by closing). */
+  onClient(endpoint: PeerEndpoint, info: { name: string }): void;
+  onError(err: Error): void;
+}
+
+/** Opens a room others can join with a short code. Retries with a new code if one is taken. */
+export async function createHostRoom(opts: RoomOptions, handlers: HostRoomHandlers): Promise<HostRoom> {
+  const factory = opts.peerFactory ?? defaultPeerFactory;
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const code = randomRoomCode();
+    const peerId = roomCodeToPeerId(code);
+    const peer = factory(peerId, { config: { iceServers: opts.iceServers } });
+    const result = await new Promise<'open' | 'taken' | Error>((resolve) => {
+      peer.on('open', () => resolve('open'));
+      peer.on('error', (e) => {
+        const err = e as Error & { type?: string };
+        resolve(err.type === 'unavailable-id' ? 'taken' : err);
+      });
+    });
+    if (result === 'taken') {
+      peer.destroy();
+      continue;
+    }
+    if (result instanceof Error) {
+      peer.destroy();
+      throw result;
+    }
+    peer.on('connection', (c) => {
+      const conn = c as IncomingConnection;
+      const meta = (conn.metadata ?? {}) as { name?: string };
+      const endpoint = new PeerEndpoint(conn);
+      handlers.onClient(endpoint, { name: String(meta.name ?? 'Pilot').slice(0, 16) });
+    });
+    peer.on('error', (e) => handlers.onError(e as Error));
+    return { code, peerId, destroy: () => peer.destroy() };
+  }
+  throw new Error('Could not reserve a room code, please try again');
+}
+
+// ───────────────────────────── client ─────────────────────────────
+
+export type WelcomeMessage = Extract<HostMessage, { t: 'welcome' }>;
+
+export interface JoinedRoom {
+  endpoint: PeerEndpoint;
+  welcome: WelcomeMessage;
+  destroy(): void;
+}
+
+export interface JoinOptions extends RoomOptions {
+  code: string;
+  name: string;
+  timeoutMs?: number;
+}
+
+export async function joinRoom(opts: JoinOptions): Promise<JoinedRoom> {
+  const factory = opts.peerFactory ?? defaultPeerFactory;
+  const timeoutMs = opts.timeoutMs ?? 12000;
+  const peer = factory(undefined, { config: { iceServers: opts.iceServers } });
+
+  const fail = (err: Error): never => {
+    peer.destroy();
+    throw err;
+  };
+
+  const opened = await new Promise<Error | null>((resolve) => {
+    peer.on('open', () => resolve(null));
+    peer.on('error', (e) => resolve(e as Error));
+  });
+  if (opened) return fail(new Error(`Could not reach the matchmaking server: ${opened.message}`));
+
+  const conn = peer.connect(roomCodeToPeerId(opts.code), {
+    reliable: true,
+    serialization: 'json',
+    metadata: { name: opts.name },
+  });
+  const endpoint = new PeerEndpoint(conn);
+
+  const outcome = await new Promise<WelcomeMessage | Error>((resolve) => {
+    const timer = setTimeout(
+      () => resolve(new Error('Could not connect to the host (timed out). They may be behind a strict firewall.')),
+      timeoutMs
+    );
+    const done = (v: WelcomeMessage | Error): void => {
+      clearTimeout(timer);
+      resolve(v);
+    };
+    peer.on('error', (e) => {
+      const err = e as Error & { type?: string };
+      done(new Error(err.type === 'peer-unavailable' ? 'Room not found. Check the code.' : err.message));
+    });
+    endpoint.onError((e) => done(e));
+    endpoint.onClose(() => done(new Error('The host closed the connection.')));
+    void endpoint.waitForMessage().then((msg) => {
+      const m = msg as HostMessage;
+      if (m.t === 'welcome') done(m);
+      else if (m.t === 'rejected') done(new Error(m.reason));
+      else done(new Error('Unexpected reply from host'));
+    });
+  });
+
+  if (outcome instanceof Error) {
+    endpoint.close();
+    return fail(outcome);
+  }
+  return { endpoint, welcome: outcome, destroy: () => peer.destroy() };
+}

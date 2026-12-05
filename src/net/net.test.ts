@@ -4,7 +4,9 @@ import { createNeutralIntent, type InputIntent } from '../sim/InputIntent';
 import { Simulation } from '../sim/Simulation';
 import type { SimEvent } from '../sim/SimEvents';
 import { ClientSession } from './ClientSession';
+import { decodeSnapshot, encodeSnapshot } from './codec';
 import { HostSession } from './HostSession';
+import { encodeWire } from './wire';
 import { LoopbackNetwork, PERFECT_LINK, type LinkConditions } from './LoopbackNetwork';
 
 const FLAT = { getGroundHeightAt: () => 0 };
@@ -129,13 +131,14 @@ describe('Host + client over a simulated network', () => {
     expect(d).toBeGreaterThan(0);
   });
 
-  it('prediction matches authority almost exactly on a clean link (no rubber-banding)', () => {
+  it('prediction matches authority on a clean link (only wire rounding remains, no rubber-banding)', () => {
     const rig = makeRig(PERFECT_LINK);
     rig.tick(40);
     rig.clients[0].stats.maxCorrection = 0;
     rig.tick(600);
     expect(rig.clients[0].stats.snapshotsReceived).toBeGreaterThan(100);
-    expect(rig.clients[0].stats.maxCorrection).toBeLessThan(0.01);
+    // The wire rounds to 3 decimals, which leaves about 0.15 units of drift: far below one pixel.
+    expect(rig.clients[0].stats.maxCorrection).toBeLessThan(0.5);
   });
 
   it('on a bad link (120 ms, jitter 40, 5% loss) corrections stay small', () => {
@@ -184,6 +187,75 @@ describe('Host + client over a simulated network', () => {
     rig.tick(600);
     const bytesPerSec = rig.links[0].a.stats.bytesSent / 10;
     console.log(`[net] host -> client: ${(bytesPerSec / 1024).toFixed(1)} KB/s (2 clients, 5 enemies)`);
-    expect(bytesPerSec).toBeLessThan(150 * 1024);
+    expect(bytesPerSec).toBeLessThan(25 * 1024);
+  });
+});
+
+describe('Snapshot codec (phase 3.1)', () => {
+  function busySim(): Simulation {
+    const sim = new Simulation({ seed: 21, mode: GAME_MODES.coop, terrain: FLAT, enemyCount: 5 });
+    sim.addPlayer('A', undefined, 1);
+    sim.addPlayer('B', undefined, 2);
+    for (let t = 0; t < 900; t++) {
+      const a = createNeutralIntent();
+      a.fireCannon = t % 40 < 20;
+      a.yaw = Math.sin(t / 50);
+      a.rearMissile = t % 300 === 299;
+      sim.step(DT, new Map([[1, a], [2, weave(t, 30)]]));
+    }
+    return sim;
+  }
+
+  it('is lossless: decode(encode(s)) deep-equals s', () => {
+    const sim = busySim();
+    const snap = sim.getSnapshot();
+    expect(snap.missiles.length + snap.projectiles.length).toBeGreaterThan(0); // test is meaningful
+    expect(decodeSnapshot(encodeSnapshot(snap))).toEqual(snap);
+  });
+
+  it('survives the wire (rounded to 3 decimals) and a client can apply it', () => {
+    const sim = busySim();
+    const wire = JSON.parse(encodeWire(encodeSnapshot(sim.getSnapshot())));
+    const replica = new Simulation({ seed: 21, mode: GAME_MODES.coop, terrain: FLAT, enemyCount: 5 });
+    replica.applySnapshot(decodeSnapshot(wire));
+    const a = sim.getPlayer(1)!.state.position;
+    const b = replica.getPlayer(1)!.state.position;
+    expect(Math.abs(a.x - b.x)).toBeLessThan(0.001);
+    expect(Math.abs(a.y - b.y)).toBeLessThan(0.001);
+  });
+
+  it('is much smaller than the old object-shaped JSON', () => {
+    const snap = busySim().getSnapshot();
+    const oldSize = JSON.stringify(snap).length;
+    const newSize = encodeWire(encodeSnapshot(snap)).length;
+    console.log(`[net] snapshot bytes: old ${oldSize} -> new ${newSize} (${((newSize / oldSize) * 100).toFixed(0)}%)`);
+    expect(newSize).toBeLessThan(oldSize * 0.5);
+  });
+
+  it('rejects a snapshot from an incompatible protocol version', () => {
+    const c = encodeSnapshot(busySim().getSnapshot());
+    expect(() => decodeSnapshot({ ...c, v: 999 })).toThrow(/version/i);
+  });
+});
+
+describe('Host-computed incoming status and lag compensation (phase 3.2)', () => {
+  it('a client shows the incoming-missile status the host computed', () => {
+    const rig = makeRig({ latencyMs: 40, jitterMs: 0, loss: 0, reliable: true }, 1, GAME_MODES.coop, 5);
+    let seen = false;
+    for (let i = 0; i < 1800 && !seen; i++) {
+      rig.tick(1);
+      const hostP = rig.host.sim.getPlayer(2)!;
+      const clientP = rig.clients[0].sim.getPlayer(2)!;
+      if (hostP.incoming.count > 0 && clientP.incoming.count > 0) seen = true;
+    }
+    expect(seen).toBe(true);
+  });
+
+  it('the host widens a pilot\'s evade window by their measured one-way latency (capped)', () => {
+    const rig = makeRig({ latencyMs: 100, jitterMs: 0, loss: 0, reliable: true });
+    rig.tick(240); // a few pings (1 per second) so rtt is measured
+    const lag = rig.host.sim.getPlayer(2)!.lagCompensation;
+    expect(lag).toBeGreaterThan(0.05);
+    expect(lag).toBeLessThanOrEqual(0.15);
   });
 });

@@ -1,4 +1,10 @@
 import { Game } from './core/Game';
+import { buildIceServers, type IceEnv } from './net/iceConfig';
+import { OnlineClientDriver, modeFromWelcome } from './net/OnlineClientDriver';
+import { OnlineHostDriver } from './net/OnlineHostDriver';
+import { joinRoom } from './net/PeerRoom';
+import { GAME_MODES } from './sim/GameMode';
+import { createBanner, showOnlineMenu } from './ui/OnlineMenu';
 import './style.css';
 
 const canvas = document.getElementById('game-canvas') as HTMLCanvasElement | null;
@@ -10,5 +16,74 @@ if (!canvas || !hud || !debug || !buff) {
   throw new Error('Required DOM elements for Fighter game were not found.');
 }
 
-const game = new Game(canvas, hud, debug, buff);
-game.start();
+const params = new URLSearchParams(window.location.search);
+const iceServers = buildIceServers(import.meta.env as IceEnv);
+const banner = createBanner();
+let game: Game | null = null;
+
+function startOffline(): void {
+  game = new Game(canvas!, hud!, debug!, buff!);
+  game.start();
+}
+
+function startHost(kind: 'coop' | 'pvp', name: string): void {
+  const seed = Math.floor(Math.random() * 900000) + 100000;
+  banner.info('Opening room…');
+  game = new Game(canvas!, hud!, debug!, buff!, {
+    seed,
+    mode: GAME_MODES[kind],
+    localPlayerName: name,
+    driverFactory: (terrain) =>
+      new OnlineHostDriver({
+        seed,
+        mode: GAME_MODES[kind],
+        terrain,
+        name,
+        iceServers,
+        onRoomReady: (code) => banner.info(`Room code: ${code}  (share it, then fly)`),
+        onError: (msg) => banner.error(`Network error: ${msg}`),
+      }),
+  });
+  game.start();
+}
+
+async function startJoin(code: string, name: string): Promise<void> {
+  banner.info(`Connecting to ${code.toUpperCase()}…`);
+  try {
+    const joined = await joinRoom({ code, name, iceServers });
+    const mode = modeFromWelcome(joined.welcome.mode);
+    banner.hide();
+    game = new Game(canvas!, hud!, debug!, buff!, {
+      seed: joined.welcome.seed,
+      mode,
+      localPlayerName: name,
+      driverFactory: (terrain) =>
+        new OnlineClientDriver(joined, {
+          name,
+          terrain,
+          onDisconnect: (reason) => banner.error(`${reason} Reload the page to play again.`),
+        }),
+    });
+    game.start();
+  } catch (e) {
+    banner.hide();
+    showOnlineMenu(menuHandlers, e instanceof Error ? e.message : String(e));
+  }
+}
+
+const menuHandlers = {
+  offline: startOffline,
+  host: startHost,
+  join: (code: string, name: string) => void startJoin(code, name),
+};
+
+// Default behaviour is unchanged (straight into offline play). Opt in to online with:
+//   ?online=1            menu
+//   ?host=coop|pvp       open a room immediately
+//   ?join=ABCDE          join a room immediately
+const hostParam = params.get('host');
+const joinParam = params.get('join');
+if (hostParam === 'coop' || hostParam === 'pvp') startHost(hostParam, 'Host');
+else if (joinParam) void startJoin(joinParam, 'Pilot');
+else if (params.has('online')) showOnlineMenu(menuHandlers);
+else startOffline();

@@ -16,6 +16,8 @@ export interface GameOptions {
   /** World/match seed. Online, the host chooses this and everyone else receives it. */
   seed?: number;
   localPlayerName?: string;
+  /** Builds the match driver once the world exists (used for online play). */
+  driverFactory?: (terrain: World) => MatchDriver;
 }
 
 /**
@@ -50,8 +52,10 @@ export class Game {
     this.world.setCloudCount(settings.cloudCount);
     this.frozen = harness.freeze;
 
-    const net = parseNetHarness();
-    if (net) {
+    const net = options.driverFactory ? null : parseNetHarness();
+    if (options.driverFactory) {
+      this.driver = options.driverFactory(this.world);
+    } else if (net) {
       // Online-style play inside one tab: you are a client of a hidden host over a fake bad network.
       this.driver = new LoopbackDemoDriver({
         seed,
@@ -111,6 +115,7 @@ export class Game {
   destroy(): void {
     this.loop.stop();
     this.presenter.destroy();
+    this.driver.dispose?.();
   }
 
   /** One fixed simulation tick. */

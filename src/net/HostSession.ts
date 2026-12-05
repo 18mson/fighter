@@ -2,6 +2,7 @@ import { createNeutralIntent, type InputIntent } from '../sim/InputIntent';
 import type { PlayerId } from '../sim/ids';
 import type { SimEvent } from '../sim/SimEvents';
 import type { Simulation } from '../sim/Simulation';
+import { encodeSnapshot, PROTOCOL_VERSION } from './codec';
 import type { NetEndpoint } from './NetTransport';
 import { SNAPSHOT_EVERY_TICKS, type ClientMessage, type HostMessage } from './protocol';
 
@@ -67,6 +68,7 @@ export class HostSession {
       playerId,
       seed: this.sim.seed,
       mode: this.sim.mode.kind,
+      protocol: PROTOCOL_VERSION,
     } satisfies HostMessage);
   }
 
@@ -87,9 +89,14 @@ export class HostSession {
       case 'chooseBuff':
         this.sim.chooseBuff(peer.playerId, msg.buffId);
         break;
-      case 'ping':
+      case 'ping': {
+        // One-way latency (capped) widens this pilot's evade window, because the dodge key press
+        // reaches the host that much later than the pilot saw the warning.
+        const pilot = this.sim.getPlayer(peer.playerId);
+        if (pilot) pilot.lagCompensation = Math.min(0.15, Math.max(0, msg.rttMs / 2000));
         peer.endpoint.send({ t: 'pong', sentAt: msg.sentAt } satisfies HostMessage);
         break;
+      }
     }
   }
 
@@ -148,7 +155,7 @@ export class HostSession {
     this.pendingEvents.push(...events);
 
     if (this.sim.tick % this.snapshotEvery === 0 && this.peers.size > 0) {
-      const snap = this.sim.getSnapshot();
+      const snap = encodeSnapshot(this.sim.getSnapshot());
       for (const peer of this.peers.values()) {
         peer.endpoint.send({
           t: 'snapshot',
