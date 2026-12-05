@@ -41,7 +41,7 @@ export class HostSession {
 
   constructor(readonly sim: Simulation, opts: HostOptions = {}) {
     this.snapshotEvery = opts.snapshotEveryTicks ?? SNAPSHOT_EVERY_TICKS;
-    this.jitterBuffer = opts.jitterBufferTicks ?? 2;
+    this.jitterBuffer = opts.jitterBufferTicks ?? 4;
   }
 
   /**

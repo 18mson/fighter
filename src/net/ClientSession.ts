@@ -70,7 +70,7 @@ export class ClientSession {
     this.localId = cfg.playerId;
     this.endpoint = cfg.endpoint;
     this.terrain = cfg.terrain;
-    this.interpDelay = (cfg.interpolationDelayMs ?? 100) / 1000;
+    this.interpDelay = (cfg.interpolationDelayMs ?? 150) / 1000;
     this.sim = new Simulation({
       seed: cfg.seed,
       mode: cfg.mode,
@@ -189,7 +189,24 @@ export class ClientSession {
     let a = buf[0];
     let b = buf[0];
     if (renderTime >= newest.hostTime) {
+      const ahead = Math.min(0.1, renderTime - newest.hostTime);
       a = b = newest;
+      if (ahead > 0) {
+        const extrapolated = structuredClone(newest.snap);
+        for (const player of extrapolated.players) {
+          player.state.position.x += player.state.velocity.x * ahead;
+          player.state.position.y += player.state.velocity.y * ahead;
+          player.state.position.z += player.state.velocity.z * ahead;
+        }
+        for (const enemy of extrapolated.enemies.enemies) {
+          if (!enemy.alive) continue;
+          enemy.position.x += Math.sin(enemy.yaw) * enemy.speed * ahead;
+          enemy.position.y += Math.cos(enemy.yaw) * enemy.speed * ahead;
+        }
+        applySnapshot(this.sim, extrapolated, { skipPlayerIds: new Set([this.localId]), clone: false });
+        while (buf.length > 2 && buf[1].hostTime < renderTime) buf.shift();
+        return;
+      }
     } else {
       for (let i = 0; i < buf.length - 1; i++) {
         if (buf[i].hostTime <= renderTime && renderTime <= buf[i + 1].hostTime) {
