@@ -24,5 +24,5 @@ export type HostMessage =
   | { t: 'pong'; sentAt: number }
   | { t: 'rejected'; reason: string };
 
-/** Snapshot rate: every Nth simulation tick (60 Hz / 2 = 30 Hz). */
-export const SNAPSHOT_EVERY_TICKS = 2;
+/** Snapshot rate: every Nth simulation tick (60 Hz / 3 = 20 Hz). */
+export const SNAPSHOT_EVERY_TICKS = 3;

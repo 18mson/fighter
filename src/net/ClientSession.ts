@@ -40,6 +40,13 @@ interface BufferedSnapshot {
   snap: SimSnapshot;
 }
 
+interface TimedHostMessage {
+  message: HostMessage;
+  receivedAt: number;
+}
+
+const MAX_BUFFERED_SNAPSHOTS = 12;
+
 /**
  * Remote side of a match. Keeps a replica Simulation that never runs gameplay logic:
  *  - the local aircraft is predicted from our own inputs, then reconciled with each snapshot;
@@ -59,7 +66,7 @@ export class ClientSession {
   private readonly endpoint: NetEndpoint;
   private readonly terrain: TerrainQuery;
   private readonly interpDelay: number;
-  private readonly inbox: HostMessage[] = [];
+  private readonly inbox: TimedHostMessage[] = [];
   private buffer: BufferedSnapshot[] = [];
   private pending: { seq: number; intent: InputIntent; dt: number }[] = [];
   private seq = 0;
@@ -71,6 +78,7 @@ export class ClientSession {
     this.endpoint = cfg.endpoint;
     this.terrain = cfg.terrain;
     this.interpDelay = (cfg.interpolationDelayMs ?? 150) / 1000;
+    this.clock = performance.now() / 1000;
     this.sim = new Simulation({
       seed: cfg.seed,
       mode: cfg.mode,
@@ -78,7 +86,9 @@ export class ClientSession {
       enemyCount: cfg.enemyCount ?? 0, // the host decides; the replica resizes to match each snapshot
     });
     this.sim.addPlayer(cfg.name, undefined, cfg.playerId);
-    this.endpoint.onMessage((raw) => this.inbox.push(raw as HostMessage));
+    this.endpoint.onMessage((raw) =>
+      this.inbox.push({ message: raw as HostMessage, receivedAt: performance.now() / 1000 })
+    );
   }
 
   get local(): PlayerSim {
@@ -94,14 +104,22 @@ export class ClientSession {
 
   /** One client tick: returns the host events to present (sounds, particles, buff offers...). */
   step(dt: number, intent: InputIntent): SimEvent[] {
-    this.clock += dt;
+    this.clock = performance.now() / 1000;
     const events: SimEvent[] = [];
+    let latestSnapshot: { snap: SimSnapshot; ack: number } | null = null;
 
-    for (const msg of this.inbox) {
-      if (msg.t === 'snapshot') this.onSnapshot(decodeSnapshot(msg.snap as CompactSnapshot), msg.ack, msg.events, events);
-      else if (msg.t === 'pong') this.stats.rttMs = (this.clock - msg.sentAt) * 1000;
+    for (const { message: msg, receivedAt } of this.inbox) {
+      if (msg.t === 'snapshot') {
+        const snap = decodeSnapshot(msg.snap as CompactSnapshot);
+        this.stats.snapshotsReceived += 1;
+        this.buffer.push({ hostTime: snap.time, receivedAt, snap });
+        if (this.buffer.length > MAX_BUFFERED_SNAPSHOTS) this.buffer.shift();
+        events.push(...msg.events);
+        latestSnapshot = { snap, ack: msg.ack };
+      } else if (msg.t === 'pong') this.stats.rttMs = (this.clock - msg.sentAt) * 1000;
     }
     this.inbox.length = 0;
+    if (latestSnapshot) this.reconcileLocal(latestSnapshot.snap, latestSnapshot.ack);
 
     this.seq += 1;
     this.send({ t: 'input', seq: this.seq, intent });
@@ -126,11 +144,7 @@ export class ClientSession {
     this.endpoint.send(msg);
   }
 
-  private onSnapshot(snap: SimSnapshot, ack: number, hostEvents: SimEvent[], out: SimEvent[]): void {
-    this.stats.snapshotsReceived += 1;
-    this.buffer.push({ hostTime: snap.time, receivedAt: this.clock, snap });
-    out.push(...hostEvents);
-
+  private reconcileLocal(snap: SimSnapshot, ack: number): void {
     const ps = snap.players.find((p) => p.id === this.localId);
     if (!ps) return;
     const local = this.local;
@@ -183,7 +197,11 @@ export class ClientSession {
     const buf = this.buffer;
     if (buf.length === 0) return;
     const newest = buf[buf.length - 1];
-    const hostNow = newest.hostTime + (this.clock - newest.receivedAt);
+    const rateBase = buf[Math.max(0, buf.length - 6)];
+    const receiveSpan = newest.receivedAt - rateBase.receivedAt;
+    const hostSpan = newest.hostTime - rateBase.hostTime;
+    const hostRate = receiveSpan > 0.005 ? Math.min(1.2, Math.max(0.8, hostSpan / receiveSpan)) : 1;
+    const hostNow = newest.hostTime + (this.clock - newest.receivedAt) * hostRate;
     const renderTime = hostNow - this.interpDelay;
 
     let a = buf[0];
