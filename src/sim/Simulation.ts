@@ -69,7 +69,34 @@ export class Simulation {
     // Coop: everyone on team 0. PvP: every pilot is on their own team unless told otherwise.
     const resolvedTeam = team ?? (this.mode.kind === 'pvp' ? playerId : 0);
     const player = new PlayerSim(playerId, name, resolvedTeam);
-    player.airframe.setProceduralStart(this.seed + 17 * this.players.size);
+    const leader = this.players.values().next().value as PlayerSim | undefined;
+    if (leader && !this.mode.playersHostile && this.time > 0.5) {
+      // Spawn joining coop wingmen behind and to the side of the leader so they immediately see the leader & enemies.
+      const slot = this.players.size;
+      const side = slot % 2 === 1 ? 1 : -1;
+      const backDist = 50 + Math.floor((slot - 1) / 2) * 35;
+      const sideDist = 35 * side;
+      const sy = Math.sin(leader.state.yaw);
+      const cy = Math.cos(leader.state.yaw);
+      const x = leader.state.position.x - sy * backDist + cy * sideDist;
+      const y = leader.state.position.y - cy * backDist - sy * sideDist;
+      const groundZ = this.terrain.getGroundHeightAt(x, y);
+      const z = Math.max(leader.state.position.z, groundZ + 60);
+      player.airframe.setProceduralStart(this.seed + 17 * slot);
+      player.state.position = { x, y, z };
+      player.state.yaw = leader.state.yaw;
+      player.state.pitch = 0;
+      player.state.roll = 0;
+      player.state.speed = leader.state.speed;
+      player.state.velocity = {
+        x: sy * leader.state.speed,
+        y: cy * leader.state.speed,
+        z: 0,
+      };
+      player.state.altitudeAboveGround = z - groundZ;
+    } else {
+      player.airframe.setProceduralStart(this.seed + 17 * this.players.size);
+    }
     this.players.set(playerId, player);
     if (this.players.size === 1 && this.mode.enemiesEnabled) {
       this.enemies.spawnProcedural(player.state.position, player.state.yaw);

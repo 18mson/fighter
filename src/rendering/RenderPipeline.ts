@@ -36,6 +36,7 @@ export interface RenderSceneInput {
   lockTargetPosition: Vector3 | null;
   /** Every other pilot in the match, drawn like the local aircraft. */
   remotePlayers: readonly PlayerSim[];
+  localTeam: number;
   lockProgress: number;
   incoming: IncomingMissileStatus;
   ringSmooth: number;
@@ -197,6 +198,7 @@ export class RenderPipeline {
     const postStartMs = performance.now();
     if (!scene.ejection.isActive()) {
       scene.hud.renderEnemyEdgeMarkers(ctx, camera, scene.enemies.getEnemies());
+      scene.hud.renderPlayerEdgeMarkers(ctx, camera, scene.remotePlayers, scene.localTeam);
     }
     if (!scene.ejection.isActive() && scene.lockTargetPosition && scene.lockProgress > 0) {
       scene.hud.renderLockReticle(ctx, camera, scene.lockTargetPosition, scene.lockProgress);
@@ -230,6 +232,14 @@ export class RenderPipeline {
       }
       for (const mp of scene.missiles.getEnemyMissilePositions()) {
         blips.push({ dx: mp.x - pPos.x, dy: mp.y - pPos.y, kind: 'missile' });
+      }
+      for (const rp of scene.remotePlayers) {
+        if (rp.phase !== 'alive') continue;
+        blips.push({
+          dx: rp.state.position.x - pPos.x,
+          dy: rp.state.position.y - pPos.y,
+          kind: rp.team === scene.localTeam ? 'ally' : 'rival',
+        });
       }
       scene.hud.renderCockpitOverlay(
         ctx,

@@ -37,7 +37,7 @@ export interface HudState {
 export interface CockpitRadarBlip {
   dx: number;
   dy: number;
-  kind: 'enemy' | 'missile';
+  kind: 'enemy' | 'missile' | 'ally' | 'rival';
 }
 
 export type EvadeFeedback = 'none' | 'evaded' | 'early';
@@ -313,6 +313,34 @@ export class HUD {
     camera: CameraState,
     enemies: readonly EnemyAircraft[]
   ): void {
+    for (let i = 0; i < enemies.length; i++) {
+      const e = enemies[i];
+      if (!e.alive) continue;
+      this.drawOffscreenMarker(ctx, camera, e.position, '#ef4444');
+    }
+  }
+
+  /** Draws screen-edge indicators for other human pilots when they are offscreen. */
+  renderPlayerEdgeMarkers(
+    ctx: CanvasRenderingContext2D,
+    camera: CameraState,
+    players: readonly { state: { position: Vector3 }; team: number; phase: string }[],
+    localTeam: number
+  ): void {
+    for (let i = 0; i < players.length; i++) {
+      const p = players[i];
+      if (p.phase !== 'alive') continue;
+      const color = p.team === localTeam ? '#5eead4' : '#fb923c';
+      this.drawOffscreenMarker(ctx, camera, p.state.position, color);
+    }
+  }
+
+  private drawOffscreenMarker(
+    ctx: CanvasRenderingContext2D,
+    camera: CameraState,
+    position: Vector3,
+    color: string
+  ): void {
     const { width, height } = getProjectionViewport();
     const halfW = width * 0.5;
     const halfH = height * 0.5;
@@ -320,45 +348,39 @@ export class HUD {
     const innerBoundX = halfW - margin;
     const innerBoundY = halfH - margin;
 
-    for (let i = 0; i < enemies.length; i++) {
-      const e = enemies[i];
-      if (!e.alive) continue;
-
-      const cam = worldToCameraSpace(e.position, camera);
-      if (cam.depth > 8) {
-        const scale = camera.focalLength / cam.depth;
-        const sx = halfW + cam.x * scale;
-        const sy = halfH - cam.z * scale;
-        if (sx >= margin && sx <= width - margin && sy >= margin && sy <= height - margin) {
-          continue; // Enemy already visible inside viewport
-        }
+    const cam = worldToCameraSpace(position, camera);
+    if (cam.depth > 8) {
+      const scale = camera.focalLength / cam.depth;
+      const sx = halfW + cam.x * scale;
+      const sy = halfH - cam.z * scale;
+      if (sx >= margin && sx <= width - margin && sy >= margin && sy <= height - margin) {
+        return; // Already visible inside viewport
       }
-
-      // Direction from screen center toward offscreen enemy
-      let dx = cam.x;
-      let dy = -cam.z;
-      if (cam.depth <= 8 && Math.abs(dx) < 1e-3 && Math.abs(dy) < 1e-3) {
-        dy = 1;
-      } else if (cam.depth <= 0 && Math.abs(dy) < Math.abs(dx) * 0.25) {
-        dy = Math.abs(dy) + 12;
-      }
-
-      const absX = Math.abs(dx);
-      const absY = Math.abs(dy);
-      if (absX < 1e-4 && absY < 1e-4) continue;
-
-      const tx = absX > 1e-4 ? innerBoundX / absX : 1e9;
-      const ty = absY > 1e-4 ? innerBoundY / absY : 1e9;
-      const tEdge = Math.min(tx, ty);
-
-      const ex = Math.round(Math.max(margin, Math.min(width - margin, halfW + dx * tEdge)));
-      const ey = Math.round(Math.max(margin, Math.min(height - margin, halfH + dy * tEdge)));
-
-      ctx.fillStyle = '#0a0f1c';
-      ctx.fillRect(ex - 3, ey - 3, 6, 6);
-      ctx.fillStyle = '#ef4444';
-      ctx.fillRect(ex - 2, ey - 2, 4, 4);
     }
+
+    let dx = cam.x;
+    let dy = -cam.z;
+    if (cam.depth <= 8 && Math.abs(dx) < 1e-3 && Math.abs(dy) < 1e-3) {
+      dy = 1;
+    } else if (cam.depth <= 0 && Math.abs(dy) < Math.abs(dx) * 0.25) {
+      dy = Math.abs(dy) + 12;
+    }
+
+    const absX = Math.abs(dx);
+    const absY = Math.abs(dy);
+    if (absX < 1e-4 && absY < 1e-4) return;
+
+    const tx = absX > 1e-4 ? innerBoundX / absX : 1e9;
+    const ty = absY > 1e-4 ? innerBoundY / absY : 1e9;
+    const tEdge = Math.min(tx, ty);
+
+    const ex = Math.round(Math.max(margin, Math.min(width - margin, halfW + dx * tEdge)));
+    const ey = Math.round(Math.max(margin, Math.min(height - margin, halfH + dy * tEdge)));
+
+    ctx.fillStyle = '#0a0f1c';
+    ctx.fillRect(ex - 3, ey - 3, 6, 6);
+    ctx.fillStyle = color;
+    ctx.fillRect(ex - 2, ey - 2, 4, 4);
   }
 
   /**
@@ -566,7 +588,14 @@ export class HUD {
         const ry = (b.dx * sinY + b.dy * cosY) * radarScale;
         const px = Math.round(rcx + Math.max(-mfdW * 0.4, Math.min(mfdW * 0.4, rx)));
         const py = Math.round(rcy - Math.max(-mfdH * 0.35, Math.min(mfdH * 0.35, ry)));
-        ctx.fillStyle = b.kind === 'missile' ? '#fbbf24' : '#ef4444';
+        ctx.fillStyle =
+          b.kind === 'missile'
+            ? '#fbbf24'
+            : b.kind === 'ally'
+              ? '#5eead4'
+              : b.kind === 'rival'
+                ? '#fb923c'
+                : '#ef4444';
         ctx.fillRect(px - 1, py - 1, 2, 2);
       }
     }

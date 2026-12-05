@@ -141,6 +141,23 @@ describe('Lifecycle', () => {
     expect(p.progression.level).toBe(2);
     expect(p.pendingBuffs).toBeNull();
   });
+  it('spawns joining coop player in wingman formation behind the host even after flight time', () => {
+    const sim = new Simulation({ seed: 12345, mode: GAME_MODES.coop, terrain: FLAT, enemyCount: 5 });
+    const p1 = sim.addPlayer('Host', undefined, 1);
+    for (let i = 0; i < 600; i++) {
+      sim.step(DT, new Map([[1, createNeutralIntent()]]));
+    }
+
+    const p2 = sim.addPlayer('Wingman', undefined, 2);
+    const dx = p1.state.position.x - p2.state.position.x;
+    const dy = p1.state.position.y - p2.state.position.y;
+    const dist = Math.hypot(dx, dy);
+    const forwardDot = dx * Math.sin(p2.state.yaw) + dy * Math.cos(p2.state.yaw);
+
+    expect(dist).toBeGreaterThan(50);
+    expect(dist).toBeLessThan(160);
+    expect(forwardDot).toBeGreaterThan(0);
+  });
 });
 
 describe('Wrecks', () => {

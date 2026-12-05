@@ -75,6 +75,7 @@ export class Presenter {
   private departureVaporTimer = 0;
   private evadeFeedback: EvadeFeedback = 'none';
   private evadeFeedbackTimer = 0;
+  private lastLocalPos: Vector3 | null = null;
   private ringSmooth = 0;
   private warningBeepTimer = 0;
 
@@ -149,6 +150,8 @@ export class Presenter {
   }
 
   snapCamera(): void {
+    const pos = this.local.state.position;
+    this.lastLocalPos = { x: pos.x, y: pos.y, z: pos.z };
     this.camera.snapToTarget(this.local.state);
   }
 
@@ -196,6 +199,23 @@ export class Presenter {
 
     const local = this.local;
     const ejecting = local.ejection.isActive();
+
+    if (!ejecting && this.lastLocalPos) {
+      const pos = local.state.position;
+      const jump = Math.hypot(
+        pos.x - this.lastLocalPos.x,
+        pos.y - this.lastLocalPos.y,
+        pos.z - this.lastLocalPos.z
+      );
+      if (jump > 80) {
+        this.camera.snapToTarget(local.state);
+      }
+    }
+    this.lastLocalPos = {
+      x: local.state.position.x,
+      y: local.state.position.y,
+      z: local.state.position.z,
+    };
 
     if (this.shakeIntensity > 0) this.shakeIntensity = Math.max(0, this.shakeIntensity - 18 * dt);
     if (this.evadeFeedbackTimer > 0) {
@@ -447,6 +467,7 @@ export class Presenter {
       particles: this.particles,
       ejection: local.ejection,
       remotePlayers: [...this.sim.players.values()].filter((p) => p.id !== this.localId),
+      localTeam: local.team,
       spriteRenderer: this.spriteRenderer,
       hud: this.hud,
       lockTargetPosition,
