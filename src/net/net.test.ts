@@ -4,13 +4,43 @@ import { createNeutralIntent, type InputIntent } from '../sim/InputIntent';
 import { Simulation } from '../sim/Simulation';
 import type { SimEvent } from '../sim/SimEvents';
 import { ClientSession } from './ClientSession';
-import { decodeSnapshot, encodeSnapshot } from './codec';
-import { HostSession } from './HostSession';
+import { applySnapshotDelta, decodeSnapshot, encodeSnapshot, encodeSnapshotDelta } from './codec';
+import { HostSession, sanitizeInputIntent } from './HostSession';
 import { encodeWire } from './wire';
 import { LoopbackNetwork, PERFECT_LINK, type LinkConditions } from './LoopbackNetwork';
 
 const FLAT = { getGroundHeightAt: () => 0 };
 const DT = 1 / 60;
+
+describe('Host input validation', () => {
+  it('clamps axes and rejects malformed button values', () => {
+    expect(sanitizeInputIntent({ yaw: 8, pitch: -4, boost: 1, fireCannon: true })).toEqual({
+      ...createNeutralIntent(), yaw: 1, pitch: -1, fireCannon: true,
+    });
+  });
+
+  it('limits each peer to eight input messages per host tick', () => {
+    const net = new LoopbackNetwork(2);
+    const link = net.createLink(PERFECT_LINK);
+    const sim = new Simulation({ seed: 2, mode: GAME_MODES.coop, terrain: FLAT, enemyCount: 0 });
+    sim.addPlayer('Host', undefined, 1);
+    const host = new HostSession(sim, { snapshotEveryTicks: 1, jitterBufferTicks: 0 });
+    host.acceptPeer(2, 'Wingman', link.a);
+    let ack = 0;
+    link.b.onMessage((raw) => {
+      const msg = raw as { t: string; ack?: number };
+      if (msg.t === 'snapshot') ack = msg.ack ?? ack;
+    });
+    for (let seq = 1; seq <= 9; seq++) {
+      link.b.send({ t: 'input', seq, intent: { ...createNeutralIntent(), yaw: seq === 9 ? -1 : 1 } });
+    }
+    net.advance(0);
+    host.tick(DT);
+    net.advance(0);
+
+    expect(ack).toBe(8);
+  });
+});
 
 function weave(tick: number, phase: number): InputIntent {
   const i = createNeutralIntent();
@@ -47,6 +77,7 @@ function makeRig(cond: LinkConditions, nClients = 1, mode: GameMode = GAME_MODES
         mode,
         terrain: FLAT,
         endpoint: link.b,
+        now: () => net.now / 1000,
         enemyCount: enemies === 'auto' ? 0 : enemies,
       })
     );
@@ -116,6 +147,28 @@ describe('LoopbackNetwork', () => {
 });
 
 describe('Host + client over a simulated network', () => {
+  it('sends deltas between periodic full snapshots', () => {
+    const net = new LoopbackNetwork(1);
+    const link = net.createLink(PERFECT_LINK);
+    const sim = new Simulation({ seed: 5, mode: GAME_MODES.coop, terrain: FLAT, enemyCount: 0 });
+    sim.addPlayer('Host', undefined, 1);
+    const host = new HostSession(sim);
+    host.acceptPeer(2, 'Wingman', link.a);
+    const received: string[] = [];
+    link.b.onMessage((raw) => {
+      const message = raw as { t: string };
+      received.push(message.t);
+    });
+    for (let i = 0; i < 6; i++) {
+      net.advance(1000 * DT);
+      host.tick(DT);
+      net.advance(0);
+    }
+    expect(received).toContain('snapshot');
+    expect(received).toContain('delta');
+    host.dispose();
+  });
+
   it('client receives the host pilot through snapshots', () => {
     const rig = makeRig({ latencyMs: 60, jitterMs: 10, loss: 0, reliable: true });
     rig.tick(120, undefined, { ...createNeutralIntent(), yaw: 0.5 });
@@ -149,6 +202,16 @@ describe('Host + client over a simulated network', () => {
     console.log(`[net] bad link max correction: ${rig.clients[0].stats.maxCorrection.toFixed(1)} units`);
     expect(rig.clients[0].stats.maxCorrection).toBeLessThan(40);
     expect(rig.clients[0].stats.rttMs).toBeGreaterThan(150);
+  });
+
+  it('keeps prediction stable at 80-150 ms round-trip latency', () => {
+    const rig = makeRig({ latencyMs: 50, jitterMs: 10, loss: 0, reliable: true });
+    rig.tick(60);
+    rig.clients[0].stats.maxCorrection = 0;
+    rig.tick(900);
+    expect(rig.clients[0].stats.rttMs).toBeGreaterThanOrEqual(80);
+    expect(rig.clients[0].stats.rttMs).toBeLessThanOrEqual(150);
+    expect(rig.clients[0].stats.maxCorrection).toBeLessThan(40);
   });
 
   it('host events (e.g. cannon fire) reach the client', () => {
@@ -224,12 +287,33 @@ describe('Snapshot codec (phase 3.1)', () => {
     expect(Math.abs(a.y - b.y)).toBeLessThan(0.001);
   });
 
+  it('preserves PvP deaths, respawn protection, and match results on the wire', () => {
+    const sim = new Simulation({ seed: 8, mode: GAME_MODES.pvp, terrain: FLAT, enemyCount: 0 });
+    const p = sim.addPlayer('Pilot');
+    p.deaths = 2;
+    p.respawnTimer = 1.25;
+    p.invulnerabilityTimer = 0.75;
+    sim.matchElapsed = 12;
+    sim.matchResult = { winnerIds: [p.id], winnerTeam: null, reason: 'killLimit' };
+    expect(decodeSnapshot(encodeSnapshot(sim.getSnapshot()))).toEqual(sim.getSnapshot());
+  });
+
   it('is much smaller than the old object-shaped JSON', () => {
     const snap = busySim().getSnapshot();
     const oldSize = JSON.stringify(snap).length;
     const newSize = encodeWire(encodeSnapshot(snap)).length;
     console.log(`[net] snapshot bytes: old ${oldSize} -> new ${newSize} (${((newSize / oldSize) * 100).toFixed(0)}%)`);
     expect(newSize).toBeLessThan(oldSize * 0.5);
+  });
+
+  it('reconstructs delta snapshots from their previous full state', () => {
+    const sim = new Simulation({ seed: 14, mode: GAME_MODES.coop, terrain: FLAT, enemyCount: 0 });
+    sim.addPlayer('Pilot');
+    const previous = encodeSnapshot(sim.getSnapshot());
+    sim.step(DT, new Map());
+    const current = encodeSnapshot(sim.getSnapshot());
+    const delta = encodeSnapshotDelta(previous, current);
+    expect(decodeSnapshot(applySnapshotDelta(previous, delta))).toEqual(decodeSnapshot(current));
   });
 
   it('rejects a snapshot from an incompatible protocol version', () => {
@@ -273,6 +357,7 @@ describe('Late join and enemy scaling over the network (phase 5)', () => {
     expect(Math.hypot(spawn.x - leader.x, spawn.y - leader.y)).toBeLessThan(160);
     const late = new ClientSession({
       playerId: 3, name: 'Late', seed: 11, mode: GAME_MODES.coop, terrain: FLAT, endpoint: link.b,
+      now: () => rig.net.now / 1000,
     });
     rig.clients.push(late);
     rig.clientEvents.push([]);

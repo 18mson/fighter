@@ -80,7 +80,11 @@ describe('Players, teams and friendly fire', () => {
       p.state.yaw = 0;
       p.state.pitch = 0;
       p.state.velocity = { x: 0, y: p.state.speed, z: 0 };
+      p.invulnerabilityTimer = 0;
     }
+    sim.step(DT, new Map());
+    a.invulnerabilityTimer = 0;
+    b.invulnerabilityTimer = 0;
     const fire = createNeutralIntent();
     fire.fireCannon = true;
     const events: SimEvent[] = [];
@@ -107,6 +111,93 @@ describe('Players, teams and friendly fire', () => {
     const coop = new Simulation({ seed: 1, mode: GAME_MODES.coop, terrain: FLAT });
     expect(pvp.addPlayer('a').team).not.toBe(pvp.addPlayer('b').team);
     expect(coop.addPlayer('a').team).toBe(coop.addPlayer('b').team);
+  });
+
+  it('PvP: two lethal cannon hits in one tick only credit one kill', () => {
+    const sim = new Simulation({ seed: 9, mode: GAME_MODES.pvp, terrain: FLAT, enemyCount: 0 });
+    const a = sim.addPlayer('A');
+    const b = sim.addPlayer('B');
+    const target = sim.addPlayer('Target');
+    sim.step(DT, new Map());
+    target.state.health = GAME_MODES.pvp.cannonDamage;
+    target.invulnerabilityTimer = 0;
+    sim.projectiles.importState([a, b].map((owner) => ({
+      position: { ...target.state.position },
+      velocity: { x: 0, y: 0, z: 0 },
+      life: 1,
+      ownerId: owner.id,
+      ownerTeam: owner.team,
+    })));
+
+    const events = sim.step(DT, new Map());
+
+    expect(target.deaths).toBe(1);
+    expect(a.score + b.score).toBe(1);
+    expect(events.filter((event) => event.type === 'playerHit' && event.playerId === target.id && event.fatal)).toHaveLength(1);
+  });
+
+  it('PvP: spawns up to eight pilots clear of terrain and other pilots', () => {
+    const sim = new Simulation({ seed: 18, mode: GAME_MODES.pvp, terrain: FLAT, enemyCount: 0 });
+    const pilots = Array.from({ length: 8 }, (_, i) => sim.addPlayer(`P${i + 1}`));
+    for (const pilot of pilots) {
+      expect(pilot.state.position.z).toBeGreaterThan(0);
+      for (const other of pilots) {
+        if (pilot.id === other.id) continue;
+        expect(Math.hypot(pilot.state.position.x - other.state.position.x, pilot.state.position.y - other.state.position.y)).toBeGreaterThanOrEqual(450);
+      }
+    }
+  });
+
+  it('PvP: respawns after a delay with temporary invulnerability at a safe position', () => {
+    const sim = new Simulation({ seed: 31, mode: GAME_MODES.pvp, terrain: FLAT, enemyCount: 0 });
+    const attacker = sim.addPlayer('Attacker');
+    const target = sim.addPlayer('Target');
+    sim.step(DT, new Map());
+    target.state.health = GAME_MODES.pvp.cannonDamage;
+    target.invulnerabilityTimer = 0;
+    sim.projectiles.importState([{
+      position: { ...target.state.position }, velocity: { x: 0, y: 0, z: 0 }, life: 1,
+      ownerId: attacker.id, ownerTeam: attacker.team,
+    }]);
+    sim.step(DT, new Map());
+    expect(target.phase).toBe('respawning');
+
+    for (let tick = 0; tick < 180; tick++) sim.step(DT, new Map());
+
+    expect(target.phase).toBe('alive');
+    expect(target.state.health).toBeGreaterThan(0);
+    expect(target.invulnerabilityTimer).toBeGreaterThan(0);
+    expect(target.state.position.z).toBeGreaterThan(0);
+    expect(Math.hypot(target.state.position.x - attacker.state.position.x, target.state.position.y - attacker.state.position.y)).toBeGreaterThanOrEqual(450);
+  });
+
+  it('PvP: kill limit ends the match with the correct winner', () => {
+    const mode = { ...GAME_MODES.pvp, pvpRules: { teams: false, limit: 'kills' as const, killLimit: 1, timeLimitSeconds: 300 } };
+    const sim = new Simulation({ seed: 9, mode, terrain: FLAT, enemyCount: 0 });
+    const attacker = sim.addPlayer('Attacker');
+    const target = sim.addPlayer('Target');
+    sim.step(DT, new Map());
+    target.state.health = mode.cannonDamage;
+    target.invulnerabilityTimer = 0;
+    sim.projectiles.importState([{
+      position: { ...target.state.position }, velocity: { x: 0, y: 0, z: 0 }, life: 1,
+      ownerId: attacker.id, ownerTeam: attacker.team,
+    }]);
+
+    const events = sim.step(DT, new Map());
+
+    expect(sim.matchResult).toMatchObject({ winnerIds: [attacker.id], reason: 'killLimit' });
+    expect(events.some((event) => event.type === 'matchEnded')).toBe(true);
+  });
+
+  it('PvP: timer resolves a tied score as a draw', () => {
+    const mode = { ...GAME_MODES.pvp, pvpRules: { teams: false, limit: 'time' as const, killLimit: 10, timeLimitSeconds: DT } };
+    const sim = new Simulation({ seed: 4, mode, terrain: FLAT, enemyCount: 0 });
+    const a = sim.addPlayer('A');
+    const b = sim.addPlayer('B');
+    sim.step(DT, new Map());
+
+    expect(sim.matchResult).toMatchObject({ winnerIds: [a.id, b.id], winnerTeam: null, reason: 'time' });
   });
 
   it('refuses players beyond the mode limit', () => {

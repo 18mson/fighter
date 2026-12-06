@@ -121,8 +121,8 @@ describe('Online host + client over (fake) PeerJS', () => {
     return { hub, host, code };
   }
 
-  async function join(hub: FakeHub, code: string, name: string, onDisconnect = (_r: string) => {}) {
-    const joined = await joinRoom({ code, name, iceServers: [], peerFactory: hub.factory });
+  async function join(hub: FakeHub, code: string, name: string, onDisconnect = (_r: string) => {}, resumeToken?: string) {
+    const joined = await joinRoom({ code, name, iceServers: [], peerFactory: hub.factory, resumeToken });
     return new OnlineClientDriver(joined, { name, terrain: FLAT, onDisconnect });
   }
 
@@ -141,6 +141,17 @@ describe('Online host + client over (fake) PeerJS', () => {
     expect(host.netStatus()).toMatch(/1 client/);
   });
 
+  it('PvP handshake shares the host-selected team and match limits', async () => {
+    const mode = { ...GAME_MODES.pvp, pvpRules: { teams: true, limit: 'kills' as const, killLimit: 4, timeLimitSeconds: 180 } };
+    const { hub, host, code } = await startHost(mode);
+    const client = await join(hub, code, 'Wingman');
+    expect(client.sim.mode.pvpRules).toEqual(mode.pvpRules);
+    expect(host.sim.getPlayer(1)?.team).toBe(1);
+    expect(host.sim.getPlayer(client.localPlayerId)?.team).toBe(2);
+    host.dispose();
+    client.dispose();
+  });
+
   it('rejects joiners once the match is full', async () => {
     const { hub, host, code } = await startHost(GAME_MODES.coop); // max 4 players
     for (const n of ['b', 'c', 'd']) await join(hub, code, n);
@@ -157,13 +168,21 @@ describe('Online host + client over (fake) PeerJS', () => {
     expect(reason).toMatch(/host left/i);
   });
 
-  it('removes a client from the match when it disconnects', async () => {
+  it('keeps a reconnect slot briefly and restores the same player id', async () => {
     const { hub, host, code } = await startHost();
-    const c = await join(hub, code, 'Wingman');
+    const token = 'reconnect-token-for-test-0001';
+    const c = await join(hub, code, 'Wingman', undefined, token);
+    const id = c.localPlayerId;
     expect(host.sim.players.size).toBe(2);
     c.dispose();
     for (let i = 0; i < 5; i++) await tick();
-    expect(host.sim.players.size).toBe(1);
+    expect(host.sim.players.size).toBe(2);
+    expect(host.netStatus()).toMatch(/0 client/);
+    const rejoined = await join(hub, code, 'Wingman', undefined, token);
+    expect(rejoined.localPlayerId).toBe(id);
+    expect(host.sim.players.size).toBe(2);
+    rejoined.dispose();
+    host.dispose();
   });
 
   it('refuses a host speaking another protocol version', () => {
@@ -184,7 +203,7 @@ describe('ICE servers', () => {
 });
 
 describe('Lobby listing follows who is in the match', () => {
-  it('shows 2/4 after a client joins and 1/4 after it leaves; joining works from the listed code', async () => {
+  it('shows connected player count while a disconnected pilot keeps a reconnect slot', async () => {
     const hub = new FakeHub();
     const lobby = new InMemoryLobby('host-user');
     let code = '';

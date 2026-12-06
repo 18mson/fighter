@@ -7,6 +7,8 @@ import type { IncomingMissileStatus } from '../entities/MissileSystem';
 import type { AircraftState, CameraMode, CameraState, Vector3 } from '../types';
 import { radToDeg } from '../utils/MathUtils';
 import type { WeatherMode } from '../world/Ocean';
+import type { MatchResult } from '../sim/GameMode';
+import type { NetworkQuality } from '../core/MatchDriver';
 
 export interface HudState {
   aircraft: AircraftState;
@@ -32,7 +34,23 @@ export interface HudState {
   incoming: IncomingMissileStatus;
   evadeFeedback: EvadeFeedback;
   evadeReady: boolean;
+  pvp: null | {
+    localPlayerId: number;
+    elapsed: number;
+    timeLimitSeconds: number;
+    limit: 'kills' | 'time';
+    killLimit: number;
+    result: MatchResult | null;
+    players: { id: number; name: string; team: number; kills: number; deaths: number; phase: string; respawnTimer: number; invulnerabilityTimer: number }[];
+  };
+  hitMarker: boolean;
+  damageDirectionDegrees: number | null;
+  networkQuality: NetworkQuality | null;
+  debugEnabled: boolean;
 }
+
+const HTML_ESCAPES: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+const escapeHtml = (value: string): string => value.replace(/[&<>"']/g, (c) => HTML_ESCAPES[c]);
 
 export interface CockpitRadarBlip {
   dx: number;
@@ -109,6 +127,11 @@ export class HUD {
       incoming,
       evadeFeedback,
       evadeReady,
+      pvp,
+      hitMarker,
+      damageDirectionDegrees,
+      networkQuality,
+      debugEnabled,
     } = state;
     const speedKts = Math.round(aircraft.speed * 1.4);
     const altMeters = Math.round(aircraft.position.z * 2.5);
@@ -134,6 +157,10 @@ export class HUD {
     bstHtml += '</span>';
 
     const isCockpit = cameraMode === 'cockpit' && ejectionPhase === 'idle';
+    const debugButton = debugEnabled ? '<button class="hud-btn" data-hud-action="debug">INTEL</button>' : '';
+    const networkHtml = networkQuality
+      ? `<div class="hud-network ${networkQuality.quality}" role="status" aria-label="Network ${networkQuality.quality}">${networkQuality.quality === 'host' ? 'HOST' : networkQuality.quality === 'background' ? 'HOST TAB WAS HIDDEN' : `NET ${networkQuality.rttMs}ms ±${networkQuality.jitterMs}ms · ${networkQuality.quality.toUpperCase()}${networkQuality.clockOffsetMs === null ? '' : ` · SYNC ${networkQuality.clockOffsetMs >= 0 ? '+' : ''}${networkQuality.clockOffsetMs}ms`}`}</div>`
+      : '';
 
     const phaseMessages: Record<EjectionPhase, string> = {
       idle: '',
@@ -202,7 +229,7 @@ export class HUD {
         <div class="hud-btn-row">
           <button class="hud-btn" data-hud-action="cam">${cameraMode.toUpperCase()}</button>
           <button class="hud-btn" data-hud-action="quality">${quality.toUpperCase()}</button>
-          <button class="hud-btn" data-hud-action="debug">INTEL</button>
+          ${debugButton}
         </div>
         ${buffIconsHtml}
       </div>`
@@ -225,7 +252,7 @@ export class HUD {
           <button class="hud-btn" data-hud-action="weather">${weather.toUpperCase()}</button>
           <button class="hud-btn" data-hud-action="quality">${quality.toUpperCase()}</button>
           <button class="hud-btn" data-hud-action="mute">${muted ? 'MUTED' : 'SFX'}</button>
-          <button class="hud-btn" data-hud-action="debug">INTEL</button>
+          ${debugButton}
         </div>
         ${buffIconsHtml}
       </div>
@@ -235,12 +262,38 @@ export class HUD {
         ${empUnlocked || repairUnlocked ? `<span>${empTag}${repTag}</span>` : ''}
       </div>
       <div class="hud-corner hud-bottom-right">
-        <span class="hud-label">WASD</span> FLY &nbsp; <span class="hud-label">SPC</span> FIRE &nbsp; <span class="hud-label">Z</span> REAR &nbsp; <span class="hud-label">X</span> EVADE &nbsp; <span class="hud-label">C/T/P/F1</span>
+        <span class="hud-label">WASD</span> FLY &nbsp; <span class="hud-label">SPC</span> FIRE &nbsp; <span class="hud-label">Z</span> REAR &nbsp; <span class="hud-label">X</span> EVADE &nbsp; <span class="hud-label">C/T/P</span>${debugEnabled ? ' / F1 INTEL' : ''}
       </div>
     `;
 
+    let pvpHtml = '';
+    if (pvp) {
+      const remaining = Math.max(0, Math.ceil(pvp.timeLimitSeconds - pvp.elapsed));
+      const clock = `${Math.floor(remaining / 60)}:${String(remaining % 60).padStart(2, '0')}`;
+      const rows = [...pvp.players]
+        .sort((a, b) => b.kills - a.kills || a.deaths - b.deaths || a.id - b.id)
+        .map((p) => `<div class="hud-pvp-row${p.id === pvp.localPlayerId ? ' local' : ''}"><span>${escapeHtml(p.name)}${pvp.players.some((x) => x.team === p.team && x.id !== p.id) ? ` <small>T${p.team}</small>` : ''}</span><b>${p.kills}</b><span>${p.phase === 'respawning' ? `R${Math.ceil(p.respawnTimer)}s` : p.invulnerabilityTimer > 0 ? `S${Math.ceil(p.invulnerabilityTimer)}s` : `${p.deaths}D`}</span></div>`)
+        .join('');
+      const limitLabel = pvp.limit === 'kills' ? `FIRST TO ${pvp.killLimit}` : `TIME LIMIT ${clock}`;
+      pvpHtml = `<section class="hud-pvp-board" aria-label="PvP scoreboard"><header><b>PvP</b><span>${clock}</span><span>${limitLabel}</span></header>${rows}</section>`;
+      if (pvp.result) {
+        const winners = pvp.players.filter((p) => pvp.result!.winnerIds.includes(p.id));
+        const title = pvp.result.winnerTeam !== null
+          ? `TEAM ${pvp.result.winnerTeam} WINS`
+          : winners.length === 1 ? `${escapeHtml(winners[0].name)} WINS` : 'DRAW';
+        const reason = pvp.result.reason === 'killLimit' ? 'KILL LIMIT REACHED' : pvp.result.reason === 'time' ? 'TIME EXPIRED' : 'OTHER PILOTS LEFT';
+        pvpHtml += `<div class="hud-pvp-result" role="status" aria-live="polite"><span>MATCH COMPLETE</span><strong>${title}</strong><small>${reason}</small></div>`;
+      }
+    }
+    const feedbackHtml = `${hitMarker ? '<div class="hud-hit-marker" role="img" aria-label="Hit confirmed">+</div>' : ''}${
+      damageDirectionDegrees === null ? '' : `<div class="hud-damage-direction" role="img" aria-label="Damage from direction" style="transform:translate(-50%,-50%) rotate(${damageDirectionDegrees}deg)">▲</div>`
+    }`;
+
     const html = `
       ${cornerHtml}
+      ${networkHtml}
+      ${pvpHtml}
+      ${feedbackHtml}
       ${crashBanner}
       ${missileBanner}
     `;

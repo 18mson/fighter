@@ -1,5 +1,18 @@
 export type GameModeKind = 'single' | 'coop' | 'pvp';
 
+export interface PvpRules {
+  teams: boolean;
+  limit: 'kills' | 'time';
+  killLimit: number;
+  timeLimitSeconds: number;
+}
+
+export interface MatchResult {
+  winnerIds: number[];
+  winnerTeam: number | null;
+  reason: 'killLimit' | 'time' | 'forfeit';
+}
+
 export interface GameMode {
   kind: GameModeKind;
   /** PvE enemy aircraft are simulated. */
@@ -21,6 +34,7 @@ export interface GameMode {
   cannonDamage: number;
   /** Damage dealt to a player by one missile. */
   missileDamage: number;
+  pvpRules?: PvpRules;
 }
 
 export const GAME_MODES: Record<GameModeKind, GameMode> = {
@@ -60,7 +74,8 @@ export const GAME_MODES: Record<GameModeKind, GameMode> = {
     maxPlayers: 8,
     enemyScaling: { base: 0, perExtraPlayer: 0, max: 0 },
     enemyLevelRule: 'max',
-    cannonDamage: 8,
-    missileDamage: 50,
+    cannonDamage: 16,
+    missileDamage: 60,
+    pvpRules: { teams: false, limit: 'kills', killLimit: 10, timeLimitSeconds: 300 },
   },
 };

@@ -7,6 +7,7 @@ import type { AircraftState, Vector3 } from '../types';
 import type { PlayerId } from './ids';
 import { PlayerSim, type PlayerCooldowns, type PlayerWeapons } from './PlayerSim';
 import type { Simulation } from './Simulation';
+import type { MatchResult } from './GameMode';
 
 /** Plain JSON-able description of the whole match. Cosmetic state (trails, particles) is excluded. */
 export interface PlayerSnapshot {
@@ -18,6 +19,9 @@ export interface PlayerSnapshot {
   weapons: PlayerWeapons;
   cooldowns: PlayerCooldowns;
   score: number;
+  deaths: number;
+  respawnTimer: number;
+  invulnerabilityTimer: number;
   /** Host-computed, so a client shows the same evade window the host will judge. */
   incoming: IncomingMissileStatus;
   progression: { level: number; killsInLevel: number; buffs: BuffId[] };
@@ -33,6 +37,8 @@ export interface SimSnapshot {
   projectiles: ProjectileState[];
   missiles: MissileState[];
   wrecks: WreckState[];
+  matchElapsed: number;
+  matchResult: MatchResult | null;
 }
 
 export function takeSnapshot(sim: Simulation): SimSnapshot {
@@ -50,6 +56,9 @@ export function takeSnapshot(sim: Simulation): SimSnapshot {
       weapons: p.weapons,
       cooldowns: p.cooldowns,
       score: p.score,
+      deaths: p.deaths,
+      respawnTimer: p.respawnTimer,
+      invulnerabilityTimer: p.invulnerabilityTimer,
       // Infinity is not representable in JSON; 1e9 behaves the same for every comparison we make.
       incoming: {
         ...p.incoming,
@@ -66,6 +75,8 @@ export function takeSnapshot(sim: Simulation): SimSnapshot {
     projectiles: sim.projectiles.exportState(),
     missiles: sim.missiles.exportState(),
     wrecks: sim.wrecks.exportState(),
+    matchElapsed: sim.matchElapsed,
+    matchResult: sim.matchResult ? { ...sim.matchResult, winnerIds: [...sim.matchResult.winnerIds] } : null,
   };
   // Deep copy so the snapshot never aliases live state.
   return JSON.parse(JSON.stringify(snap)) as SimSnapshot;
@@ -92,6 +103,9 @@ export function applyPlayerSnapshot(sim: Simulation, ps: PlayerSnapshot): Player
   Object.assign(p.weapons, ps.weapons);
   Object.assign(p.cooldowns, ps.cooldowns);
   p.score = ps.score;
+  p.deaths = ps.deaths;
+  p.respawnTimer = ps.respawnTimer;
+  p.invulnerabilityTimer = ps.invulnerabilityTimer;
   p.incoming = ps.incoming ?? EMPTY_INCOMING_STATUS;
   p.progression.resetRun();
   for (const id of ps.progression.buffs) p.progression.applyBuff(id);
@@ -104,6 +118,8 @@ export function applySnapshot(sim: Simulation, snapshot: SimSnapshot, opts: Appl
   const snap = opts.clone === false ? snapshot : (JSON.parse(JSON.stringify(snapshot)) as SimSnapshot);
   sim.tick = snap.tick;
   sim.time = snap.time;
+  sim.matchElapsed = snap.matchElapsed;
+  sim.matchResult = snap.matchResult ? { ...snap.matchResult, winnerIds: [...snap.matchResult.winnerIds] } : null;
   sim.rng.setState(snap.rng);
   sim.ids.restore(snap.nextEntityId);
 

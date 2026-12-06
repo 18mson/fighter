@@ -4,6 +4,7 @@ import type { MissileOwner, MissileState, MissileTargetKind } from '../entities/
 import type { ProjectileState } from '../entities/ProjectileSystem';
 import type { WreckState } from '../entities/WreckSystem';
 import type { PlayerSnapshot, SimSnapshot } from '../sim/Snapshot';
+import type { MatchResult } from '../sim/GameMode';
 import type { AircraftState, Vector3 } from '../types';
 
 /**
@@ -11,7 +12,7 @@ import type { AircraftState, Vector3 } from '../types';
  * field names are not sent 20 times a second. `decodeSnapshot(encodeSnapshot(s))` equals `s`.
  * The order below IS the protocol: change it only together with PROTOCOL_VERSION.
  */
-export const PROTOCOL_VERSION = 1;
+export const PROTOCOL_VERSION = 4;
 
 type Num = number;
 export interface CompactSnapshot {
@@ -24,6 +25,28 @@ export interface CompactSnapshot {
   b: Num[][];
   m: Num[][];
   w: Num[][];
+  g: [Num, MatchResult | null];
+}
+
+export type CompactSnapshotDelta = {
+  v: number;
+  baseTick: number;
+  k: CompactSnapshot['k'];
+} & Partial<Pick<CompactSnapshot, 'p' | 'e' | 'b' | 'm' | 'w' | 'g'>>;
+
+export function encodeSnapshotDelta(previous: CompactSnapshot, current: CompactSnapshot): CompactSnapshotDelta {
+  const delta: CompactSnapshotDelta = { v: current.v, baseTick: previous.k[0], k: current.k };
+  for (const key of ['p', 'e', 'b', 'm', 'w', 'g'] as const) {
+    if (JSON.stringify(previous[key]) !== JSON.stringify(current[key])) delta[key] = current[key] as never;
+  }
+  return delta;
+}
+
+export function applySnapshotDelta(previous: CompactSnapshot, delta: CompactSnapshotDelta): CompactSnapshot {
+  if (delta.v !== PROTOCOL_VERSION || previous.k[0] !== delta.baseTick) {
+    throw new Error('Snapshot delta is missing its base state');
+  }
+  return { ...previous, ...delta, k: delta.k };
 }
 
 const bit = (b: boolean): number => (b ? 1 : 0);
@@ -66,6 +89,9 @@ function encodePlayer(p: PlayerSnapshot): unknown[] {
     p.progression.killsInLevel,
     p.progression.buffs,
     [i.count, i.minDistance, i.minTti, bit(i.inEvadeWindow), bit(i.ringVisible), i.ringProgress],
+    p.deaths,
+    p.respawnTimer,
+    p.invulnerabilityTimer,
   ];
 }
 
@@ -107,6 +133,9 @@ function decodePlayer(t: unknown[]): PlayerSnapshot {
     },
     cooldowns: { evade: c[0], emp: c[1], repair: c[2] },
     score: t[7] as number,
+    deaths: t[12] as number,
+    respawnTimer: t[13] as number,
+    invulnerabilityTimer: t[14] as number,
     progression: {
       level: t[8] as number,
       killsInLevel: t[9] as number,
@@ -146,6 +175,7 @@ export function encodeSnapshot(s: SimSnapshot): CompactSnapshot {
       ...vec(w.position), ...vec(w.velocity), w.yaw, w.pitch, w.roll, w.spinRoll, w.spinPitch,
       w.smokeTimer, bit(w.isEnemy),
     ]),
+    g: [s.matchElapsed, s.matchResult],
   };
 }
 
@@ -211,5 +241,7 @@ export function decodeSnapshot(c: CompactSnapshot): SimSnapshot {
     projectiles,
     missiles,
     wrecks,
+    matchElapsed: c.g[0],
+    matchResult: c.g[1],
   };
 }

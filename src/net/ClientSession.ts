@@ -1,5 +1,6 @@
 import { RESCUE_TIMELINE } from '../entities/EjectionSequence';
 import { stepAircraftPhysics, triggerBarrelRoll } from '../entities/AircraftPhysics';
+import { CANNON_COOLDOWN } from '../entities/ProjectileSystem';
 import type { BuffId } from '../core/RoguelikeManager';
 import type { GameMode } from '../sim/GameMode';
 import { intentToFlightInput, type InputIntent } from '../sim/InputIntent';
@@ -8,7 +9,7 @@ import type { PlayerSim } from '../sim/PlayerSim';
 import type { SimEvent } from '../sim/SimEvents';
 import { Simulation, type TerrainQuery } from '../sim/Simulation';
 import { applyPlayerSnapshot, applySnapshot, type SimSnapshot } from '../sim/Snapshot';
-import { decodeSnapshot, type CompactSnapshot } from './codec';
+import { applySnapshotDelta, decodeSnapshot, type CompactSnapshot, type CompactSnapshotDelta } from './codec';
 import { blendSnapshots } from './interpolate';
 import { wrapAngle } from '../utils/MathUtils';
 import type { NetEndpoint } from './NetTransport';
@@ -24,6 +25,7 @@ export interface ClientConfig {
   /** Remote objects are shown this far in the past so there is always a snapshot to blend toward. */
   interpolationDelayMs?: number;
   enemyCount?: number;
+  now?: () => number;
 }
 
 export interface ClientStats {
@@ -56,6 +58,11 @@ interface RenderCorrection {
 }
 
 const MAX_BUFFERED_SNAPSHOTS = 12;
+const MAX_INBOX_MESSAGES = 64;
+const MAX_DEFERRED_EVENTS = 256;
+const MAX_PENDING_INPUTS = 240;
+const POSITION_CORRECTION_RATE = 5;
+const ANGLE_CORRECTION_RATE = 7;
 
 /**
  * Remote side of a match. Keeps a replica Simulation that never runs gameplay logic:
@@ -75,21 +82,30 @@ export class ClientSession {
   private readonly localId: PlayerId;
   private readonly endpoint: NetEndpoint;
   private readonly terrain: TerrainQuery;
-  private readonly interpDelay: number;
+  private readonly now: () => number;
   private readonly inbox: TimedHostMessage[] = [];
+  private deferredEvents: SimEvent[] = [];
   private buffer: BufferedSnapshot[] = [];
+  private lastCompactSnapshot: CompactSnapshot | null = null;
   private pending: { seq: number; intent: InputIntent; dt: number }[] = [];
+  private predictedCannonShots: number[] = [];
   private seq = 0;
   private clock = 0;
   private pingTimer = 0;
+  private lastSnapshotReceivedAt = 0;
+  private interpolationJitterMs = 0;
+  private clockOffsetMs = 0;
+  private clockOffsetKnown = false;
+  private interpolationDelay: number;
   private readonly renderCorrection: RenderCorrection = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, roll: 0 };
 
   constructor(cfg: ClientConfig) {
     this.localId = cfg.playerId;
     this.endpoint = cfg.endpoint;
     this.terrain = cfg.terrain;
-    this.interpDelay = (cfg.interpolationDelayMs ?? 150) / 1000;
-    this.clock = performance.now() / 1000;
+    this.interpolationDelay = (cfg.interpolationDelayMs ?? 150) / 1000;
+    this.now = cfg.now ?? (() => performance.now() / 1000);
+    this.clock = this.now();
     this.sim = new Simulation({
       seed: cfg.seed,
       mode: cfg.mode,
@@ -97,9 +113,7 @@ export class ClientSession {
       enemyCount: cfg.enemyCount ?? 0, // the host decides; the replica resizes to match each snapshot
     });
     this.sim.addPlayer(cfg.name, undefined, cfg.playerId);
-    this.endpoint.onMessage((raw) =>
-      this.inbox.push({ message: raw as HostMessage, receivedAt: performance.now() / 1000 })
-    );
+    this.endpoint.onMessage((raw) => this.enqueueHostMessage(raw as HostMessage));
   }
 
   get local(): PlayerSim {
@@ -115,37 +129,57 @@ export class ClientSession {
 
   /** One client tick: returns the host events to present (sounds, particles, buff offers...). */
   step(dt: number, intent: InputIntent): SimEvent[] {
-    this.clock = performance.now() / 1000;
+    this.clock = this.now();
     const local = this.local;
     this.removeRenderCorrection(local);
-    const events: SimEvent[] = [];
-    const snapshotMessages: TimedHostMessage[] = [];
+    const events: SimEvent[] = this.deferredEvents;
+    this.deferredEvents = [];
     let latestSnapshot: { snap: SimSnapshot; ack: number } | null = null;
 
     for (const entry of this.inbox) {
       const msg = entry.message;
-      if (msg.t === 'snapshot') {
+      if (msg.t === 'snapshot' || msg.t === 'delta') {
         this.stats.snapshotsReceived += 1;
-        events.push(...msg.events);
-        snapshotMessages.push(entry);
-      } else if (msg.t === 'pong') this.stats.rttMs = (this.clock - msg.sentAt) * 1000;
+        events.push(...this.filterConfirmedLocalShots(msg.events));
+        this.updateSnapshotTiming(entry.receivedAt);
+        let compact: CompactSnapshot;
+        if (msg.t === 'snapshot') {
+          compact = msg.snap as CompactSnapshot;
+        } else {
+          try {
+            if (!this.lastCompactSnapshot) throw new Error('Missing snapshot baseline');
+            compact = applySnapshotDelta(this.lastCompactSnapshot, msg.snap as CompactSnapshotDelta);
+          } catch {
+            this.send({ t: 'resync' });
+            continue;
+          }
+        }
+        this.lastCompactSnapshot = compact;
+        const snap = decodeSnapshot(compact);
+        this.buffer.push({ hostTime: snap.time, receivedAt: entry.receivedAt, snap });
+        if (this.buffer.length > MAX_BUFFERED_SNAPSHOTS) this.buffer.shift();
+        latestSnapshot = { snap, ack: msg.ack };
+      } else if (msg.t === 'pong') {
+        const receivedAt = entry.receivedAt;
+        this.stats.rttMs = Math.max(0, (receivedAt - msg.sentAt) * 1000);
+        if (Number.isFinite(msg.hostTime)) {
+          this.clockOffsetMs = (msg.hostTime! - (msg.sentAt + receivedAt) * 0.5) * 1000;
+          this.clockOffsetKnown = true;
+        }
+      }
     }
     this.inbox.length = 0;
 
-    // Older snapshots in a burst add decode cost but are no longer useful for interpolation.
-    for (const { message, receivedAt } of snapshotMessages.slice(-2)) {
-      if (message.t !== 'snapshot') continue;
-      const snap = decodeSnapshot(message.snap as CompactSnapshot);
-      this.buffer.push({ hostTime: snap.time, receivedAt, snap });
-      if (this.buffer.length > MAX_BUFFERED_SNAPSHOTS) this.buffer.shift();
-      latestSnapshot = { snap, ack: message.ack };
-    }
     if (latestSnapshot) this.reconcileLocal(latestSnapshot.snap, latestSnapshot.ack);
 
     this.seq += 1;
     this.send({ t: 'input', seq: this.seq, intent });
     this.pending.push({ seq: this.seq, intent, dt });
-    this.predict(this.local, intent, dt, true);
+    if (this.pending.length > MAX_PENDING_INPUTS) this.pending.splice(0, this.pending.length - MAX_PENDING_INPUTS);
+    if (this.predict(this.local, intent, dt, true)) {
+      events.push({ type: 'cannonFired', ownerId: this.localId });
+      this.predictedCannonShots.push(this.clock + 0.8);
+    }
     this.stats.pendingInputs = this.pending.length;
 
     this.pingTimer -= dt;
@@ -164,6 +198,54 @@ export class ClientSession {
 
   private send(msg: ClientMessage): void {
     this.endpoint.send(msg);
+  }
+
+  private enqueueHostMessage(message: HostMessage): void {
+    this.inbox.push({ message, receivedAt: this.now() });
+    if (this.inbox.length <= MAX_INBOX_MESSAGES) return;
+    const removeCount = this.inbox.length - MAX_INBOX_MESSAGES;
+    for (const entry of this.inbox.slice(0, removeCount)) {
+      if (entry.message.t === 'snapshot') this.deferredEvents.push(...entry.message.events);
+    }
+    this.inbox.splice(0, removeCount);
+    if (this.deferredEvents.length > MAX_DEFERRED_EVENTS) {
+      this.deferredEvents.splice(0, this.deferredEvents.length - MAX_DEFERRED_EVENTS);
+    }
+  }
+
+  private filterConfirmedLocalShots(events: SimEvent[]): SimEvent[] {
+    while (this.predictedCannonShots.length && this.predictedCannonShots[0] < this.clock) {
+      this.predictedCannonShots.shift();
+    }
+    return events.filter((event) => {
+      if (event.type !== 'cannonFired' || event.ownerId !== this.localId || this.predictedCannonShots.length === 0) return true;
+      this.predictedCannonShots.shift();
+      return false;
+    });
+  }
+
+  private updateSnapshotTiming(receivedAt: number): void {
+    if (this.lastSnapshotReceivedAt > 0) {
+      const deviationMs = Math.abs((receivedAt - this.lastSnapshotReceivedAt) * 1000 - 1000 / 20);
+      this.interpolationJitterMs += (deviationMs - this.interpolationJitterMs) * 0.125;
+      const targetMs = Math.max(100, Math.min(250, 100 + this.interpolationJitterMs * 1.5));
+      this.interpolationDelay += (targetMs / 1000 - this.interpolationDelay) * 0.08;
+    }
+    this.lastSnapshotReceivedAt = receivedAt;
+  }
+
+  getNetworkQuality(): { rttMs: number; jitterMs: number; clockOffsetMs: number | null; quality: 'good' | 'fair' | 'poor' } {
+    const quality = this.stats.rttMs === 0
+      ? 'fair'
+      : this.stats.rttMs < 100 && this.interpolationJitterMs < 25
+      ? 'good'
+      : this.stats.rttMs < 180 && this.interpolationJitterMs < 60 ? 'fair' : 'poor';
+    return {
+      rttMs: this.stats.rttMs,
+      jitterMs: Math.round(this.interpolationJitterMs),
+      clockOffsetMs: this.clockOffsetKnown ? Math.round(this.clockOffsetMs) : null,
+      quality,
+    };
   }
 
   private reconcileLocal(snap: SimSnapshot, ack: number): void {
@@ -204,13 +286,14 @@ export class ClientSession {
   }
 
   private applyRenderCorrection(local: PlayerSim, dt: number): void {
-    const decay = Math.exp(-8 * dt);
-    this.renderCorrection.x *= decay;
-    this.renderCorrection.y *= decay;
-    this.renderCorrection.z *= decay;
-    this.renderCorrection.yaw *= decay;
-    this.renderCorrection.pitch *= decay;
-    this.renderCorrection.roll *= decay;
+    const positionDecay = Math.exp(-POSITION_CORRECTION_RATE * dt);
+    const angleDecay = Math.exp(-ANGLE_CORRECTION_RATE * dt);
+    this.renderCorrection.x *= positionDecay;
+    this.renderCorrection.y *= positionDecay;
+    this.renderCorrection.z *= positionDecay;
+    this.renderCorrection.yaw *= angleDecay;
+    this.renderCorrection.pitch *= angleDecay;
+    this.renderCorrection.roll *= angleDecay;
 
     local.state.position.x += this.renderCorrection.x;
     local.state.position.y += this.renderCorrection.y;
@@ -221,7 +304,7 @@ export class ClientSession {
   }
 
   /** Same flight code the host runs, so prediction and authority agree unless something external happens. */
-  private predict(local: PlayerSim, intent: InputIntent, dt: number, cosmetic: boolean): void {
+  private predict(local: PlayerSim, intent: InputIntent, dt: number, cosmetic: boolean): boolean {
     const w = local.weapons;
     const c = local.cooldowns;
     w.cannonCooldown = Math.max(0, w.cannonCooldown - dt);
@@ -234,10 +317,15 @@ export class ClientSession {
     if (local.ejection.isActive()) {
       // Keep the cutscene smooth between snapshots, but wait for the host to hand the jet back.
       if (local.ejection.getElapsed() + dt < RESCUE_TIMELINE.TOTAL) local.ejection.update(dt);
-      return;
+      return false;
     }
 
     const mods = local.progression.modifiers;
+    let firedCannon = false;
+    if (intent.fireCannon && w.cannonCooldown <= 0 && local.phase === 'alive') {
+      w.cannonCooldown = CANNON_COOLDOWN * mods.cannonCooldownMul;
+      firedCannon = cosmetic;
+    }
     stepAircraftPhysics(
       local.state,
       intentToFlightInput(intent),
@@ -251,6 +339,7 @@ export class ClientSession {
     if (intent.evade && c.evade <= 0 && triggerBarrelRoll(local.state, intent.yaw)) {
       c.evade = 1.6 * mods.evadeCooldownMul;
     }
+    return firedCannon;
   }
 
   private interpolateRemote(): void {
@@ -262,7 +351,7 @@ export class ClientSession {
     const hostSpan = newest.hostTime - rateBase.hostTime;
     const hostRate = receiveSpan > 0.005 ? Math.min(1.2, Math.max(0.8, hostSpan / receiveSpan)) : 1;
     const hostNow = newest.hostTime + (this.clock - newest.receivedAt) * hostRate;
-    const renderTime = hostNow - this.interpDelay;
+    const renderTime = hostNow - this.interpolationDelay;
 
     let a = buf[0];
     let b = buf[0];

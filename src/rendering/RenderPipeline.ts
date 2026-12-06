@@ -158,6 +158,7 @@ export class RenderPipeline {
       );
     }
     for (const other of scene.remotePlayers) {
+      if (other.phase === 'respawning') continue;
       if (other.ejection.isActive()) {
         other.ejection.collectRenderables(
           camera,
@@ -179,7 +180,10 @@ export class RenderPipeline {
           this.renderables,
           false,
           world.time,
-          depthBuf
+          depthBuf,
+          other.team === scene.localTeam
+            ? 'sepia(0.55) saturate(1.35) hue-rotate(125deg)'
+            : 'sepia(0.6) saturate(1.7) hue-rotate(345deg)'
         );
       }
     }

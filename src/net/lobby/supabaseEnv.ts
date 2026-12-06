@@ -30,4 +30,4 @@ export function readSupabaseEnv(env: Record<string, unknown>): SupabaseEnv | nul
 }
 
 export const SUPABASE_ENV_HELP =
-  'Room list is off: Supabase settings not found. Set VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY in .env.local (a NEXT_PUBLIC_ name only works if vite.config has envPrefix: ["VITE_", "NEXT_PUBLIC_"]), then restart npm run dev. Joining by code still works.';
+  'Room list is off: Supabase settings not found. Set VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY, or NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY, in .env.local. Restart the dev server after changing them. Joining by code still works.';

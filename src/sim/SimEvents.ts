@@ -17,8 +17,11 @@ export type SimEvent =
       damage: number;
       position: Vector3;
       fatal: boolean;
+      weapon: 'cannon' | 'missile';
     }
   | { type: 'playerCrashed'; playerId: PlayerId; position: Vector3; yaw: number; byAttacker: PlayerId }
+  | { type: 'playerRespawned'; playerId: PlayerId; position: Vector3 }
+  | { type: 'matchEnded'; winnerIds: PlayerId[]; winnerTeam: number | null; reason: 'killLimit' | 'time' | 'forfeit' }
   | { type: 'ejectionStarted'; playerId: PlayerId; position: Vector3; yaw: number }
   | { type: 'ejectionFinished'; playerId: PlayerId }
   | { type: 'explosion'; position: Vector3; size: number }

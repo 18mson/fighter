@@ -96,6 +96,8 @@ export class Game {
       getLoopStats: () => this.loop.getStats(),
       onChooseBuff: (id) => this.driver.chooseBuff(id),
       getNetStatus: () => this.driver.netStatus(),
+      getNetworkQuality: () => this.driver.getNetworkQuality?.() ?? null,
+      debugEnabled: import.meta.env.DEV,
     });
 
     this.world.update(harness.time ?? 0, local.state.position);

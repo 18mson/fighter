@@ -1,4 +1,5 @@
 import type { MatchDriver } from '../core/MatchDriver';
+import type { NetworkQuality } from '../core/MatchDriver';
 import type { BuffId } from '../core/RoguelikeManager';
 import type { GameMode } from '../sim/GameMode';
 import type { InputIntent } from '../sim/InputIntent';
@@ -38,11 +39,27 @@ export class OnlineHostDriver implements MatchDriver {
   private roomCode = '…';
   private disposed = false;
   private elapsed = 0;
+  private hiddenSince = 0;
+  private backgroundWarningUntil = 0;
+  private readonly resumeSlots = new Map<string, { playerId: number; active: boolean; expiresAt: number; timer?: ReturnType<typeof setTimeout> }>();
+  private readonly onVisibilityChange = (): void => {
+    if (typeof document === 'undefined') return;
+    if (document.hidden) {
+      this.hiddenSince = Date.now();
+    } else if (this.hiddenSince > 0) {
+      if (Date.now() - this.hiddenSince > 2500) this.backgroundWarningUntil = Date.now() + 10_000;
+      this.hiddenSince = 0;
+    }
+  };
 
   constructor(private readonly opts: OnlineHostOptions) {
     this.sim = new Simulation({ seed: opts.seed, mode: opts.mode, terrain: opts.terrain });
     this.sim.addPlayer(opts.name, undefined, this.localPlayerId);
-    this.host = new HostSession(this.sim);
+    this.host = new HostSession(this.sim, { reconnectGraceMs: 15_000 });
+    if (typeof document !== 'undefined') {
+      if (document.hidden) this.hiddenSince = Date.now();
+      document.addEventListener('visibilitychange', this.onVisibilityChange);
+    }
     void this.openRoom();
   }
 
@@ -59,7 +76,7 @@ export class OnlineHostDriver implements MatchDriver {
         const room = await createHostRoom(
           { iceServers: this.opts.iceServers, peerFactory: this.opts.peerFactory },
           {
-            onClient: (endpoint, info) => this.admit(endpoint, info.name),
+            onClient: (endpoint, info) => this.admit(endpoint, info.name, info.resumeToken),
             onError: (err) => this.opts.onError(err.message),
           }
         );
@@ -100,22 +117,50 @@ export class OnlineHostDriver implements MatchDriver {
     }
   }
 
-  private admit(endpoint: PeerEndpoint, name: string): void {
-    if (this.sim.players.size >= this.sim.mode.maxPlayers) {
+  private admit(endpoint: PeerEndpoint, name: string, suppliedToken?: string): void {
+    const resumeToken = suppliedToken ?? this.newResumeToken();
+    const slot = this.resumeSlots.get(resumeToken);
+    const canResume = !!slot && !slot.active && slot.expiresAt >= Date.now();
+    if (slot?.active) {
+      endpoint.send({ t: 'rejected', reason: 'This reconnect token is already active.' });
+      setTimeout(() => endpoint.close(), 300);
+      return;
+    }
+    if (!canResume && this.sim.players.size >= this.sim.mode.maxPlayers) {
       endpoint.send({ t: 'rejected', reason: 'The match is full.' });
       setTimeout(() => endpoint.close(), 300);
       return;
     }
-    let id = 2;
-    while (this.sim.players.has(id)) id++;
+    let id = canResume ? slot!.playerId : 2;
+    if (!canResume) while (this.sim.players.has(id)) id++;
+    if (slot?.timer) clearTimeout(slot.timer);
+    this.resumeSlots.set(resumeToken, { playerId: id, active: true, expiresAt: Number.POSITIVE_INFINITY });
     this.endpoints.add(endpoint);
-    this.host.acceptPeer(id, name, endpoint);
+    this.host.acceptPeer(id, name, endpoint, resumeToken);
     // Registered after acceptPeer so the pilot is already removed when we recount.
     endpoint.onClose(() => {
       this.endpoints.delete(endpoint);
-      this.lobbyLink?.setPlayerCount(this.sim.players.size);
+      const current = this.resumeSlots.get(resumeToken);
+      if (current?.playerId === id) {
+        current.active = false;
+        current.expiresAt = Date.now() + 15_000;
+        current.timer = setTimeout(() => {
+          if (current.active) return;
+          this.resumeSlots.delete(resumeToken);
+        }, 15_000);
+        (current.timer as ReturnType<typeof setTimeout> & { unref?: () => void }).unref?.();
+      }
+      this.lobbyLink?.setPlayerCount(this.endpoints.size + 1);
     });
-    this.lobbyLink?.setPlayerCount(this.sim.players.size);
+    this.lobbyLink?.setPlayerCount(this.endpoints.size + 1);
+  }
+
+  private newResumeToken(): string {
+    try {
+      return crypto.randomUUID().replace(/-/g, '');
+    } catch {
+      return Array.from({ length: 48 }, () => Math.floor(Math.random() * 16).toString(16)).join('');
+    }
   }
 
   step(dt: number, localIntent: InputIntent): SimEvent[] {
@@ -132,13 +177,24 @@ export class OnlineHostDriver implements MatchDriver {
     let bytes = 0;
     for (const e of this.endpoints) bytes += e.bytesSent;
     const kbps = this.elapsed > 0 ? bytes / this.elapsed / 1024 : 0;
-    return `HOST room ${this.roomCode} | ${this.endpoints.size} client(s) | up ${kbps.toFixed(0)} KB/s total`;
+    const background = typeof document !== 'undefined' && document.hidden;
+    const recentlyBackgrounded = Date.now() < this.backgroundWarningUntil;
+    return `HOST room ${this.roomCode} | ${this.endpoints.size} client(s) | up ${kbps.toFixed(0)} KB/s total${background || recentlyBackgrounded ? ' | BACKGROUND TAB: host may slow' : ''}`;
+  }
+
+  getNetworkQuality(): NetworkQuality {
+    const background = (typeof document !== 'undefined' && document.hidden) || Date.now() < this.backgroundWarningUntil;
+    return { rttMs: 0, jitterMs: 0, clockOffsetMs: null, quality: background ? 'background' : 'host' };
   }
 
   dispose(): void {
     this.disposed = true;
+    if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', this.onVisibilityChange);
     for (const e of this.endpoints) e.close();
     this.room?.destroy();
     void this.lobbyLink?.close();
+    this.host.dispose();
+    for (const slot of this.resumeSlots.values()) if (slot.timer) clearTimeout(slot.timer);
+    this.resumeSlots.clear();
   }
 }

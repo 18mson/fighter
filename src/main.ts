@@ -6,7 +6,7 @@ import { readSupabaseEnv, SUPABASE_ENV_HELP } from './net/lobby/supabaseEnv';
 import { OnlineClientDriver, modeFromWelcome } from './net/OnlineClientDriver';
 import { OnlineHostDriver } from './net/OnlineHostDriver';
 import { joinRoom } from './net/PeerRoom';
-import { GAME_MODES } from './sim/GameMode';
+import { GAME_MODES, type PvpRules } from './sim/GameMode';
 import { createBanner, showOnlineMenu } from './ui/OnlineMenu';
 import './style.css';
 
@@ -44,17 +44,18 @@ function startOffline(): void {
   game.start();
 }
 
-function startHost(kind: 'coop' | 'pvp', name: string): void {
+function startHost(kind: 'coop' | 'pvp', name: string, pvpRules?: PvpRules): void {
   const seed = Math.floor(Math.random() * 900000) + 100000;
+  const mode = kind === 'pvp' ? { ...GAME_MODES.pvp, pvpRules: pvpRules ?? GAME_MODES.pvp.pvpRules! } : GAME_MODES.coop;
   banner.info('Opening room…');
   game = new Game(canvas!, hud!, debug!, buff!, {
     seed,
-    mode: GAME_MODES[kind],
+    mode,
     localPlayerName: name,
     driverFactory: (terrain) =>
       new OnlineHostDriver({
         seed,
-        mode: GAME_MODES[kind],
+        mode,
         terrain,
         name,
         iceServers,
@@ -96,21 +97,23 @@ const menuHandlers = {
   join: (code: string, name: string) => void startJoin(code, name),
 };
 
-// Default behaviour is unchanged (straight into offline play). Opt in to online with:
-//   ?online=1            menu
+// The multiplayer menu is the landing screen. Query shortcuts remain available:
 //   ?host=coop|pvp       open a room immediately
 //   ?join=ABCDE          join a room immediately
 const hostParam = params.get('host');
 const joinParam = params.get('join');
-const wantsOnline = hostParam === 'coop' || hostParam === 'pvp' || !!joinParam || params.has('online');
 
 // Best effort: take the room out of the lobby list when the tab closes (otherwise it expires in ~1 minute).
 window.addEventListener('pagehide', () => game?.destroy());
 
 void (async () => {
-  if (wantsOnline) lobbyNote = await initLobby();
-  if (hostParam === 'coop' || hostParam === 'pvp') startHost(hostParam, 'Host');
+  if (hostParam === 'coop' || hostParam === 'pvp') {
+    lobbyNote = await initLobby();
+    startHost(hostParam, 'Host');
+  }
   else if (joinParam) void startJoin(joinParam, 'Pilot');
-  else if (params.has('online')) showOnlineMenu(menuHandlers, '', lobby, lobbyNote);
-  else startOffline();
+  else {
+    lobbyNote = await initLobby();
+    showOnlineMenu(menuHandlers, '', lobby, lobbyNote);
+  }
 })();

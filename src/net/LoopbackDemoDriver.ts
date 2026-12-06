@@ -47,6 +47,7 @@ export class LoopbackDemoDriver implements MatchDriver {
       mode: opts.mode,
       terrain: opts.terrain,
       endpoint: link.b,
+      now: () => this.network.now / 1000,
     });
   }
 

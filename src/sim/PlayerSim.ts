@@ -6,7 +6,7 @@ import type { AircraftState } from '../types';
 import type { EntityId, PlayerId } from './ids';
 import type { LockTargetKind } from './LockOn';
 
-export type PlayerPhase = 'alive' | 'ejecting';
+export type PlayerPhase = 'alive' | 'ejecting' | 'respawning';
 
 export interface PlayerWeapons {
   cannonCooldown: number;
@@ -44,6 +44,9 @@ export class PlayerSim {
   readonly cooldowns: PlayerCooldowns = { evade: 0, emp: 0, repair: 0 };
 
   score = 0;
+  deaths = 0;
+  respawnTimer = 0;
+  invulnerabilityTimer = 0;
   /** Seconds added to this pilot's evade window to cover their network delay (set by the host). */
   lagCompensation = 0;
   incoming: IncomingMissileStatus = EMPTY_INCOMING_STATUS;
@@ -61,7 +64,8 @@ export class PlayerSim {
   }
 
   get phase(): PlayerPhase {
-    return this.ejection.isActive() ? 'ejecting' : 'alive';
+    if (this.ejection.isActive()) return 'ejecting';
+    return this.respawnTimer > 0 ? 'respawning' : 'alive';
   }
 
   resetLock(): void {

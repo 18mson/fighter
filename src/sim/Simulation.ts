@@ -6,7 +6,7 @@ import { MissileSystem } from '../entities/MissileSystem';
 import { CANNON_COOLDOWN, ProjectileSystem } from '../entities/ProjectileSystem';
 import { WreckSystem } from '../entities/WreckSystem';
 import type { Vector3 } from '../types';
-import { GAME_MODES, type GameMode } from './GameMode';
+import { GAME_MODES, type GameMode, type MatchResult } from './GameMode';
 import { IdAllocator, NO_ID, type EntityId, type PlayerId } from './ids';
 import { intentToFlightInput, NEUTRAL_INTENT, type InputIntent } from './InputIntent';
 import { findLockCandidate, type LockTarget } from './LockOn';
@@ -45,12 +45,15 @@ export class Simulation {
 
   tick = 0;
   time = 0;
+  matchElapsed = 0;
+  matchResult: MatchResult | null = null;
 
   private readonly terrain: TerrainQuery;
   /** Enemy count follows the number of pilots unless a fixed count was requested (tests, replicas). */
   private readonly autoScaleEnemies: boolean;
   private events: SimEvent[] = [];
   private nextPlayerId = 1;
+  private matchStarted = false;
 
   constructor(opts: SimulationOptions) {
     this.seed = opts.seed >>> 0;
@@ -70,16 +73,23 @@ export class Simulation {
     const playerId = id ?? this.nextPlayerId;
     this.nextPlayerId = Math.max(this.nextPlayerId, playerId + 1);
     // Coop: everyone on team 0. PvP: every pilot is on their own team unless told otherwise.
-    const resolvedTeam = team ?? (this.mode.kind === 'pvp' ? playerId : 0);
+    const pvpRules = this.mode.pvpRules ?? GAME_MODES.pvp.pvpRules!;
+    const resolvedTeam = team ?? (this.mode.kind === 'pvp' ? (pvpRules.teams ? ((playerId - 1) % 2) + 1 : playerId) : 0);
     const player = new PlayerSim(playerId, name, resolvedTeam);
-    const leader = this.players.values().next().value as PlayerSim | undefined;
-    if (leader && !this.mode.playersHostile && this.time > 0.5) {
-      // Spawn joining coop wingmen behind and to the side of the leader so they immediately see the leader & enemies.
-      this.placeBehind(player, leader, this.players.size);
-    } else {
-      player.airframe.setProceduralStart(this.seed + 17 * this.players.size);
-    }
     this.players.set(playerId, player);
+    if (this.mode.kind === 'pvp') {
+      this.placePvpSpawn(player);
+      player.invulnerabilityTimer = 2;
+    } else {
+      const leader = this.players.values().next().value as PlayerSim | undefined;
+      const slot = this.players.size - 1;
+      if (leader && leader.id !== player.id && !this.mode.playersHostile && this.time > 0.5) {
+        // Spawn joining coop wingmen behind and to the side of the leader so they immediately see the leader & enemies.
+        this.placeBehind(player, leader, slot);
+      } else {
+        player.airframe.setProceduralStart(this.seed + 17 * slot);
+      }
+    }
     if (this.players.size === 1 && this.mode.enemiesEnabled) {
       this.enemies.spawnProcedural(player.state.position, player.state.yaw);
     }
@@ -92,6 +102,92 @@ export class Simulation {
     this.players.delete(id);
     this.rescaleEnemies();
     this.refreshEnemyLevel();
+    if (this.mode.kind === 'pvp' && this.matchStarted && !this.matchResult) this.checkForfeit();
+  }
+
+  private placePvpSpawn(player: PlayerSim): void {
+    const slots = this.mode.maxPlayers;
+    let spawn = { x: 0, y: 0, z: 120, yaw: 0 };
+    for (let attempt = 0; attempt < slots * 3; attempt++) {
+      const angle = (Math.PI * 2 * (((player.id - 1 + attempt) % slots) / slots)) + (this.seed % 360) * Math.PI / 180;
+      const radius = 900 + Math.floor(attempt / slots) * 180;
+      const x = Math.sin(angle) * radius;
+      const y = Math.cos(angle) * radius;
+      const ground = this.terrain.getGroundHeightAt(x, y);
+      const z = Math.max(120, ground + 100);
+      const clear = [...this.players.values()].every((other) => {
+        if (other.id === player.id || other.phase !== 'alive') return true;
+        return Math.hypot(other.state.position.x - x, other.state.position.y - y, other.state.position.z - z) >= 450;
+      });
+      spawn = { x, y, z, yaw: angle + Math.PI / 2 };
+      if (clear) break;
+    }
+    player.airframe.setProceduralStart(this.seed + player.id * 97 + this.tick);
+    player.state.position = { x: spawn.x, y: spawn.y, z: spawn.z };
+    player.state.yaw = spawn.yaw;
+    player.state.pitch = 0;
+    player.state.roll = 0;
+    player.state.velocity = { x: Math.sin(spawn.yaw) * player.state.speed, y: Math.cos(spawn.yaw) * player.state.speed, z: 0 };
+    player.state.altitudeAboveGround = spawn.z - this.terrain.getGroundHeightAt(spawn.x, spawn.y);
+  }
+
+  private respawnPvpPlayer(player: PlayerSim): void {
+    this.placePvpSpawn(player);
+    player.state.health = player.progression.modifiers.maxHealth;
+    player.respawnTimer = 0;
+    player.invulnerabilityTimer = 2.5;
+    player.cooldowns.evade = 0;
+    player.cooldowns.emp = 0;
+    player.cooldowns.repair = 0;
+    player.weapons.cannonCooldown = 0.5;
+    player.weapons.missileCooldown = 1.5;
+    player.weapons.rearMissileCooldown = 0.5;
+    player.resetLock();
+    this.events.push({ type: 'playerRespawned', playerId: player.id, position: { ...player.state.position } });
+  }
+
+  private checkForfeit(): void {
+    const players = [...this.players.values()];
+    const teams = this.mode.pvpRules?.teams ?? false;
+    const groups = new Map<number, PlayerSim[]>();
+    for (const player of players) {
+      const key = teams ? player.team : player.id;
+      groups.set(key, [...(groups.get(key) ?? []), player]);
+    }
+    if (groups.size <= 1) {
+      const [team, winners] = groups.entries().next().value ?? [null, []];
+      this.finishMatch(winners.map((p) => p.id), teams ? team : null, 'forfeit');
+    }
+  }
+
+  private finishMatch(winnerIds: PlayerId[], winnerTeam: number | null, reason: MatchResult['reason']): void {
+    if (this.matchResult) return;
+    this.matchResult = { winnerIds, winnerTeam, reason };
+    this.events.push({ type: 'matchEnded', ...this.matchResult });
+  }
+
+  private checkMatchEnd(): void {
+    if (this.mode.kind !== 'pvp' || !this.matchStarted || this.matchResult) return;
+    const rules = this.mode.pvpRules ?? GAME_MODES.pvp.pvpRules!;
+    const players = [...this.players.values()];
+    const groups = new Map<number, PlayerSim[]>();
+    for (const player of players) {
+      const key = rules.teams ? player.team : player.id;
+      groups.set(key, [...(groups.get(key) ?? []), player]);
+    }
+    const scores = [...groups.entries()].map(([key, members]) => ({
+      key,
+      members,
+      kills: members.reduce((sum, player) => sum + player.score, 0),
+    }));
+    const highest = Math.max(0, ...scores.map((entry) => entry.kills));
+    if (rules.limit === 'kills' && highest >= rules.killLimit) {
+      const winners = scores.filter((entry) => entry.kills === highest);
+      this.finishMatch(winners.flatMap((entry) => entry.members.map((player) => player.id)), rules.teams && winners.length === 1 ? winners[0].key : null, 'killLimit');
+    } else if (rules.limit === 'time' && this.matchElapsed >= rules.timeLimitSeconds) {
+      const winners = scores.filter((entry) => entry.kills === highest);
+      this.finishMatch(winners.flatMap((entry) => entry.members.map((player) => player.id)), rules.teams && winners.length === 1 ? winners[0].key : null, 'time');
+    }
   }
 
   /** Puts `player` in formation behind and beside `leader` (slot picks the side and distance). */
@@ -134,6 +230,17 @@ export class Simulation {
   step(dt: number, intents: ReadonlyMap<PlayerId, InputIntent>): SimEvent[] {
     this.events = [];
 
+    if (this.matchResult) {
+      this.tick += 1;
+      this.time += dt;
+      return this.events;
+    }
+    if (this.mode.kind === 'pvp' && this.players.size >= 2 && !this.matchStarted) {
+      this.matchStarted = true;
+      for (const player of this.players.values()) player.invulnerabilityTimer = Math.max(player.invulnerabilityTimer, 2);
+    }
+    if (this.mode.kind === 'pvp' && this.matchStarted) this.matchElapsed += dt;
+
     for (const player of this.players.values()) {
       this.stepPlayer(player, intents.get(player.id) ?? NEUTRAL_INTENT, dt);
     }
@@ -168,7 +275,7 @@ export class Simulation {
       onPlayerHit: (playerId, ownerId, pos) => {
         const target = this.players.get(playerId);
         if (!target || target.phase !== 'alive') return;
-        this.damagePlayer(target, this.mode.missileDamage, ownerId, pos);
+        this.damagePlayer(target, this.mode.missileDamage, ownerId, pos, 'missile');
       },
     });
 
@@ -194,6 +301,7 @@ export class Simulation {
 
     this.tick += 1;
     this.time += dt;
+    this.checkMatchEnd();
     return this.events;
   }
 
@@ -202,6 +310,12 @@ export class Simulation {
   private stepPlayer(p: PlayerSim, intent: InputIntent, dt: number): void {
     const w = p.weapons;
     const c = p.cooldowns;
+    if (p.respawnTimer > 0) {
+      p.respawnTimer = p.respawnTimer <= dt + 1e-6 ? 0 : p.respawnTimer - dt;
+      if (p.respawnTimer === 0 && this.mode.kind === 'pvp') this.respawnPvpPlayer(p);
+      return;
+    }
+    p.invulnerabilityTimer = Math.max(0, p.invulnerabilityTimer - dt);
     w.missileCooldown = Math.max(0, w.missileCooldown - dt);
     w.rearMissileCooldown = Math.max(0, w.rearMissileCooldown - dt);
     c.emp = Math.max(0, c.emp - dt);
@@ -374,14 +488,15 @@ export class Simulation {
         const dz = b.position.z - target.state.position.z;
         if (dx * dx + dy * dy + dz * dz <= PLAYER_CANNON_HIT_RADIUS_SQ) {
           b.active = false;
-          this.damagePlayer(target, this.mode.cannonDamage, b.ownerId, { ...b.position });
+          this.damagePlayer(target, this.mode.cannonDamage, b.ownerId, { ...b.position }, 'cannon');
           if (target.phase !== 'alive') break;
         }
       }
     }
   }
 
-  private damagePlayer(target: PlayerSim, damage: number, attackerId: PlayerId, pos: Vector3): void {
+  private damagePlayer(target: PlayerSim, damage: number, attackerId: PlayerId, pos: Vector3, weapon: 'cannon' | 'missile'): void {
+    if (target.phase !== 'alive' || target.invulnerabilityTimer > 0) return;
     const fatal = target.state.health <= damage;
     this.events.push({
       type: 'playerHit',
@@ -390,6 +505,7 @@ export class Simulation {
       damage,
       position: { ...pos },
       fatal,
+      weapon,
     });
     if (!fatal) {
       target.state.health = Math.max(0, target.state.health - damage);
@@ -397,7 +513,9 @@ export class Simulation {
       return;
     }
     const attacker = this.players.get(attackerId);
-    if (attacker && attacker.id !== target.id) attacker.score += 1;
+    if (attacker && attacker.id !== target.id && (this.mode.friendlyFire || attacker.team !== target.team)) {
+      attacker.score += 1;
+    }
     this.crashPlayer(target, attackerId);
   }
 
@@ -434,6 +552,16 @@ export class Simulation {
   private crashPlayer(p: PlayerSim, attackerId: PlayerId): void {
     const state = p.state;
     state.health = 0;
+    if (this.mode.kind === 'pvp') {
+      p.deaths += 1;
+      p.respawnTimer = 3;
+      p.invulnerabilityTimer = 0;
+      p.resetLock();
+      this.events.push({ type: 'explosion', position: { ...state.position }, size: 34 });
+      this.events.push({ type: 'playerCrashed', playerId: p.id, position: { ...state.position }, yaw: state.yaw, byAttacker: attackerId });
+      this.events.push({ type: 'spark', position: { x: state.position.x, y: state.position.y, z: state.position.z + 6 }, count: 16 });
+      return;
+    }
     p.score = 0;
     p.progression.resetRun();
     p.pendingBuffs = null;

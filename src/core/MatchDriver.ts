@@ -4,6 +4,13 @@ import type { PlayerId } from '../sim/ids';
 import type { SimEvent } from '../sim/SimEvents';
 import type { Simulation } from '../sim/Simulation';
 
+export interface NetworkQuality {
+  rttMs: number;
+  jitterMs: number;
+  clockOffsetMs: number | null;
+  quality: 'good' | 'fair' | 'poor' | 'host' | 'background';
+}
+
 /**
  * Where the match state comes from. The Game only talks to this interface, so offline play,
  * the in-tab loopback demo and (later) a real PeerJS client all plug in the same way.
@@ -18,6 +25,7 @@ export interface MatchDriver {
   chooseBuff(id: BuffId): void;
   /** One-line status for the debug panel, or null when offline. */
   netStatus(): string | null;
+  getNetworkQuality?(): NetworkQuality | null;
   /** Release sockets/peers. Called when the game is destroyed. */
   dispose?(): void;
 }

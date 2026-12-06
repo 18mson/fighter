@@ -161,7 +161,8 @@ export class Aircraft {
     out: RenderableItem[],
     debugMode = false,
     timeSec = 0,
-    depthBuffer?: Float32Array
+    depthBuffer?: Float32Array,
+    tintFilter?: string
   ): void {
     const { width, height } = getProjectionViewport();
     const opts = { width, height };
@@ -254,6 +255,10 @@ export class Aircraft {
     out.push({
       depth: proj.depth,
       draw: (ctx) => {
+        if (tintFilter) {
+          ctx.save();
+          ctx.filter = tintFilter;
+        }
         spriteRenderer.render(ctx, {
           screenX: proj.screenX,
           screenY: proj.screenY,
@@ -267,6 +272,7 @@ export class Aircraft {
           flameLevel: this.state.isBoosting ? 2 : 1,
           flameTime: timeSec,
         });
+        if (tintFilter) ctx.restore();
       },
     });
   }

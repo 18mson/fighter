@@ -1,6 +1,7 @@
 import type { MatchDriver } from '../core/MatchDriver';
+import type { NetworkQuality } from '../core/MatchDriver';
 import type { BuffId } from '../core/RoguelikeManager';
-import { GAME_MODES, type GameMode, type GameModeKind } from '../sim/GameMode';
+import { GAME_MODES, type GameMode, type GameModeKind, type PvpRules } from '../sim/GameMode';
 import type { InputIntent } from '../sim/InputIntent';
 import type { Simulation, TerrainQuery } from '../sim/Simulation';
 import type { SimEvent } from '../sim/SimEvents';
@@ -10,10 +11,10 @@ import type { JoinedRoom } from './PeerRoom';
 
 const STALL_TICKS = 90; // 1.5 s without a snapshot
 
-export function modeFromWelcome(kind: string): GameMode {
+export function modeFromWelcome(kind: string, pvpRules?: PvpRules): GameMode {
   const mode = GAME_MODES[kind as GameModeKind];
   if (!mode || mode.kind === 'single') throw new Error(`Host sent an unknown game mode: ${kind}`);
-  return mode;
+  return kind === 'pvp' && pvpRules ? { ...mode, pvpRules } : mode;
 }
 
 export function assertCompatible(welcome: JoinedRoom['welcome']): void {
@@ -44,7 +45,7 @@ export class OnlineClientDriver implements MatchDriver {
       playerId: joined.welcome.playerId,
       name: opts.name,
       seed: joined.welcome.seed,
-      mode: modeFromWelcome(joined.welcome.mode),
+      mode: modeFromWelcome(joined.welcome.mode, joined.welcome.pvpRules),
       terrain: opts.terrain,
       endpoint: joined.endpoint,
     });
@@ -83,6 +84,10 @@ export class OnlineClientDriver implements MatchDriver {
       `CLIENT rtt ${s.rttMs.toFixed(0)}ms | corr ${s.lastCorrection.toFixed(1)} (max ${s.maxCorrection.toFixed(1)}) | ` +
       `pending ${s.pendingInputs} | down ${kbps.toFixed(0)} KB/s${stalled}`
     );
+  }
+
+  getNetworkQuality(): NetworkQuality {
+    return this.client.getNetworkQuality();
   }
 
   dispose(): void {

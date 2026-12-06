@@ -41,7 +41,7 @@ export interface HostRoom {
 
 export interface HostRoomHandlers {
   /** A client finished connecting. Call `HostSession.acceptPeer` (or reject by closing). */
-  onClient(endpoint: PeerEndpoint, info: { name: string }): void;
+  onClient(endpoint: PeerEndpoint, info: { name: string; resumeToken?: string }): void;
   onError(err: Error): void;
 }
 
@@ -69,9 +69,14 @@ export async function createHostRoom(opts: RoomOptions, handlers: HostRoomHandle
     }
     peer.on('connection', (c) => {
       const conn = c as IncomingConnection;
-      const meta = (conn.metadata ?? {}) as { name?: string };
+      const meta = (conn.metadata ?? {}) as { name?: string; resumeToken?: unknown };
       const endpoint = new PeerEndpoint(conn);
-      handlers.onClient(endpoint, { name: String(meta.name ?? 'Pilot').slice(0, 16) });
+      handlers.onClient(endpoint, {
+        name: String(meta.name ?? 'Pilot').slice(0, 16),
+        resumeToken: typeof meta.resumeToken === 'string' && /^[a-zA-Z0-9_-]{16,80}$/.test(meta.resumeToken)
+          ? meta.resumeToken
+          : undefined,
+      });
     });
     peer.on('error', (e) => handlers.onError(e as Error));
     return { code, peerId, destroy: () => peer.destroy() };
@@ -93,6 +98,23 @@ export interface JoinOptions extends RoomOptions {
   code: string;
   name: string;
   timeoutMs?: number;
+  resumeToken?: string;
+}
+
+function getResumeToken(code: string, supplied?: string): string {
+  if (supplied && /^[a-zA-Z0-9_-]{16,80}$/.test(supplied)) return supplied;
+  const key = `fighter.resume.${code.trim().toUpperCase()}`;
+  try {
+    const existing = sessionStorage.getItem(key);
+    if (existing && /^[a-zA-Z0-9_-]{16,80}$/.test(existing)) return existing;
+    const bytes = new Uint8Array(24);
+    crypto.getRandomValues(bytes);
+    const token = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+    sessionStorage.setItem(key, token);
+    return token;
+  } catch {
+    return Array.from({ length: 48 }, () => Math.floor(Math.random() * 16).toString(16)).join('');
+  }
 }
 
 export async function joinRoom(opts: JoinOptions): Promise<JoinedRoom> {
@@ -111,10 +133,11 @@ export async function joinRoom(opts: JoinOptions): Promise<JoinedRoom> {
   });
   if (opened) return fail(new Error(`Could not reach the matchmaking server: ${opened.message}`));
 
+  const resumeToken = getResumeToken(opts.code, opts.resumeToken);
   const conn = peer.connect(roomCodeToPeerId(opts.code), {
     reliable: true,
     serialization: 'json',
-    metadata: { name: opts.name },
+    metadata: { name: opts.name, resumeToken },
   });
   const endpoint = new PeerEndpoint(conn);
 
@@ -144,6 +167,9 @@ export async function joinRoom(opts: JoinOptions): Promise<JoinedRoom> {
   if (outcome instanceof Error) {
     endpoint.close();
     return fail(outcome);
+  }
+  if (outcome.resumeToken && outcome.resumeToken !== resumeToken) {
+    try { sessionStorage.setItem(`fighter.resume.${opts.code.trim().toUpperCase()}`, outcome.resumeToken); } catch { /* Storage may be disabled. */ }
   }
   return { endpoint, welcome: outcome, destroy: () => peer.destroy() };
 }

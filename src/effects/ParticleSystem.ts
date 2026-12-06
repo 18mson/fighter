@@ -16,6 +16,7 @@ const MAX_PARTICLES = 240;
 export class ParticleSystem {
   private readonly pool: Particle[] = [];
   private emitTimer = 0;
+  private readonly remoteExhaustTimers = new Map<number, number>();
 
   constructor() {
     for (let i = 0; i < MAX_PARTICLES; i++) {
@@ -116,6 +117,59 @@ export class ParticleSystem {
       2.6,
       Math.random() > 0.45 ? '#e2e8f0' : '#bae6fd'
     );
+  }
+
+  updateRemoteExhaust(playerId: number, aircraft: AircraftState, dt: number): void {
+    if (aircraft.health <= 0) return;
+    const interval = aircraft.isBoosting ? 0.035 : 0.075;
+    const timer = (this.remoteExhaustTimers.get(playerId) ?? 0) + dt;
+    if (timer < interval) {
+      this.remoteExhaustTimers.set(playerId, timer);
+      return;
+    }
+    this.remoteExhaustTimers.set(playerId, timer % interval);
+
+    const sinYaw = Math.sin(aircraft.yaw);
+    const cosYaw = Math.cos(aircraft.yaw);
+    const cosPitch = Math.cos(aircraft.pitch);
+    const sinPitch = Math.sin(aircraft.pitch);
+    const fwdX = sinYaw * cosPitch;
+    const fwdY = cosYaw * cosPitch;
+    const fwdZ = sinPitch;
+    const position = {
+      x: aircraft.position.x - fwdX * 16,
+      y: aircraft.position.y - fwdY * 16,
+      z: aircraft.position.z - fwdZ * 16 + 2,
+    };
+    this.spawn(
+      position,
+      {
+        x: -fwdX * (aircraft.isBoosting ? 20 : 10) + (Math.random() - 0.5) * 5,
+        y: -fwdY * (aircraft.isBoosting ? 20 : 10) + (Math.random() - 0.5) * 5,
+        z: -fwdZ * 12 + (Math.random() - 0.5) * 4,
+      },
+      aircraft.isBoosting ? 0.24 : 0.15,
+      aircraft.isBoosting ? 2.8 : 1.7,
+      aircraft.isBoosting ? '#fbbf24' : '#cbd5e1'
+    );
+  }
+
+  emitMuzzleFlash(position: Vector3, yaw: number, pitch: number): void {
+    const cosPitch = Math.cos(pitch);
+    const flash = {
+      x: position.x + Math.sin(yaw) * cosPitch * 20,
+      y: position.y + Math.cos(yaw) * cosPitch * 20,
+      z: position.z + Math.sin(pitch) * 20,
+    };
+    for (let i = 0; i < 4; i++) {
+      this.spawn(
+        { ...flash },
+        { x: (Math.random() - 0.5) * 10, y: (Math.random() - 0.5) * 10, z: (Math.random() - 0.5) * 8 },
+        0.07,
+        3.5,
+        i % 2 === 0 ? '#fef08a' : '#fb923c'
+      );
+    }
   }
 
   private spawn(

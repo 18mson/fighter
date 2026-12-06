@@ -1,10 +1,11 @@
-import { SoundEngine } from '../audio/SoundEngine';
+import { SoundEngine, type SpatialAudio } from '../audio/SoundEngine';
 import { CameraController } from '../camera/CameraController';
 import { RescueCamera } from '../camera/RescueCamera';
 import type { InputManager } from '../core/InputManager';
 import type { BuffId } from '../core/RoguelikeManager';
 import { type QualityPreset } from '../core/GameConfig';
 import type { LoopStats } from '../core/GameLoop';
+import type { NetworkQuality } from '../core/MatchDriver';
 import { ParticleSystem } from '../effects/ParticleSystem';
 import { CanvasRenderer } from '../engine/CanvasRenderer';
 import { SpriteStackRenderer } from '../engine/SpriteStack';
@@ -20,7 +21,7 @@ import { DebugPanel } from '../ui/DebugPanel';
 import { HUD, type EvadeFeedback } from '../ui/HUD';
 import { MobileControls } from '../ui/MobileControls';
 import { saveSettings, type GameSettings } from '../ui/SettingsPanel';
-import { expLerp } from '../utils/MathUtils';
+import { expLerp, radToDeg, wrapAngle } from '../utils/MathUtils';
 import type { Vector3 } from '../types';
 import type { World } from '../world/World';
 import { EnemyView } from './EnemyView';
@@ -41,6 +42,8 @@ export interface PresenterDeps {
   onChooseBuff: (id: BuffId) => void;
   /** Optional one-line network status for the debug panel. */
   getNetStatus?: () => string | null;
+  getNetworkQuality?: () => NetworkQuality | null;
+  debugEnabled?: boolean;
 }
 
 /**
@@ -75,6 +78,9 @@ export class Presenter {
   private departureVaporTimer = 0;
   private evadeFeedback: EvadeFeedback = 'none';
   private evadeFeedbackTimer = 0;
+  private hitMarkerTimer = 0;
+  private damageDirectionTimer = 0;
+  private damageDirectionDegrees = 0;
   private lastLocalPos: Vector3 | null = null;
   private ringSmooth = 0;
   private warningBeepTimer = 0;
@@ -163,9 +169,10 @@ export class Presenter {
 
   handleUiKeys(input: InputManager): void {
     if (input.wasJustPressed('KeyC')) this.camera.cycleMode();
-    if (input.wasJustPressed('F1') || input.wasJustPressed('Backquote')) this.debugPanel.toggle();
-    if (input.wasJustPressed('KeyG')) this.showGrid = !this.showGrid;
-    if (input.wasJustPressed('KeyV')) this.showSliceDebug = !this.showSliceDebug;
+    const debugEnabled = this.deps.debugEnabled ?? import.meta.env.DEV;
+    if (debugEnabled && (input.wasJustPressed('F1') || input.wasJustPressed('Backquote'))) this.debugPanel.toggle();
+    if (debugEnabled && input.wasJustPressed('KeyG')) this.showGrid = !this.showGrid;
+    if (debugEnabled && input.wasJustPressed('KeyV')) this.showSliceDebug = !this.showSliceDebug;
     if (input.wasJustPressed('KeyM')) input.toggleMouseSteer();
     if (input.wasJustPressed('KeyN')) {
       this.settings.muted = this.sound.toggleMute();
@@ -222,6 +229,8 @@ export class Presenter {
       this.evadeFeedbackTimer = Math.max(0, this.evadeFeedbackTimer - dt);
       if (this.evadeFeedbackTimer === 0) this.evadeFeedback = 'none';
     }
+    this.hitMarkerTimer = Math.max(0, this.hitMarkerTimer - dt);
+    this.damageDirectionTimer = Math.max(0, this.damageDirectionTimer - dt);
 
     if (ejecting) {
       this.rescueCamera.updateTimeline(
@@ -254,6 +263,11 @@ export class Presenter {
       // Keep existing explosion particles alive without emitting player engine exhaust
       this.particles.update({ ...local.state, position: { x: 999999, y: 999999, z: 999 } }, dt, 0);
     }
+    for (const pilot of this.sim.players.values()) {
+      if (pilot.id !== this.localId && pilot.phase === 'alive') {
+        this.particles.updateRemoteExhaust(pilot.id, pilot.state, dt);
+      }
+    }
     this.camera.update(local.state, dt);
     this.sound.update(local.state, ejecting);
   }
@@ -283,18 +297,33 @@ export class Presenter {
     }
   }
 
+  private spatialAudio(position: Vector3): SpatialAudio {
+    const listener = this.camera.getState();
+    const dx = position.x - listener.position.x;
+    const dy = position.y - listener.position.y;
+    const dz = position.z - listener.position.z;
+    const bearing = Math.atan2(dx, dy);
+    return { distance: Math.hypot(dx, dy, dz), pan: Math.sin(wrapAngle(bearing - listener.yaw)) };
+  }
+
   private handleEvent(ev: SimEvent): void {
     const mine = (id: PlayerId): boolean => id === this.localId;
     switch (ev.type) {
       case 'cannonFired':
-        if (mine(ev.ownerId)) this.sound.playShoot();
+        {
+          const shooter = this.sim.getPlayer(ev.ownerId);
+          if (shooter) {
+            this.particles.emitMuzzleFlash(shooter.state.position, shooter.state.yaw, shooter.state.pitch);
+            this.sound.playShoot(mine(ev.ownerId) ? undefined : this.spatialAudio(shooter.state.position));
+          }
+        }
         break;
       case 'missileLaunched':
-        this.sound.playMissileLaunch();
+        this.sound.playMissileLaunch(!ev.enemy && !mine(ev.ownerId) ? this.spatialAudio(ev.position) : undefined);
         break;
       case 'explosion':
         this.particles.emitExplosion(ev.position, ev.size);
-        this.sound.playExplosion();
+        if (ev.size !== 18 && ev.size !== 34) this.sound.playExplosion();
         break;
       case 'spark':
         this.particles.emitSpark(ev.position, ev.count);
@@ -331,9 +360,26 @@ export class Presenter {
         this.sound.playExplosion();
         break;
       case 'playerHit':
-        if (mine(ev.playerId) && !ev.fatal) this.shakeIntensity = 4.5;
+        if (!ev.fatal && ev.weapon === 'missile') {
+          const victim = this.sim.getPlayer(ev.playerId);
+          const impactPosition = victim?.state.position ?? ev.position;
+          this.sound.playExplosion(ev.playerId === this.localId ? undefined : this.spatialAudio(impactPosition));
+        }
+        if (mine(ev.attackerId) && ev.playerId !== this.localId) this.hitMarkerTimer = 0.32;
+        if (mine(ev.playerId)) {
+          if (!ev.fatal) this.shakeIntensity = 4.5;
+          const attacker = this.sim.getPlayer(ev.attackerId);
+          if (attacker) {
+            const dx = attacker.state.position.x - this.local.state.position.x;
+            const dy = attacker.state.position.y - this.local.state.position.y;
+            const bearing = Math.atan2(dx, dy);
+            this.damageDirectionDegrees = radToDeg(wrapAngle(bearing - this.camera.getState().yaw));
+            this.damageDirectionTimer = 0.7;
+          }
+        }
         break;
       case 'playerCrashed':
+        this.sound.playExplosion(ev.playerId === this.localId ? undefined : this.spatialAudio(ev.position));
         if (mine(ev.playerId)) this.shakeIntensity = 6.5;
         break;
       case 'ejectionStarted':
@@ -413,6 +459,30 @@ export class Presenter {
       incoming: local.incoming ?? EMPTY_INCOMING_STATUS,
       evadeFeedback: this.evadeFeedback,
       evadeReady,
+      pvp: this.sim.mode.kind === 'pvp'
+        ? {
+            localPlayerId: this.localId,
+            elapsed: this.sim.matchElapsed,
+            limit: this.sim.mode.pvpRules?.limit ?? 'kills',
+            timeLimitSeconds: this.sim.mode.pvpRules?.timeLimitSeconds ?? 300,
+            killLimit: this.sim.mode.pvpRules?.killLimit ?? 10,
+            result: this.sim.matchResult,
+            players: [...this.sim.players.values()].map((p) => ({
+              id: p.id,
+              name: p.name,
+              team: p.team,
+              kills: p.score,
+              deaths: p.deaths,
+              phase: p.phase,
+              respawnTimer: p.respawnTimer,
+              invulnerabilityTimer: p.invulnerabilityTimer,
+            })),
+          }
+        : null,
+      hitMarker: this.hitMarkerTimer > 0,
+      damageDirectionDegrees: this.damageDirectionTimer > 0 ? this.damageDirectionDegrees : null,
+      networkQuality: this.deps.getNetworkQuality?.() ?? null,
+      debugEnabled: this.deps.debugEnabled ?? import.meta.env.DEV,
     });
 
     this.mobileControls?.update({

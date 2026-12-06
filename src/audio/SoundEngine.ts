@@ -1,5 +1,10 @@
 import type { AircraftState } from '../types';
 
+export interface SpatialAudio {
+  distance: number;
+  pan: number;
+}
+
 export class SoundEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
@@ -7,6 +12,7 @@ export class SoundEngine {
   private engineGain: GainNode | null = null;
   private windGain: GainNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
+  private effects = new Map<string, AudioBuffer>();
   private muted = false;
 
   unlock(): void {
@@ -24,6 +30,9 @@ export class SoundEngine {
     this.masterGain = this.ctx.createGain();
     this.masterGain.gain.value = this.muted ? 0 : 0.35;
     this.masterGain.connect(this.ctx.destination);
+    void this.loadEffect('laser', '/audio/laser-fire.mp3');
+    void this.loadEffect('rocket', '/audio/rocket-launch.mp3');
+    void this.loadEffect('impact', '/audio/aircraft-impact.mp3');
 
     // Create reusable white noise buffer
     const sampleRate = this.ctx.sampleRate;
@@ -57,6 +66,34 @@ export class SoundEngine {
     windSource.start();
   }
 
+  private async loadEffect(name: string, url: string): Promise<void> {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    try {
+      const response = await fetch(url);
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const buffer = await ctx.decodeAudioData(await response.arrayBuffer());
+      if (this.ctx === ctx) this.effects.set(name, buffer);
+    } catch (err) {
+      console.warn(`Failed to load ${name} audio:`, err);
+    }
+  }
+
+  private playEffect(name: string, spatial?: SpatialAudio, volume = 1, playbackRate = 1): boolean {
+    if (!this.ctx || !this.masterGain || this.muted) return false;
+    const buffer = this.effects.get(name);
+    if (!buffer) return false;
+    const source = this.ctx.createBufferSource();
+    const gain = this.ctx.createGain();
+    source.buffer = buffer;
+    source.playbackRate.value = playbackRate;
+    gain.gain.value = volume;
+    source.connect(gain);
+    this.connectOneShot(gain, spatial);
+    source.start();
+    return true;
+  }
+
   private async loadEngineAudio(url: string): Promise<void> {
     if (!this.ctx || !this.engineGain) return;
     try {
@@ -74,6 +111,21 @@ export class SoundEngine {
     } catch (err) {
       console.warn('Failed to load engine audio:', err);
     }
+  }
+
+  private connectOneShot(gain: GainNode, spatial?: SpatialAudio): void {
+    if (!this.ctx || !this.masterGain) return;
+    if (!spatial) {
+      gain.connect(this.masterGain);
+      return;
+    }
+    const distanceGain = this.ctx.createGain();
+    distanceGain.gain.value = 1 / (1 + (spatial.distance / 420) ** 2);
+    const panner = this.ctx.createStereoPanner();
+    panner.pan.value = Math.max(-1, Math.min(1, spatial.pan));
+    gain.connect(distanceGain);
+    distanceGain.connect(panner);
+    panner.connect(this.masterGain);
   }
 
   setMuted(muted: boolean): void {
@@ -114,8 +166,9 @@ export class SoundEngine {
     this.windGain.gain.setTargetAtTime(windVol, now, 0.08);
   }
 
-  playShoot(): void {
+  playShoot(spatial?: SpatialAudio): void {
     if (!this.ctx || !this.masterGain || this.muted) return;
+    if (this.playEffect('laser', spatial, 0.7, 1.08)) return;
     const now = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
     const gain = this.ctx.createGain();
@@ -127,13 +180,14 @@ export class SoundEngine {
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
 
     osc.connect(gain);
-    gain.connect(this.masterGain);
+    this.connectOneShot(gain, spatial);
     osc.start(now);
     osc.stop(now + 0.1);
   }
 
-  playExplosion(): void {
+  playExplosion(spatial?: SpatialAudio): void {
     if (!this.ctx || !this.masterGain || !this.noiseBuffer || this.muted) return;
+    if (this.playEffect('impact', spatial, 0.85)) return;
     const now = this.ctx.currentTime;
     const src = this.ctx.createBufferSource();
     src.buffer = this.noiseBuffer;
@@ -154,8 +208,9 @@ export class SoundEngine {
     src.stop(now + 0.56);
   }
 
-  playMissileLaunch(): void {
+  playMissileLaunch(spatial?: SpatialAudio): void {
     if (!this.ctx || !this.masterGain || !this.noiseBuffer || this.muted) return;
+    if (this.playEffect('rocket', spatial, 0.9)) return;
     const now = this.ctx.currentTime;
     const src = this.ctx.createBufferSource();
     src.buffer = this.noiseBuffer;
@@ -171,7 +226,7 @@ export class SoundEngine {
 
     src.connect(filter);
     filter.connect(gain);
-    gain.connect(this.masterGain);
+    this.connectOneShot(gain, spatial);
     src.start(now);
     src.stop(now + 0.31);
   }
