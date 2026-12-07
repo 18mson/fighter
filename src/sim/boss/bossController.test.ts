@@ -203,4 +203,37 @@ describe('BossController & Boss levels (G7-G8)', () => {
     expect(dir.level).toBe(8);
     expect(dir.phase).toBe('briefing');
   });
+
+  it('Iron Man updates bossPose aimTimer on dual-palm repulsor and missilePodTimer on back pod launch', () => {
+    const boss = new BossController();
+    boss.spawn('final', 300);
+    const missiles = new MissileSystem();
+    const projectiles = new ProjectileSystem();
+    const lasers = new LaserSystem();
+    const enemy = {
+      id: 300,
+      position: { x: 0, y: 500, z: 160 },
+      yaw: 0,
+      pitch: 0,
+      roll: 0,
+      speed: 148,
+      turnRate: 1.15,
+      missileCooldown: 99,
+      respawnTimer: 0,
+      alive: true,
+      health: 1800,
+      isBoss: true,
+      bossId: 'final' as const,
+      bossPose: { aimTimer: 0, missilePodTimer: 0, phase: 1 },
+    };
+
+    // Step 2.1s -> triggers attackTimer (2.0s) for dual-palm repulsors
+    boss.update(2.1, enemy, { x: 0, y: 0, z: 160 }, 1, missiles, projectiles, lasers, () => {}, []);
+    expect(enemy.bossPose.aimTimer).toBeGreaterThan(0);
+
+    // Step another 3.6s -> triggers podCooldown (5.5s total) for back-mounted heat-seeking missiles
+    boss.update(3.6, enemy, { x: 0, y: 0, z: 160 }, 1, missiles, projectiles, lasers, () => {}, []);
+    expect(enemy.bossPose.missilePodTimer).toBeGreaterThan(0);
+    expect(missiles.getActiveEnemyMissileCount(1)).toBeGreaterThan(0);
+  });
 });

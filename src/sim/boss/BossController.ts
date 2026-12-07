@@ -26,6 +26,7 @@ export class BossController {
   private secondaryTimer = 5.0;
   private cloakCooldown = 9.0;
   private droneTimer = 18.0;
+  private podCooldown = 5.5;
 
   spawn(bossId: BossId, enemyId: EntityId): BossState {
     const def = BOSS_DEFS[bossId];
@@ -33,6 +34,7 @@ export class BossController {
     this.secondaryTimer = 5.0;
     this.cloakCooldown = 9.0;
     this.droneTimer = 18.0;
+    this.podCooldown = 5.5;
     this.state = {
       id: bossId,
       enemyId,
@@ -168,38 +170,97 @@ export class BossController {
         }
       }
     } else if (st.id === 'final') {
-      // Phase 1+: repulsor rapid bolts
+      const pose = bossEnemy.bossPose ?? {
+        aimTimer: 0,
+        missilePodTimer: 0,
+        phase: st.phase,
+        aimPitch: 0,
+        unibeamTimer: 0,
+        firePulseSeq: 0,
+        volleySeq: 0,
+      };
+      pose.aimTimer = Math.max(0, pose.aimTimer - dt);
+      pose.missilePodTimer = Math.max(0, pose.missilePodTimer - dt);
+      pose.unibeamTimer = Math.max(0, (pose.unibeamTimer ?? 0) - dt);
+      pose.phase = st.phase;
+      const dx = targetPos.x - bossEnemy.position.x;
+      const dy = targetPos.y - bossEnemy.position.y;
+      const dz = targetPos.z - bossEnemy.position.z;
+      pose.aimPitch = Math.atan2(dz, Math.max(1, Math.hypot(dx, dy))) - bossEnemy.pitch;
+      bossEnemy.bossPose = pose;
+
+      // Phase 1+: dual-palm repulsor lasers (arms aim forward)
       if (this.attackTimer <= 0) {
         this.attackTimer = st.phase >= 3 ? 1.5 : 2.2;
-        projectiles.fireEnemyBolt(bossEnemy.position, targetPos, 520);
+        pose.aimTimer = 0.65;
+        pose.firePulseSeq = (pose.firePulseSeq ?? 0) + 1;
+        const rightX = Math.cos(bossEnemy.yaw);
+        const rightY = -Math.sin(bossEnemy.yaw);
         projectiles.fireEnemyBolt(
-          { x: bossEnemy.position.x + 12, y: bossEnemy.position.y - 12, z: bossEnemy.position.z + 4 },
+          {
+            x: bossEnemy.position.x - rightX * 14,
+            y: bossEnemy.position.y - rightY * 14,
+            z: bossEnemy.position.z + 2,
+          },
+          targetPos,
+          520
+        );
+        projectiles.fireEnemyBolt(
+          {
+            x: bossEnemy.position.x + rightX * 14,
+            y: bossEnemy.position.y + rightY * 14,
+            z: bossEnemy.position.z + 2,
+          },
           targetPos,
           520
         );
       }
-      // Phase 2+: micro-missile swarm + unibeam
-      if (st.phase >= 2) {
-        if (missiles.getActiveEnemyMissileCount(targetId) < 2) {
-          missiles.launchEnemyTwinSalvo(bossEnemy.position, targetPos, targetId);
+
+      // Back-mounted heat-seeking missile pods (all phases, faster in P2/P3)
+      this.podCooldown = Math.max(0, this.podCooldown - dt);
+      if (this.podCooldown <= 0 && missiles.getActiveEnemyMissileCount(targetId) < 2) {
+        this.podCooldown = st.phase >= 2 ? 5.0 : 7.0;
+        pose.missilePodTimer = 0.9;
+        pose.volleySeq = (pose.volleySeq ?? 0) + 1;
+        const rightX = Math.cos(bossEnemy.yaw);
+        const rightY = -Math.sin(bossEnemy.yaw);
+        missiles.launchEnemyTwinSalvo(
+          {
+            x: bossEnemy.position.x - rightX * 10,
+            y: bossEnemy.position.y - rightY * 10,
+            z: bossEnemy.position.z + 14,
+          },
+          targetPos,
+          targetId
+        );
+        if (st.phase >= 2) {
           missiles.launchEnemyTwinSalvo(
-            { x: bossEnemy.position.x - 16, y: bossEnemy.position.y + 16, z: bossEnemy.position.z + 6 },
+            {
+              x: bossEnemy.position.x + rightX * 10,
+              y: bossEnemy.position.y + rightY * 10,
+              z: bossEnemy.position.z + 14,
+            },
             targetPos,
             targetId
           );
-          events.push({
-            type: 'missileLaunched',
-            ownerId: NO_ID,
-            enemy: true,
-            position: { ...bossEnemy.position },
-          });
         }
-        if (this.secondaryTimer <= 0) {
-          if (lasers.startCharge(bossEnemy.id, targetId, bossEnemy.position, targetPos)) {
-            this.secondaryTimer = st.phase >= 3 ? 4.8 : 6.5;
-          }
+        events.push({
+          type: 'missileLaunched',
+          ownerId: NO_ID,
+          enemy: true,
+          position: { ...bossEnemy.position },
+        });
+      }
+
+      // Phase 2+: Unibeam laser (arms extend outward)
+      if (st.phase >= 2 && this.secondaryTimer <= 0) {
+        if (lasers.startCharge(bossEnemy.id, targetId, bossEnemy.position, targetPos)) {
+          this.secondaryTimer = st.phase >= 3 ? 4.8 : 6.5;
+          pose.aimTimer = 1.4;
+          pose.unibeamTimer = 1.4;
         }
       }
+
       // Phase 3: enrage drone wave every 20s
       if (st.phase >= 3) {
         this.droneTimer = Math.max(0, this.droneTimer - dt);

@@ -32,6 +32,15 @@ export interface EnemyAircraft {
   isBoss?: boolean;
   bossId?: BossId;
   renderScaleMul?: number;
+  bossPose?: {
+    aimTimer: number;
+    missilePodTimer: number;
+    phase: number;
+    aimPitch?: number;
+    unibeamTimer?: number;
+    firePulseSeq?: number;
+    volleySeq?: number;
+  };
 }
 
 export interface EnemyTarget {
