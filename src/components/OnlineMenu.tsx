@@ -2,12 +2,9 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { LobbyService, RoomInfo } from '../net/lobby/LobbyService';
 import type { PvpRules } from '../sim/GameMode';
 import { drawPilot, SUITS } from '../ui/menu/avatar';
-import { drawGlobe, pingForCode, type Ping } from '../ui/menu/globe';
-import { rectToQuad, toMatrix3d } from '../ui/menu/homography';
-import { loadPanels, STAGE_H, STAGE_W, type PanelDef, type PanelId } from '../ui/menu/layout';
+import { STAGE_H, STAGE_W } from '../ui/menu/layout';
 import { MENU_CSS } from '../ui/menu/menuStyle';
-import { buildLayers, renderScene, type SceneLayers } from '../ui/menu/scene';
-import { HoloPanel, JetIcon, MenuLabel, SlabButton } from './ui';
+import { HoloPanel, JetIcon } from './ui';
 
 export interface OnlineMenuHandlers {
   offline(): void;
@@ -28,7 +25,6 @@ const MAX_CODE = 8;
 const NAME_KEY = 'fighter.pilotName';
 const SUIT_KEY = 'fighter.pilotSuit';
 const KEYS = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '⌫', '0', 'CLR'];
-const DIAL_ANGLE = { kills: -40, time: 0 } as const;
 
 const storage = {
   get(k: string): string | null {
@@ -90,33 +86,16 @@ export const OnlineMenu: React.FC<OnlineMenuProps> = ({ handlers, error = '', lo
   const [roomNoteErr, setRoomNoteErr] = useState(false);
   const [hasRoomNote, setHasRoomNote] = useState(true);
 
-  const [statusText, setStatusText] = useState<string>(() => {
-    if (error || lobbyNote) return error || lobbyNote;
-    if (typeof window !== 'undefined' && window.innerHeight > window.innerWidth) {
-      return 'Rotate to landscape for the full ops deck.';
-    }
-    return '';
-  });
+  const [statusText, setStatusText] = useState<string>(() => error || lobbyNote || '');
   const [statusErr, setStatusErr] = useState<boolean>(() => !!error);
   const [leaving, setLeaving] = useState(false);
 
   const overlayRef = useRef<HTMLDivElement>(null);
-  const sceneCanvasRef = useRef<HTMLCanvasElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
+  const bgRef = useRef<HTMLDivElement>(null);
   const avatarCanvasRef = useRef<HTMLCanvasElement>(null);
-  const globeCanvasRef = useRef<HTMLCanvasElement>(null);
 
-  const panels = useMemo<PanelDef[]>(() => loadPanels(), []);
-  const panelMap = useMemo(() => new Map<PanelId, PanelDef>(panels.map((p) => [p.id, p])), [panels]);
-  const [panelTransforms, setPanelTransforms] = useState<Record<string, string>>(() => {
-    const map: Record<string, string> = {};
-    for (const p of panels) map[p.id] = toMatrix3d(rectToQuad(p.w, p.h, p.quad));
-    return map;
-  });
-
-  const pingsRef = useRef<Ping[]>([]);
   const stoppedRef = useRef(false);
-  const cleanupCalRef = useRef<(() => void) | null>(null);
   const leaveTimerRef = useRef<number | undefined>(undefined);
 
   useEffect(() => {
@@ -156,8 +135,6 @@ export const OnlineMenu: React.FC<OnlineMenuProps> = ({ handlers, error = '', lo
     (cb: () => void): void => {
       if (stoppedRef.current) return;
       stoppedRef.current = true;
-      cleanupCalRef.current?.();
-      cleanupCalRef.current = null;
       blip(880, 0.12);
       if (reduced) {
         cb();
@@ -173,7 +150,6 @@ export const OnlineMenu: React.FC<OnlineMenuProps> = ({ handlers, error = '', lo
     stoppedRef.current = false;
     return () => {
       stoppedRef.current = true;
-      cleanupCalRef.current?.();
       if (leaveTimerRef.current !== undefined) window.clearTimeout(leaveTimerRef.current);
     };
   }, []);
@@ -201,42 +177,15 @@ export const OnlineMenu: React.FC<OnlineMenuProps> = ({ handlers, error = '', lo
     leave(() => handlers.join(code, pilotName()));
   }, [code, handlers, leave, pilotName]);
 
-  const applyPanels = useCallback(() => {
-    const next: Record<string, string> = {};
-    for (const p of panels) next[p.id] = toMatrix3d(rectToQuad(p.w, p.h, p.quad));
-    setPanelTransforms(next);
-  }, [panels]);
-
-  const toggleCalibration = useCallback(async (): Promise<void> => {
-    if (cleanupCalRef.current) {
-      cleanupCalRef.current();
-      cleanupCalRef.current = null;
-      return;
-    }
-    if (!stageRef.current) return;
-    const { startCalibration } = await import('../ui/menu/calibrate');
-    cleanupCalRef.current = startCalibration(
-      stageRef.current,
-      panels,
-      applyPanels,
-      `${import.meta.env.BASE_URL}menu/reference.jpg`
-    );
-  }, [applyPanels, panels]);
-
-  useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    if (params.has('calibrate')) void toggleCalibration();
-  }, [toggleCalibration]);
-
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'F2') {
-        void toggleCalibration();
-        e.preventDefault();
-        return;
-      }
       const t = e.target as HTMLElement | null;
-      if (t && t.tagName === 'INPUT' && (t as HTMLInputElement).type !== 'range' && (t as HTMLInputElement).type !== 'checkbox') {
+      if (
+        t &&
+        t.tagName === 'INPUT' &&
+        (t as HTMLInputElement).type !== 'range' &&
+        (t as HTMLInputElement).type !== 'checkbox'
+      ) {
         return;
       }
       if (e.ctrlKey || e.metaKey || e.altKey) return;
@@ -256,13 +205,12 @@ export const OnlineMenu: React.FC<OnlineMenuProps> = ({ handlers, error = '', lo
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [pressKey, submitJoin, toggleCalibration]);
+  }, [pressKey, submitJoin]);
 
   const refreshRooms = useCallback(async (): Promise<void> => {
     if (!lobby) return;
     try {
       const list = await lobby.listRooms();
-      pingsRef.current = list.map((r) => pingForCode(r.code));
       setRooms(list);
       if (list.length === 0) {
         setHasRoomNote(true);
@@ -272,7 +220,6 @@ export const OnlineMenu: React.FC<OnlineMenuProps> = ({ handlers, error = '', lo
         setHasRoomNote(false);
       }
     } catch (e) {
-      pingsRef.current = [];
       setRooms([]);
       setHasRoomNote(true);
       setRoomNoteErr(true);
@@ -282,7 +229,6 @@ export const OnlineMenu: React.FC<OnlineMenuProps> = ({ handlers, error = '', lo
 
   useEffect(() => {
     if (!lobby) {
-      pingsRef.current = [];
       setRooms([]);
       setHasRoomNote(true);
       setRoomNoteErr(false);
@@ -298,100 +244,41 @@ export const OnlineMenu: React.FC<OnlineMenuProps> = ({ handlers, error = '', lo
   }, [lobby, refreshRooms]);
 
   useEffect(() => {
-    const sceneCanvas = sceneCanvasRef.current;
     const stage = stageRef.current;
     const overlay = overlayRef.current;
-    const globeCanvas = globeCanvasRef.current;
-    if (!sceneCanvas || !stage || !overlay || !globeCanvas) return;
-    const ctx = sceneCanvas.getContext('2d');
-    if (!ctx) return;
-
-    let layers: SceneLayers | null = null;
-    let ox = 0;
-    let oy = 0;
-    let scale = 1;
-    let canvasOx = 0;
-    let canvasOy = 0;
-    let resizeTimer = 0;
+    if (!stage || !overlay) return;
 
     const layout = (): void => {
       const vw = window.innerWidth;
       const vh = window.innerHeight;
-      scale = Math.min(vw / STAGE_W, vh / STAGE_H);
-      ox = (vw - STAGE_W * scale) / 2;
-      oy = (vh - STAGE_H * scale) / 2;
+      const scale = Math.min(vw / STAGE_W, vh / STAGE_H);
+      const ox = (vw - STAGE_W * scale) / 2;
+      const oy = (vh - STAGE_H * scale) / 2;
       stage.style.left = `${ox}px`;
       stage.style.top = `${oy}px`;
       stage.style.transform = `scale(${scale})`;
-      const s2 = scale * 1.22;
+      const s2 = scale * 1.18;
       overlay.style.setProperty(
         '--fm-leave',
         `translate(${(STAGE_W / 2) * (scale - s2)}px,${(STAGE_H / 2) * (scale - s2)}px) scale(${s2})`
       );
-      const px = 2 * scale;
-      const cw = Math.ceil(vw / px) + 1;
-      const ch = Math.ceil(vh / px) + 1;
-      sceneCanvas.width = cw;
-      sceneCanvas.height = ch;
-      sceneCanvas.style.width = `${cw * px}px`;
-      sceneCanvas.style.height = `${ch * px}px`;
-      canvasOx = ox / px;
-      canvasOy = oy / px;
-      layers = buildLayers(cw, ch, canvasOx, canvasOy);
     };
 
-    const onResize = (): void => {
-      window.clearTimeout(resizeTimer);
-      resizeTimer = window.setTimeout(layout, 120);
-    };
-
-    window.addEventListener('resize', onResize);
-    layout();
-
-    let tx = 0;
-    let ty = 0;
-    let cx = 0;
-    let cy = 0;
     const onPointer = (e: PointerEvent): void => {
-      tx = (e.clientX / window.innerWidth - 0.5) * 2;
-      ty = (e.clientY / window.innerHeight - 0.5) * 2;
+      if (reduced || !bgRef.current) return;
+      const nx = (e.clientX / window.innerWidth - 0.5) * 2;
+      const ny = (e.clientY / window.innerHeight - 0.5) * 2;
+      bgRef.current.style.transform = `scale(1.03) translate(${(-nx * 8).toFixed(1)}px, ${(-ny * 5).toFixed(1)}px)`;
     };
+
+    window.addEventListener('resize', layout);
     if (!reduced) window.addEventListener('pointermove', onPointer);
-
-    let raf = 0;
-    let last = 0;
-    let alive = true;
-    const frame = (now: number): void => {
-      if (!alive || stoppedRef.current) return;
-      raf = requestAnimationFrame(frame);
-      if (now - last < 32) return;
-      last = now;
-      cx += (tx - cx) * 0.12;
-      cy += (ty - cy) * 0.12;
-      const t = now / 1000;
-      if (layers) renderScene(ctx, layers, canvasOx, canvasOy, reduced ? 0 : t, cx * 4, cy * 3);
-      drawGlobe(globeCanvas, reduced ? 1 : t, pingsRef.current);
-    };
-    raf = requestAnimationFrame(frame);
-
+    layout();
     return () => {
-      alive = false;
-      if (raf) cancelAnimationFrame(raf);
-      window.clearTimeout(resizeTimer);
-      window.removeEventListener('resize', onResize);
+      window.removeEventListener('resize', layout);
       window.removeEventListener('pointermove', onPointer);
     };
   }, [reduced]);
-
-  const panelStyle = (id: PanelId, extra?: React.CSSProperties): React.CSSProperties => {
-    const def = panelMap.get(id)!;
-    return {
-      width: `${def.w}px`,
-      height: `${def.h}px`,
-      transform: panelTransforms[id],
-      ...extra,
-    };
-  };
 
   const rangeMax = (limit === 'kills' ? KILLS.length : TIMES_MIN.length) - 1;
   const rangeVal = limit === 'kills' ? killIdx : timeIdx;
@@ -399,110 +286,85 @@ export const OnlineMenu: React.FC<OnlineMenuProps> = ({ handlers, error = '', lo
   return (
     <div
       ref={overlayRef}
-      className={`fm-overlay fixed inset-0 z-50 overflow-hidden text-[#d9fff8] font-bold bg-[#1d1a1b] select-none transition-opacity duration-360${leaving ? ' fm-leaving' : ''}`}
+      className={`fm-overlay fixed inset-0 z-50 overflow-hidden text-[#d9fff8] font-bold bg-[#140e0c] select-none transition-opacity duration-360${
+        leaving ? ' fm-leaving' : ''
+      }`}
     >
-      <canvas ref={sceneCanvasRef} className="fm-scene absolute left-0 top-0" aria-hidden="true" />
+      {/* Carrier sunset backdrop */}
+      <div
+        ref={bgRef}
+        aria-hidden="true"
+        className="absolute inset-0 bg-cover bg-center transition-transform duration-150 ease-out"
+        style={{
+          backgroundImage: `url(${import.meta.env.BASE_URL}menu/carrier-bg.jpg)`,
+          transform: 'scale(1.03)',
+        }}
+      />
+      <div
+        aria-hidden="true"
+        className="absolute inset-0 bg-[radial-gradient(ellipse_at_50%_42%,transparent_38%,rgba(10,8,12,0.55)_100%)] pointer-events-none"
+      />
+
+      {/* Scaled 16:9 Stage matching the carrier deck layout */}
       <div
         ref={stageRef}
-        className="fm-stage absolute left-0 top-0 w-343 h-196 origin-top-left transition-transform duration-360 ease-[cubic-bezier(.5,0,.8,.4)]"
+        className="fm-stage absolute left-0 top-0 w-[1372px] h-[784px] origin-top-left transition-transform duration-360 ease-[cubic-bezier(.5,0,.8,.4)]"
       >
-        <div className="absolute inset-0 pointer-events-none z-4 bg-[radial-gradient(ellipse_36%_30%_at_56%_52%,rgba(120,255,230,0.09),transparent_70%)]" />
-
-        <div className="absolute left-0 top-0 origin-top-left will-change-transform overflow-visible" data-panel="title" style={panelStyle('title')}>
-          <HoloPanel>
-            <div className="flex items-center justify-center text-[54px] tracking-[0.01em] text-[#b4fff0] [text-shadow:0_0_14px_rgba(100,255,230,0.75),0_4px_0_rgba(0,60,60,0.6)] whitespace-nowrap pt-1.5">
-              JET FIGHTER
+        {/* Left Floating Hologram: Host Mode */}
+        <div
+          className="absolute left-[135px] top-[56px] w-[360px] h-[184px]"
+          style={{ transform: 'perspective(900px) rotateY(15deg) rotateX(-4deg) rotateZ(1.5deg)' }}
+        >
+          <HoloPanel className="rounded-[6px] px-5 py-3 flex flex-col justify-between">
+            <div className="text-center text-[19px] tracking-[0.06em] text-[#b4fff0] [text-shadow:0_0_8px_rgba(100,255,230,0.75)]">
+              Host Match
             </div>
-          </HoloPanel>
-        </div>
-
-        <div className="absolute left-0 top-0 origin-top-left will-change-transform overflow-visible" data-panel="profileLabel" style={panelStyle('profileLabel')}>
-          <MenuLabel>Pilot Profile</MenuLabel>
-        </div>
-
-        <div className="absolute left-0 top-0 origin-top-left will-change-transform overflow-visible" data-panel="profile" style={panelStyle('profile')}>
-          <div className="fm-screen">
-            <button
-              type="button"
-              className="fm-avatar absolute left-1/2 top-2 w-21 h-21 -ml-10.5 cursor-pointer border-0 bg-transparent p-0"
-              id="fm-avatar"
-              aria-label="Change flight suit"
-              title="Click to change flight suit"
-              onClick={() => {
-                const next = (suit + 1) % SUITS.length;
-                setSuit(next);
-                storage.set(SUIT_KEY, String(next));
-                blip(520);
-              }}
-            >
-              <canvas ref={avatarCanvasRef} width={64} height={64} className="w-full h-full block" />
-            </button>
-            <label className="absolute left-2 right-2 bottom-2 flex items-center gap-1 h-7 px-1.5 bg-[#02181c]/90 border-2 border-[#2e8f89] text-[#d9fff8] text-[15px] focus-within:border-[#c8fff6] focus-within:shadow-[0_0_8px_rgba(120,255,235,0.6)]">
-              <span className="text-[#7fe6d6]">Pilot:</span>
-              <input
-                id="fm-name"
-                maxLength={16}
-                autoComplete="nickname"
-                aria-label="Pilot callsign"
-                className="flex-1 min-w-0 bg-transparent border-0 outline-none text-[#e9fffb] font-[inherit] text-[15px] p-0 caret-[#9bfff0]"
-                value={name}
-                onChange={(e) => {
-                  setName(e.target.value);
-                  storage.set(NAME_KEY, e.target.value);
-                }}
-              />
-            </label>
-          </div>
-        </div>
-
-        <div className="absolute left-0 top-0 origin-top-left will-change-transform overflow-visible" data-panel="hostLabel" style={panelStyle('hostLabel')}>
-          <MenuLabel>Host Match</MenuLabel>
-        </div>
-
-        <div className="absolute left-0 top-0 origin-top-left will-change-transform overflow-visible" data-panel="host" style={panelStyle('host')}>
-          <div className="holo grid grid-cols-2 gap-6.5 pt-8.5 pr-7.5 pb-6.5 pl-7.5">
-            <div className="relative">
-              <SlabButton
+            <div className="flex flex-col gap-2.5 my-auto">
+              <button
+                type="button"
                 id="fm-host-coop"
-                aria-label="Host cooperative sortie"
                 onClick={() => {
                   blip();
                   leave(() => handlers.host('coop', pilotName()));
                 }}
+                className="relative flex items-center justify-center w-full h-[46px] px-8 rounded-[4px] border border-[#9bfff0]/70 bg-[#0d4f52]/55 hover:bg-[#147478]/75 hover:border-[#d4fff8] text-[22px] tracking-[0.08em] text-[#e6fffb] [text-shadow:0_0_10px_rgba(100,255,230,0.85)] cursor-pointer transition active:translate-y-0.5"
               >
                 <JetIcon side="l" />
+                <span>[ COOP SORTIE ]</span>
                 <JetIcon side="r" />
-                <span>COOP</span>
-                <span>SORTIE</span>
-              </SlabButton>
-            </div>
-            <div className="relative">
-              <SlabButton
+              </button>
+              <button
+                type="button"
                 id="fm-host-pvp"
-                aria-label="Host PvP arena"
                 onClick={() => {
                   blip();
                   const r = rules();
                   leave(() => handlers.host('pvp', pilotName(), r));
                 }}
+                className="relative flex items-center justify-center w-full h-[46px] px-8 rounded-[4px] border border-[#9bfff0]/70 bg-[#0d4f52]/55 hover:bg-[#147478]/75 hover:border-[#d4fff8] text-[22px] tracking-[0.08em] text-[#e6fffb] [text-shadow:0_0_10px_rgba(100,255,230,0.85)] cursor-pointer transition active:translate-y-0.5"
               >
-                <JetIcon side="l" />
-                <JetIcon side="r" />
-                <span>PVP</span>
-                <span>ARENA</span>
-              </SlabButton>
+                <span>[ PVP ARENA ]</span>
+              </button>
             </div>
-          </div>
+          </HoloPanel>
         </div>
 
-        <div className="absolute left-0 top-0 origin-top-left will-change-transform overflow-visible" data-panel="settingsLabel" style={panelStyle('settingsLabel')}>
-          <MenuLabel>Match Settings</MenuLabel>
-        </div>
+        {/* Right Floating Hologram: Match Settings Panel */}
+        <div
+          className="absolute right-[135px] top-[64px] w-[355px] h-[184px]"
+          style={{ transform: 'perspective(900px) rotateY(-15deg) rotateX(-4deg) rotateZ(-1.5deg)' }}
+        >
+          <HoloPanel
+            className="rounded-[6px] px-4 py-2.5 flex flex-col justify-between text-[14px]"
+            role="group"
+            aria-label="PvP match settings"
+          >
+            <div className="text-center text-[17px] tracking-[0.05em] text-[#b4fff0] [text-shadow:0_0_8px_rgba(100,255,230,0.75)]">
+              Match Settings Panel
+            </div>
 
-        <div className="absolute left-0 top-0 origin-top-left will-change-transform overflow-visible" data-panel="settings" style={panelStyle('settings')}>
-          <div className="holo pt-2.5 pr-5 pb-2 pl-3 text-sm flex flex-col gap-1.5" role="group" aria-label="PvP match settings">
             <div className="flex items-center justify-between">
-              <h3 className="m-0 text-sm leading-[1.1] tracking-[0.06em] text-[#bafff4] font-bold">TEAM MODE</h3>
+              <span className="tracking-[0.06em] text-[#bafff4]">TEAM MODE</span>
               <input
                 className="fm-switch"
                 id="fm-teams"
@@ -516,59 +378,43 @@ export const OnlineMenu: React.FC<OnlineMenuProps> = ({ handlers, error = '', lo
                 }}
               />
             </div>
-            <h3 className="m-0 text-sm leading-[1.1] tracking-[0.06em] text-[#bafff4] font-bold">END CONDITION</h3>
-            <div className="flex items-center gap-2 pl-1.5">
-              <button
-                type="button"
-                className="fm-dial focus-visible:outline-[3px] focus-visible:outline-[#fff7b0] focus-visible:outline-offset-2"
-                id="fm-dial"
-                aria-label="End condition dial"
-                onClick={() => {
-                  const next = limit === 'kills' ? 'time' : 'kills';
-                  setLimit(next);
-                  blip(next === 'kills' ? 480 : 600);
-                }}
-              >
-                <i style={{ transform: `rotate(${DIAL_ANGLE[limit]}deg)` }} />
-              </button>
-              <div className="flex flex-col gap-0 flex-1">
+
+            <div className="flex items-center justify-between gap-2">
+              <span className="tracking-[0.06em] text-[#bafff4] whitespace-nowrap">END CONDITION</span>
+              <div className="flex items-center gap-1.5">
                 <button
                   type="button"
-                  className={`appearance-none bg-transparent border-0 pl-0.5 p-0 m-0 font-[inherit] text-sm text-left cursor-pointer leading-[1.2] whitespace-nowrap focus-visible:outline-[3px] focus-visible:outline-[#fff7b0] focus-visible:outline-offset-2 ${limit === 'kills' ? 'text-white [text-shadow:0_0_8px_#5fffe6]' : 'text-[#7fcfc4]'
-                    }`}
                   onClick={() => {
                     setLimit('kills');
                     blip(480);
                   }}
+                  className={`px-2 py-0.5 rounded border text-[13px] cursor-pointer transition ${
+                    limit === 'kills'
+                      ? 'border-[#9bfff0] bg-[#147478]/70 text-white [text-shadow:0_0_8px_#5fffe6]'
+                      : 'border-[#5fb8ad]/40 bg-[#082c30]/60 text-[#7fcfc4]'
+                  }`}
                 >
                   Kill Limit
                 </button>
                 <button
                   type="button"
-                  className={`appearance-none bg-transparent border-0 pl-0.5 p-0 m-0 font-[inherit] text-sm text-left cursor-pointer leading-[1.2] whitespace-nowrap focus-visible:outline-[3px] focus-visible:outline-[#fff7b0] focus-visible:outline-offset-2 ${limit === 'time' ? 'text-white [text-shadow:0_0_8px_#5fffe6]' : 'text-[#7fcfc4]'
-                    }`}
                   onClick={() => {
                     setLimit('time');
                     blip(600);
                   }}
+                  className={`px-2 py-0.5 rounded border text-[13px] cursor-pointer transition ${
+                    limit === 'time'
+                      ? 'border-[#9bfff0] bg-[#147478]/70 text-white [text-shadow:0_0_8px_#5fffe6]'
+                      : 'border-[#5fb8ad]/40 bg-[#082c30]/60 text-[#7fcfc4]'
+                  }`}
                 >
                   Time Limit
                 </button>
-                <button
-                  type="button"
-                  className="appearance-none bg-transparent border-0 pl-0.5 p-0 m-0 font-[inherit] text-sm text-left text-[#7fcfc4] leading-[1.2] whitespace-nowrap opacity-40 cursor-not-allowed"
-                  disabled
-                  title="Score limit is not available yet"
-                >
-                  Score Limit
-                </button>
               </div>
             </div>
-            <h3 className="m-0 text-sm leading-[1.1] tracking-[0.06em] text-[#bafff4] font-bold">LIMIT VALUE</h3>
-            <div className="grid grid-cols-[24px_1fr_46px] items-center gap-1.5 text-[15px] whitespace-nowrap">
-              <span className={limit === 'kills' ? 'text-white [text-shadow:0_0_8px_#5fffe6]' : 'text-[#7fcfc4]'}>
-                {KILLS[killIdx]}
-              </span>
+
+            <div className="grid grid-cols-[auto_1fr_auto] items-center gap-2">
+              <span className="tracking-[0.06em] text-[#bafff4]">LIMIT VALUE</span>
               <input
                 className="fm-range"
                 id="fm-range"
@@ -584,53 +430,62 @@ export const OnlineMenu: React.FC<OnlineMenuProps> = ({ handlers, error = '', lo
                   else setTimeIdx(v);
                 }}
               />
-              <span className={limit === 'time' ? 'text-white [text-shadow:0_0_8px_#5fffe6]' : 'text-[#7fcfc4]'}>
-                {TIMES_MIN[timeIdx]} Min
+              <span className="text-[14px] text-white [text-shadow:0_0_8px_#5fffe6] whitespace-nowrap">
+                {limit === 'kills' ? `${KILLS[killIdx]} Kills` : `${TIMES_MIN[timeIdx]} Min`}
               </span>
             </div>
-            <div className="text-[13px] leading-[1.1] text-[#a4efe3] mt-0.5">
+
+            <div className="text-[12px] leading-tight text-[#a4efe3]">
               {limit === 'kills'
                 ? `First pilot to ${KILLS[killIdx]} kills ends the match.`
                 : `The match ends after ${TIMES_MIN[timeIdx]} minutes.`}
             </div>
-            <div className="fm-scroll absolute right-1.5 top-3 bottom-3 w-1.5 border border-[#6fe] bg-black/20" />
-          </div>
+          </HoloPanel>
         </div>
 
-        <div className="absolute left-0 top-0 origin-top-left will-change-transform overflow-visible" data-panel="globe" style={panelStyle('globe')}>
-          <canvas ref={globeCanvasRef} className="w-full h-full block" width={140} height={140} aria-hidden="true" />
-        </div>
-
-        <div className="absolute left-0 top-0 origin-top-left will-change-transform overflow-visible" data-panel="roomsLabel" style={panelStyle('roomsLabel')}>
-          <MenuLabel>Find Rooms (Global)</MenuLabel>
-        </div>
-
-        <div className="absolute left-0 top-0 origin-top-left will-change-transform overflow-visible" data-panel="rooms" style={panelStyle('rooms')}>
-          <div className="holo px-2 py-1.5 text-[13px] flex flex-col gap-0.75">
-            <h4 className="m-0 text-[13px] leading-none text-[#c8fff6] font-bold">Open Rooms (Global)</h4>
-            <div className="fm-roomlist flex-1 overflow-auto flex flex-col gap-0.75">
+        {/* Center Horizon Hologram: Open Rooms */}
+        <div className="absolute left-1/2 top-[248px] -translate-x-1/2 w-[310px] h-[118px]">
+          <HoloPanel className="rounded-[5px] px-2.5 py-2 flex flex-col gap-1.5 text-[12px]">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[13px] tracking-[0.05em] text-[#c8fff6]">Open Rooms (Global)</span>
+              <button
+                type="button"
+                disabled={!lobby}
+                onClick={() => {
+                  blip(560);
+                  setHasRoomNote(true);
+                  setRoomNoteErr(false);
+                  setRoomNote('Scanning…');
+                  void refreshRooms();
+                }}
+                className="px-2 py-0.5 rounded border border-[#9bfff0]/80 bg-[#0d5a58]/80 hover:brightness-125 text-[11px] text-[#eafffb] cursor-pointer disabled:opacity-45 disabled:cursor-default"
+              >
+                REFRESH
+              </button>
+            </div>
+            <div className="fm-roomlist flex-1 overflow-auto flex flex-col gap-1">
               {hasRoomNote ? (
-                <div className={`text-xs leading-[1.1] ${roomNoteErr ? 'text-[#ffb1a5]' : 'text-[#8fe0d4]'}`}>{roomNote}</div>
+                <div className={`text-[12px] ${roomNoteErr ? 'text-[#ffb1a5]' : 'text-[#8fe0d4]'}`}>{roomNote}</div>
               ) : (
                 rooms.map((r) => {
                   const full = r.playerCount >= r.maxPlayers;
                   return (
                     <div
                       key={r.code}
-                      className="overflow-hidden flex items-center justify-between gap-1 px-1 py-0.5 bg-[#021a1e]/70 border border-[#8cfff0]/30 text-[11px] whitespace-nowrap"
+                      className="flex items-center justify-between gap-1 px-1.5 py-0.5 bg-[#021a1e]/75 border border-[#8cfff0]/35 text-[11px] whitespace-nowrap"
                     >
                       <span className="min-w-0 overflow-hidden text-ellipsis">
-                        <b className="text-[#ffe58a]">{r.code}</b> {r.hostName.slice(0, 6)} {r.mode === 'pvp' ? 'PVP' : 'COOP'}{' '}
-                        {r.playerCount}/{r.maxPlayers}
+                        <b className="text-[#ffe58a]">{r.code}</b> {r.hostName.slice(0, 6)}{' '}
+                        {r.mode === 'pvp' ? 'PVP' : 'COOP'} {r.playerCount}/{r.maxPlayers}
                       </span>
                       <button
                         type="button"
                         disabled={full}
-                        className="flex-none font-[inherit] text-xs px-1.5 h-4 border-2 border-[#9bfff0] bg-[#0d5a58] text-[#eafffb] cursor-pointer disabled:opacity-40 disabled:cursor-default"
                         onClick={() => {
                           blip();
                           leave(() => handlers.join(r.code, pilotName()));
                         }}
+                        className="flex-none px-1.5 h-4 border border-[#9bfff0] bg-[#0d5a58] text-[#eafffb] text-[11px] cursor-pointer disabled:opacity-40"
                       >
                         {full ? 'Full' : 'Join'}
                       </button>
@@ -639,105 +494,150 @@ export const OnlineMenu: React.FC<OnlineMenuProps> = ({ handlers, error = '', lo
                 })
               )}
             </div>
-          </div>
+          </HoloPanel>
         </div>
 
-        <div className="absolute left-0 top-0 origin-top-left will-change-transform overflow-visible" data-panel="refresh" style={panelStyle('refresh')}>
+        {/* Right Deck Console: Offline Training */}
+        <div
+          className="absolute right-[26px] top-[312px] w-[262px] h-[64px]"
+          style={{ transform: 'perspective(800px) rotateY(-18deg) rotateX(6deg) rotateZ(2deg)' }}
+        >
           <button
             type="button"
-            className="appearance-none w-full h-full font-[inherit] text-[15px] tracking-normal whitespace-nowrap text-[#e8fffb] cursor-pointer border-[3px] border-[#9bfff0] bg-[linear-gradient(160deg,rgba(20,100,98,0.8),rgba(10,60,62,0.85))] shadow-[0_0_12px_rgba(80,255,226,0.45),inset_0_0_14px_rgba(120,255,235,0.25)] hover:brightness-125 active:translate-y-0.5 disabled:opacity-50 disabled:cursor-default focus-visible:outline-[3px] focus-visible:outline-[#fff7b0] focus-visible:outline-offset-2"
-            disabled={!lobby}
-            onClick={() => {
-              blip(560);
-              setHasRoomNote(true);
-              setRoomNoteErr(false);
-              setRoomNote('Scanning…');
-              void refreshRooms();
-            }}
-          >
-            REFRESH LIST
-          </button>
-        </div>
-
-        <div className="absolute left-0 top-0 origin-top-left will-change-transform overflow-visible" data-panel="joinLabel" style={panelStyle('joinLabel')}>
-          <MenuLabel>Join with Code</MenuLabel>
-        </div>
-
-        <div className="absolute left-0 top-0 origin-top-left will-change-transform overflow-visible" data-panel="joinDisplay" style={panelStyle('joinDisplay')}>
-          <div
-            className={`fm-lcd relative w-full h-full flex items-center px-5.5 border-4 border-[#1c3837] bg-[linear-gradient(180deg,#0c2b30,#06171b)] shadow-[inset_0_0_22px_rgba(60,255,225,0.22)] [text-shadow:0_0_8px_rgba(100,255,230,0.6)] text-[22px] tracking-wider whitespace-nowrap overflow-hidden ${code ? 'text-[#a8fff0]' : 'text-[#6ac9bd]'
-              }${codeBad ? ' bad' : ''}`}
-            role="status"
-            aria-live="polite"
-          >
-            {!code ? (
-              'Enter 6-digit Code'
-            ) : (
-              <>
-                {code.padEnd(Math.max(6, code.length), '_').split('').join(' ')}
-                <span className="cur" />
-              </>
-            )}
-          </div>
-        </div>
-
-        <div className="absolute left-0 top-0 origin-top-left will-change-transform overflow-visible" data-panel="keypad" style={panelStyle('keypad')}>
-          <div className="grid grid-cols-3 auto-rows-fr gap-1.5 w-full h-full p-0.75">
-            {KEYS.map((k) => (
-              <button
-                key={k}
-                type="button"
-                className={`appearance-none font-[inherit] text-[20px] text-[#e8efd8] cursor-pointer border-[3px] border-t-[#a3ac90] border-r-[#3a4034] border-b-[#3a4034] border-l-[#a3ac90] bg-[linear-gradient(180deg,#68725c,#515a47)] [text-shadow:0_2px_0_#1f241c] p-0 hover:brightness-120 active:translate-y-0.75 active:shadow-none focus-visible:outline-[3px] focus-visible:outline-[#fff7b0] focus-visible:outline-offset-2 ${downKey === k ? 'translate-y-0.75 shadow-none' : 'shadow-[0_3px_0_#1c201a]'
-                  }`}
-                aria-label={k === '⌫' ? 'Backspace' : k === 'CLR' ? 'Clear' : k}
-                onClick={() => pressKey(k)}
-              >
-                {k}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div className="absolute left-0 top-0 origin-top-left will-change-transform overflow-visible" data-panel="enter" style={panelStyle('enter')}>
-          <SlabButton className="text-[28px] drop-shadow-[0_2px_2px_rgba(0,0,0,0.8)]" onClick={submitJoin}>
-            ENTER
-          </SlabButton>
-        </div>
-
-        <div className="absolute left-0 top-0 origin-top-left will-change-transform overflow-visible" data-panel="offlineLabel" style={panelStyle('offlineLabel')}>
-          <MenuLabel>Play Offline</MenuLabel>
-        </div>
-
-        <div className="absolute left-0 top-0 origin-top-left will-change-transform overflow-visible" data-panel="offline" style={panelStyle('offline')}>
-          <SlabButton
-            className="text-[27px]"
+            id="fm-offline"
             onClick={() => {
               blip();
               leave(() => handlers.offline());
             }}
+            className="w-full h-full rounded-[5px] border-2 border-[#7ef7e4] bg-[linear-gradient(170deg,rgba(12,68,72,0.88),rgba(6,34,38,0.92))] shadow-[0_0_16px_rgba(80,255,226,0.45),0_8px_14px_rgba(0,0,0,0.65)] hover:brightness-120 active:translate-y-0.5 text-[18px] tracking-[0.06em] text-[#c8fff6] [text-shadow:0_0_8px_rgba(100,255,230,0.8)] cursor-pointer transition"
           >
-            <span>TRAINING</span>
-            <span>DECK</span>
-            <small className="text-xs tracking-[0.14em] text-[#c3cdb0] text-shadow-none">(Offline)</small>
-          </SlabButton>
+            [ TRAINING DECK (OFFLINE) ]
+          </button>
         </div>
 
-        <div
-          className="absolute left-0 top-0 origin-top-left will-change-transform overflow-visible"
-          data-panel="status"
-          style={panelStyle('status', { visibility: statusText ? 'visible' : 'hidden' })}
-        >
-          <div
-            className={`flex items-center w-full h-full px-2.5 text-[15px] tracking-[0.04em] bg-[#05181a]/72 border-2 whitespace-nowrap overflow-hidden text-ellipsis ${statusErr ? 'text-[#ffb1a5] border-[#a55]' : 'text-[#9fe9dc] border-[#2a6a66]'
-              }`}
-            role="status"
-            aria-live="polite"
-          >
-            {statusText}
+        {/* Foreground Bottom-Center Flight Deck Console */}
+        <div className="absolute left-1/2 bottom-[22px] -translate-x-1/2 w-[740px] h-[252px] rounded-t-[14px] rounded-b-[6px] border-4 border-t-[#696864] border-x-[#42423f] border-b-[#222220] bg-[linear-gradient(180deg,#3b3c39_0%,#252624_100%)] shadow-[0_-4px_24px_rgba(0,0,0,0.75),inset_0_2px_0_rgba(255,255,255,0.16)] p-3 flex flex-col gap-2.5">
+          {/* Top CRT Banner */}
+          <div className="h-[46px] rounded-[4px] border-2 border-[#163638] bg-[linear-gradient(180deg,#0b2b2f,#06191d)] shadow-[inset_0_0_18px_rgba(80,255,226,0.22)] flex items-center justify-center">
+            <span className="text-[28px] tracking-[0.08em] text-[#8efdf0] [text-shadow:0_0_12px_rgba(100,255,230,0.8)]">
+              FIGHTER: MULTIPLAYER OPERATIONS
+            </span>
+          </div>
+
+          {/* Lower Console Split: Pilot Profile (Left) + Join with Code (Right) */}
+          <div className="flex-1 grid grid-cols-[1.08fr_1fr] gap-3 min-h-0">
+            {/* Left: Pilot Avatar + Callsign */}
+            <div className="fm-screen rounded-[8px] p-2.5 flex items-center gap-3">
+              <button
+                type="button"
+                className="fm-avatar w-[112px] h-[112px] shrink-0 rounded border-2 border-[#2a7d78] bg-[#041b20]/85 p-1 cursor-pointer hover:border-[#9bfff0]"
+                id="fm-avatar"
+                aria-label="Change flight suit"
+                title="Click to change flight suit"
+                onClick={() => {
+                  const next = (suit + 1) % SUITS.length;
+                  setSuit(next);
+                  storage.set(SUIT_KEY, String(next));
+                  blip(520);
+                }}
+              >
+                <canvas ref={avatarCanvasRef} width={64} height={64} className="w-full h-full block" />
+              </button>
+              <div className="flex-1 flex flex-col gap-2 min-w-0 z-10">
+                <span className="text-[13px] tracking-[0.06em] text-[#8fe8dc]">PILOT CALLSIGN</span>
+                <label className="flex items-center h-9 px-2.5 bg-[#02181c]/95 border-2 border-[#2e8f89] text-[#e9fffb] focus-within:border-[#c8fff6] focus-within:shadow-[0_0_8px_rgba(120,255,235,0.6)]">
+                  <input
+                    id="fm-name"
+                    maxLength={16}
+                    autoComplete="nickname"
+                    aria-label="Pilot callsign"
+                    className="w-full bg-transparent border-0 outline-none text-[#e9fffb] font-[inherit] text-[18px] caret-[#9bfff0]"
+                    value={name}
+                    onChange={(e) => {
+                      setName(e.target.value);
+                      storage.set(NAME_KEY, e.target.value);
+                    }}
+                  />
+                </label>
+                {statusText && (
+                  <div
+                    className={`text-[12px] leading-tight truncate ${
+                      statusErr ? 'text-[#ffb1a5]' : 'text-[#8fe0d4]'
+                    }`}
+                    role="status"
+                    aria-live="polite"
+                  >
+                    {statusText}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Right: Join with Code + Keypad + 3D ENTER */}
+            <div className="rounded-[8px] border-2 border-[#1b2c2c] bg-[#121c1d]/90 p-2 flex flex-col gap-1.5 min-h-0">
+              <div className="text-center text-[15px] tracking-[0.06em] text-[#a6fff0] leading-none">
+                Join with Code
+              </div>
+              <div className="flex-1 grid grid-cols-[126px_1fr] gap-2 min-h-0">
+                {/* Keypad */}
+                <div className="grid grid-cols-3 auto-rows-fr gap-1">
+                  {KEYS.map((k) => (
+                    <button
+                      key={k}
+                      type="button"
+                      className={`appearance-none font-[inherit] text-[16px] text-[#e8efd8] cursor-pointer border-2 border-t-[#a3ac90] border-r-[#3a4034] border-b-[#3a4034] border-l-[#a3ac90] bg-[linear-gradient(180deg,#68725c,#515a47)] [text-shadow:0_1px_0_#1f241c] p-0 hover:brightness-120 active:translate-y-0.5 active:shadow-none focus-visible:outline-2 focus-visible:outline-[#fff7b0] ${
+                        downKey === k ? 'translate-y-0.5 shadow-none' : 'shadow-[0_2px_0_#1c201a]'
+                      }`}
+                      aria-label={k === '⌫' ? 'Backspace' : k === 'CLR' ? 'Clear' : k}
+                      onClick={() => pressKey(k)}
+                    >
+                      {k}
+                    </button>
+                  ))}
+                </div>
+
+                {/* LCD Code Display + 3D Volumetric ENTER / JOIN */}
+                <div className="flex flex-col gap-2 min-h-0">
+                  <div
+                    className={`fm-lcd h-[36px] flex items-center px-2.5 border-2 border-[#1c3837] bg-[linear-gradient(180deg,#0c2b30,#06171b)] shadow-[inset_0_0_16px_rgba(60,255,225,0.22)] [text-shadow:0_0_8px_rgba(100,255,230,0.6)] text-[16px] tracking-wider whitespace-nowrap overflow-hidden ${
+                      code ? 'text-[#a8fff0]' : 'text-[#6ac9bd]'
+                    }${codeBad ? ' bad' : ''}`}
+                    role="status"
+                    aria-live="polite"
+                  >
+                    {!code ? (
+                      'Enter Code'
+                    ) : (
+                      <>
+                        {code.padEnd(Math.max(6, code.length), '_').split('').join(' ')}
+                        <span className="cur" />
+                      </>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={submitJoin}
+                    className="group appearance-none relative flex-1 w-full p-0 bg-transparent border-0 cursor-pointer focus-visible:outline-[3px] focus-visible:outline-[#fff7b0] focus-visible:outline-offset-2"
+                  >
+                    <span
+                      aria-hidden="true"
+                      className="absolute inset-x-0 bottom-[-2px] top-[8px] rounded-[6px] bg-[#2a2421] border-2 border-t-[#6f7468] border-r-[#3a3632] border-b-[#191513] border-l-[#5a5e54] shadow-[0_6px_12px_rgba(0,0,0,0.75)]"
+                    />
+                    <span className="relative flex flex-col items-center justify-center w-full h-full -translate-y-[8px] rounded-[5px] font-[inherit] text-[20px] leading-[1.05] tracking-[0.06em] text-[#f3f7ea] [text-shadow:0_2px_0_#191d16] border-2 border-t-[#96a084] border-r-[#3a4033] border-b-[#232820] border-l-[#6f7861] bg-[linear-gradient(180deg,#59624e_0%,#424a3a_100%)] shadow-[0_10px_0_#191d16,0_12px_8px_rgba(0,0,0,0.65),inset_0_2px_0_rgba(255,255,255,0.2)] transition-[transform,filter,box-shadow] duration-75 group-hover:brightness-[1.14] group-active:-translate-y-[2px] group-active:shadow-[0_4px_0_#191d16,0_6px_5px_rgba(0,0,0,0.6),inset_0_2px_0_rgba(255,255,255,0.14)]">
+                      <span>ENTER /</span>
+                      <span>JOIN</span>
+                    </span>
+                  </button>
+                </div>
+              </div>
+            </div>
           </div>
         </div>
       </div>
-      <div className="fm-fx absolute inset-0 pointer-events-none z-5" />
+
+      {/* CRT scanline overlay */}
+      <div className="fm-fx absolute inset-0 pointer-events-none z-[5]" />
     </div>
   );
 };

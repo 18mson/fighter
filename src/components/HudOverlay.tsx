@@ -87,7 +87,10 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({ onAction }) => {
               style={{ '--buff-accent': def.accentColor } as React.CSSProperties}
               title={`${def.title}: ${def.description}`}
             >
-              {def.icon}
+              <span
+                className="inline-flex items-center"
+                dangerouslySetInnerHTML={{ __html: def.icon }}
+              />
               {count > 1 && <span className="hud-buff-count">x{count}</span>}
             </div>
           );
