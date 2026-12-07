@@ -97,14 +97,15 @@ function pixelCircle(
 }
 
 export class HUD {
-  private readonly container: HTMLElement;
+  private readonly container?: HTMLElement;
   private lastHtml = '';
 
-  constructor(container: HTMLElement) {
+  constructor(container?: HTMLElement) {
     this.container = container;
   }
 
   update(state: HudState): void {
+    if (!this.container) return;
     const {
       aircraft,
       maxHealth,

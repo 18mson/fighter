@@ -81,6 +81,9 @@ export class SoundEngine {
 
   private playEffect(name: string, spatial?: SpatialAudio, volume = 1, playbackRate = 1): boolean {
     if (!this.ctx || !this.masterGain || this.muted) return false;
+    if (this.ctx.state === 'suspended') {
+      void this.ctx.resume();
+    }
     const buffer = this.effects.get(name);
     if (!buffer) return false;
     const source = this.ctx.createBufferSource();
@@ -90,7 +93,7 @@ export class SoundEngine {
     gain.gain.value = volume;
     source.connect(gain);
     this.connectOneShot(gain, spatial);
-    source.start();
+    source.start(this.ctx.currentTime);
     return true;
   }
 
@@ -187,7 +190,43 @@ export class SoundEngine {
 
   playExplosion(spatial?: SpatialAudio): void {
     if (!this.ctx || !this.masterGain || !this.noiseBuffer || this.muted) return;
-    if (this.playEffect('impact', spatial, 0.85)) return;
+    const vol = spatial ? 0.85 : 1.1;
+    if (this.playEffect('impact', spatial, vol)) return;
+    this.playSynthExplosion(spatial, spatial ? 0.42 : 0.55);
+  }
+
+  /** Instant, higher-volume crash impact synced to frame 0 for the local player's aircraft. */
+  playPlayerCrash(): void {
+    if (!this.ctx || !this.masterGain || !this.noiseBuffer || this.muted) return;
+    if (this.ctx.state === 'suspended') {
+      void this.ctx.resume();
+    }
+    const now = this.ctx.currentTime;
+
+    // Cut engine & wind immediately so they don't mask the impact transient
+    this.engineGain?.gain.setTargetAtTime(0, now, 0.015);
+    this.windGain?.gain.setTargetAtTime(0, now, 0.015);
+
+    // Layer an immediate sub-bass punch at t=0 so destruction feels instant
+    const osc = this.ctx.createOscillator();
+    const punchGain = this.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(140, now);
+    osc.frequency.exponentialRampToValueAtTime(36, now + 0.22);
+    punchGain.gain.setValueAtTime(0.65, now);
+    punchGain.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+    osc.connect(punchGain);
+    punchGain.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.25);
+
+    if (!this.playEffect('impact', undefined, 1.35)) {
+      this.playSynthExplosion(undefined, 0.75);
+    }
+  }
+
+  private playSynthExplosion(spatial: SpatialAudio | undefined, peakGain: number): void {
+    if (!this.ctx || !this.masterGain || !this.noiseBuffer) return;
     const now = this.ctx.currentTime;
     const src = this.ctx.createBufferSource();
     src.buffer = this.noiseBuffer;
@@ -198,12 +237,12 @@ export class SoundEngine {
     filter.frequency.exponentialRampToValueAtTime(90, now + 0.55);
 
     const gain = this.ctx.createGain();
-    gain.gain.setValueAtTime(0.42, now);
+    gain.gain.setValueAtTime(peakGain, now);
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.55);
 
     src.connect(filter);
     filter.connect(gain);
-    gain.connect(this.masterGain);
+    this.connectOneShot(gain, spatial);
     src.start(now);
     src.stop(now + 0.56);
   }

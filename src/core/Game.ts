@@ -1,3 +1,4 @@
+import type { HudAction } from '../components/HudOverlay';
 import { LoopbackDemoDriver, parseNetHarness } from '../net/LoopbackDemoDriver';
 import { GAME_MODES, type GameMode } from '../sim/GameMode';
 import type { PlayerId } from '../sim/ids';
@@ -37,9 +38,9 @@ export class Game {
 
   constructor(
     canvas: HTMLCanvasElement,
-    hudContainer: HTMLElement,
-    debugContainer: HTMLElement,
-    buffContainer: HTMLElement,
+    hudContainer?: HTMLElement,
+    debugContainer?: HTMLElement,
+    buffContainer?: HTMLElement,
     options: GameOptions = {}
   ) {
     const harness = parseQueryHarness();
@@ -112,6 +113,14 @@ export class Game {
 
   start(): void {
     this.loop.start();
+  }
+
+  getInput(): InputManager {
+    return this.input;
+  }
+
+  handleHudAction(action: HudAction): void {
+    this.presenter.handleHudAction(action);
   }
 
   destroy(): void {

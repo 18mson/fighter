@@ -16,10 +16,9 @@ import type { PlayerSim } from '../sim/PlayerSim';
 import type { SimEvent } from '../sim/SimEvents';
 import type { Simulation } from '../sim/Simulation';
 import { createAircraftSpriteAtlas } from '../sprites/AircraftSprite';
-import { BuffModal } from '../ui/BuffModal';
-import { DebugPanel } from '../ui/DebugPanel';
+import { useGameStore } from '../store/gameStore';
+import type { HudAction } from '../components/HudOverlay';
 import { HUD, type EvadeFeedback } from '../ui/HUD';
-import { MobileControls } from '../ui/MobileControls';
 import { saveSettings, type GameSettings } from '../ui/SettingsPanel';
 import { expLerp, radToDeg, wrapAngle } from '../utils/MathUtils';
 import type { Vector3 } from '../types';
@@ -28,9 +27,9 @@ import { EnemyView } from './EnemyView';
 
 export interface PresenterDeps {
   canvas: HTMLCanvasElement;
-  hudContainer: HTMLElement;
-  debugContainer: HTMLElement;
-  buffContainer: HTMLElement;
+  hudContainer?: HTMLElement;
+  debugContainer?: HTMLElement;
+  buffContainer?: HTMLElement;
   sim: Simulation;
   world: World;
   localPlayerId: PlayerId;
@@ -62,9 +61,6 @@ export class Presenter {
   private readonly enemyView = new EnemyView();
   private readonly spriteRenderer: SpriteStackRenderer;
   private readonly hud: HUD;
-  private readonly debugPanel: DebugPanel;
-  private readonly buffModal: BuffModal;
-  private readonly mobileControls: MobileControls | null;
 
   private readonly sim: Simulation;
   private readonly world: World;
@@ -93,10 +89,7 @@ export class Presenter {
     this.sound.unlock();
   };
 
-  private readonly onHudClick = (e: MouseEvent): void => {
-    const target = (e.target as HTMLElement | null)?.closest<HTMLElement>('[data-hud-action]');
-    if (!target) return;
-    const action = target.dataset.hudAction;
+  handleHudAction(action: HudAction): void {
     if (action === 'cam') this.camera.cycleMode();
     else if (action === 'weather') {
       this.settings.weather = this.world.cycleWeather();
@@ -105,8 +98,10 @@ export class Presenter {
     else if (action === 'mute') {
       this.settings.muted = this.sound.toggleMute();
       saveSettings(this.settings);
-    } else if (action === 'debug') this.debugPanel.toggle();
-  };
+    } else if (action === 'debug') {
+      useGameStore.getState().toggleDebug();
+    }
+  }
 
   constructor(private readonly deps: PresenterDeps) {
     this.sim = deps.sim;
@@ -117,17 +112,11 @@ export class Presenter {
 
     this.renderer = new CanvasRenderer(deps.canvas, deps.initialQuality);
     this.hud = new HUD(deps.hudContainer);
-    this.debugPanel = new DebugPanel(deps.debugContainer);
-    this.buffModal = new BuffModal(deps.buffContainer);
-    const touchEl =
-      typeof document !== 'undefined' ? document.getElementById('touch-controls') : null;
-    this.mobileControls = touchEl ? new MobileControls(touchEl, deps.input) : null;
     this.sound.setMuted(this.settings.muted);
 
     const atlas = createAircraftSpriteAtlas();
     this.spriteRenderer = new SpriteStackRenderer(atlas.canvas, atlas.stack);
 
-    deps.hudContainer.addEventListener('click', this.onHudClick);
     window.addEventListener('resize', this.onWindowResize);
     window.addEventListener('keydown', this.onFirstInteraction, { once: true });
     window.addEventListener('pointerdown', this.onFirstInteraction, { once: true });
@@ -141,18 +130,17 @@ export class Presenter {
 
   destroy(): void {
     window.removeEventListener('resize', this.onWindowResize);
-    this.deps.hudContainer.removeEventListener('click', this.onHudClick);
-    this.mobileControls?.destroy();
+    useGameStore.getState().reset();
   }
 
   // ───────────────────────────── queries used by Game ─────────────────────────────
 
   isBuffModalOpen(): boolean {
-    return this.buffModal.isOpen();
+    return useGameStore.getState().buffModal.open;
   }
 
   pickBuffIndex(index: number): void {
-    this.buffModal.pickIndex(index);
+    useGameStore.getState().pickBuffIndex(index);
   }
 
   snapCamera(): void {
@@ -170,7 +158,9 @@ export class Presenter {
   handleUiKeys(input: InputManager): void {
     if (input.wasJustPressed('KeyC')) this.camera.cycleMode();
     const debugEnabled = this.deps.debugEnabled ?? import.meta.env.DEV;
-    if (debugEnabled && (input.wasJustPressed('F1') || input.wasJustPressed('Backquote'))) this.debugPanel.toggle();
+    if (debugEnabled && (input.wasJustPressed('F1') || input.wasJustPressed('Backquote'))) {
+      useGameStore.getState().toggleDebug();
+    }
     if (debugEnabled && input.wasJustPressed('KeyG')) this.showGrid = !this.showGrid;
     if (debugEnabled && input.wasJustPressed('KeyV')) this.showSliceDebug = !this.showSliceDebug;
     if (input.wasJustPressed('KeyM')) input.toggleMouseSteer();
@@ -357,7 +347,7 @@ export class Presenter {
         break;
       case 'wreckImpact':
         this.particles.emitExplosion(ev.position, 24);
-        this.sound.playExplosion();
+        this.sound.playExplosion(this.spatialAudio(ev.position));
         break;
       case 'playerHit':
         if (!ev.fatal && ev.weapon === 'missile') {
@@ -379,8 +369,12 @@ export class Presenter {
         }
         break;
       case 'playerCrashed':
-        this.sound.playExplosion(ev.playerId === this.localId ? undefined : this.spatialAudio(ev.position));
-        if (mine(ev.playerId)) this.shakeIntensity = 6.5;
+        if (ev.playerId === this.localId) {
+          this.sound.playPlayerCrash();
+          this.shakeIntensity = 6.5;
+        } else {
+          this.sound.playExplosion(this.spatialAudio(ev.position));
+        }
         break;
       case 'ejectionStarted':
         if (mine(ev.playerId)) this.beginLocalCinematic(ev.position, ev.yaw);
@@ -399,9 +393,13 @@ export class Presenter {
         break;
       case 'buffOffer':
         if (mine(ev.playerId)) {
-          this.buffModal.show(ev.level, [ev.cards[0], ev.cards[1], ev.cards[2]], (chosenId) => {
-            this.deps.onChooseBuff(chosenId);
-          });
+          useGameStore.getState().openBuffModal(
+            ev.level,
+            [ev.cards[0], ev.cards[1], ev.cards[2]],
+            (chosenId) => {
+              this.deps.onChooseBuff(chosenId);
+            }
+          );
         }
         break;
     }
@@ -435,7 +433,8 @@ export class Presenter {
     const evadeReady = local.cooldowns.evade <= 0;
     const cameraMode = this.camera.getMode();
 
-    this.hud.update({
+    const gameStore = useGameStore.getState();
+    gameStore.setHud({
       aircraft: local.state,
       maxHealth: mods.maxHealth,
       level: local.progression.level,
@@ -485,7 +484,7 @@ export class Presenter {
       debugEnabled: this.deps.debugEnabled ?? import.meta.env.DEV,
     });
 
-    this.mobileControls?.update({
+    gameStore.setMobileState({
       empUnlocked: mods.empUnlocked,
       empCooldown: local.cooldowns.emp,
       repairUnlocked: mods.repairUnlocked,
@@ -495,22 +494,24 @@ export class Presenter {
       ejectionPhase: local.ejection.getPhase(),
     });
 
-    this.debugPanel.update({
-      loop: this.getLoopStats(),
-      profiler: this.pipeline.getProfilerSnapshot(),
-      cameraMode,
-      quality: this.renderer.quality,
-      internalWidth: this.renderer.internalWidth,
-      internalHeight: this.renderer.internalHeight,
-      aircraft: local.state,
-      visibleObjects: this.pipeline.getVisibleObjectsCount(),
-      activeChunks: this.world.getActiveChunkCount(),
-      enemiesAlive: this.sim.enemies.getAliveCount(),
-      seed: this.world.seed,
-      showGrid: this.showGrid,
-      showSliceDebug: this.showSliceDebug,
-      net: this.deps.getNetStatus?.() ?? undefined,
-    });
+    if (gameStore.debugVisible) {
+      gameStore.setDebugSnapshot({
+        loop: this.getLoopStats(),
+        profiler: this.pipeline.getProfilerSnapshot(),
+        cameraMode,
+        quality: this.renderer.quality,
+        internalWidth: this.renderer.internalWidth,
+        internalHeight: this.renderer.internalHeight,
+        aircraft: local.state,
+        visibleObjects: this.pipeline.getVisibleObjectsCount(),
+        activeChunks: this.world.getActiveChunkCount(),
+        enemiesAlive: this.sim.enemies.getAliveCount(),
+        seed: this.world.seed,
+        showGrid: this.showGrid,
+        showSliceDebug: this.showSliceDebug,
+        net: this.deps.getNetStatus?.() ?? undefined,
+      });
+    }
 
     let lockTargetPosition: Vector3 | null = null;
     const w = local.weapons;

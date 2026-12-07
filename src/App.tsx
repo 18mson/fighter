@@ -1,0 +1,221 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { BuffModal } from './components/BuffModal';
+import { DebugPanel } from './components/DebugPanel';
+import { HudOverlay, type HudAction } from './components/HudOverlay';
+import { MobileControls } from './components/MobileControls';
+import { OnlineMenu, type OnlineMenuHandlers } from './components/OnlineMenu';
+import { TestPage } from './components/TestPage';
+import { Game } from './core/Game';
+import type { InputManager } from './core/InputManager';
+import { buildIceServers, type IceEnv } from './net/iceConfig';
+import type { LobbyService } from './net/lobby/LobbyService';
+import { createSupabaseLobby } from './net/lobby/SupabaseLobby';
+import { readSupabaseEnv, SUPABASE_ENV_HELP } from './net/lobby/supabaseEnv';
+import { OnlineClientDriver, modeFromWelcome } from './net/OnlineClientDriver';
+import { OnlineHostDriver } from './net/OnlineHostDriver';
+import { joinRoom } from './net/PeerRoom';
+import { GAME_MODES, type PvpRules } from './sim/GameMode';
+import { useAppStore } from './store/appStore';
+import { MENU_CSS } from './ui/menu/menuStyle';
+
+export const App: React.FC = () => {
+  const screen = useAppStore((s) => s.screen);
+  const banner = useAppStore((s) => s.banner);
+  const menuError = useAppStore((s) => s.menuError);
+  const lobby = useAppStore((s) => s.lobby);
+  const lobbyNote = useAppStore((s) => s.lobbyNote);
+  const setScreen = useAppStore((s) => s.setScreen);
+  const showBanner = useAppStore((s) => s.showBanner);
+  const hideBanner = useAppStore((s) => s.hideBanner);
+  const setMenuError = useAppStore((s) => s.setMenuError);
+  const setLobby = useAppStore((s) => s.setLobby);
+
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const gameRef = useRef<Game | null>(null);
+  const [activeInput, setActiveInput] = useState<InputManager | null>(null);
+  const iceServers = useMemo(() => buildIceServers(import.meta.env as IceEnv), []);
+
+  useEffect(() => {
+    if (document.getElementById('fm-style')) return;
+    const s = document.createElement('style');
+    s.id = 'fm-style';
+    s.textContent = MENU_CSS;
+    document.head.appendChild(s);
+  }, []);
+
+  const initLobby = useCallback(async (): Promise<{ service?: LobbyService; note: string }> => {
+    const env = readSupabaseEnv(import.meta.env as Record<string, unknown>);
+    if (!env) {
+      setLobby(undefined, SUPABASE_ENV_HELP);
+      return { service: undefined, note: SUPABASE_ENV_HELP };
+    }
+    try {
+      const created = await createSupabaseLobby(env.url, env.key);
+      setLobby(created, '');
+      return { service: created, note: '' };
+    } catch (e) {
+      console.warn('Lobby disabled:', e);
+      const note = `Room list is off: ${e instanceof Error ? e.message : String(e)}`;
+      setLobby(undefined, note);
+      return { service: undefined, note };
+    }
+  }, [setLobby]);
+
+  const startOffline = useCallback((): void => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    gameRef.current?.destroy();
+    const game = new Game(canvas);
+    gameRef.current = game;
+    setActiveInput(game.getInput());
+    setScreen('playing');
+    game.start();
+  }, [setScreen]);
+
+  const startHost = useCallback(
+    (kind: 'coop' | 'pvp', name: string, pvpRules?: PvpRules, lobbyOverride?: LobbyService): void => {
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+      const seed = Math.floor(Math.random() * 900000) + 100000;
+      const mode =
+        kind === 'pvp'
+          ? { ...GAME_MODES.pvp, pvpRules: pvpRules ?? GAME_MODES.pvp.pvpRules! }
+          : GAME_MODES.coop;
+      const activeLobby = lobbyOverride ?? useAppStore.getState().lobby;
+      showBanner('info', 'Opening room…');
+      gameRef.current?.destroy();
+      const game = new Game(canvas, undefined, undefined, undefined, {
+        seed,
+        mode,
+        localPlayerName: name,
+        driverFactory: (terrain) =>
+          new OnlineHostDriver({
+            seed,
+            mode,
+            terrain,
+            name,
+            iceServers,
+            onRoomReady: (code) => showBanner('info', `Room code: ${code}  (share it, then fly)`),
+            lobby: activeLobby,
+            onError: (msg) => showBanner('error', `Network error: ${msg}`),
+          }),
+      });
+      gameRef.current = game;
+      setActiveInput(game.getInput());
+      setScreen('playing');
+      game.start();
+    },
+    [iceServers, setScreen, showBanner]
+  );
+
+  const startJoin = useCallback(
+    async (code: string, name: string): Promise<void> => {
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+      showBanner('info', `Connecting to ${code.toUpperCase()}…`);
+      try {
+        const joined = await joinRoom({ code, name, iceServers });
+        const mode = modeFromWelcome(joined.welcome.mode);
+        hideBanner();
+        gameRef.current?.destroy();
+        const game = new Game(canvas, undefined, undefined, undefined, {
+          seed: joined.welcome.seed,
+          mode,
+          localPlayerName: name,
+          driverFactory: (terrain) =>
+            new OnlineClientDriver(joined, {
+              name,
+              terrain,
+              onDisconnect: (reason) => showBanner('error', `${reason} Reload the page to play again.`),
+            }),
+        });
+        gameRef.current = game;
+        setActiveInput(game.getInput());
+        setScreen('playing');
+        game.start();
+      } catch (e) {
+        hideBanner();
+        setMenuError(e instanceof Error ? e.message : String(e));
+        setScreen('menu');
+      }
+    },
+    [hideBanner, iceServers, setMenuError, setScreen, showBanner]
+  );
+
+  useEffect(() => {
+    const onPageHide = (): void => {
+      gameRef.current?.destroy();
+    };
+    window.addEventListener('pagehide', onPageHide);
+    return () => {
+      window.removeEventListener('pagehide', onPageHide);
+      gameRef.current?.destroy();
+    };
+  }, []);
+
+  useEffect(() => {
+    const path = window.location.pathname.replace(/\/+$/, '') || '/';
+    if (path === '/test') {
+      setScreen('test');
+      return;
+    }
+
+    const params = new URLSearchParams(window.location.search);
+    const hostParam = params.get('host');
+    const joinParam = params.get('join');
+
+    void (async () => {
+      if (hostParam === 'coop' || hostParam === 'pvp') {
+        const res = await initLobby();
+        startHost(hostParam, 'Host', undefined, res.service);
+      } else if (joinParam) {
+        void startJoin(joinParam, 'Pilot');
+      } else {
+        await initLobby();
+        setScreen('menu');
+      }
+    })();
+  }, [initLobby, setScreen, startHost, startJoin]);
+
+  const menuHandlers = useMemo<OnlineMenuHandlers>(
+    () => ({
+      offline: startOffline,
+      host: (kind, name, pvpRules) => startHost(kind, name, pvpRules),
+      join: (code, name) => void startJoin(code, name),
+    }),
+    [startHost, startJoin, startOffline]
+  );
+
+  const handleHudAction = useCallback((action: HudAction) => {
+    gameRef.current?.handleHudAction(action);
+  }, []);
+
+  return (
+    <div id="app" className="w-full h-full flex items-center justify-center">
+      <div id="viewport" className="relative flex items-center justify-center w-full h-full overflow-hidden touch-none">
+        <canvas ref={canvasRef} id="game-canvas" />
+        <HudOverlay onAction={handleHudAction} />
+        <MobileControls input={activeInput} />
+        <DebugPanel />
+        <BuffModal />
+      </div>
+
+      {screen === 'menu' && (
+        <OnlineMenu handlers={menuHandlers} error={menuError} lobby={lobby} lobbyNote={lobbyNote} />
+      )}
+
+      {screen === 'test' && <TestPage />}
+
+      {banner && (
+        <div
+          className={`fixed top-2 left-1/2 -translate-x-1/2 bg-[#0c1d1f]/95 border px-3 py-1.75 z-60 font-mono text-xs pointer-events-none ${banner.kind === 'error'
+              ? 'border-[#ff8e7e] text-[#ffb1a5]'
+              : 'border-[#94dad1]/55 text-slate-100'
+            }`}
+        >
+          {banner.text}
+        </div>
+      )}
+    </div>
+  );
+};
