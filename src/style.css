@@ -649,6 +649,23 @@ body.touch-mode .hud-btn {
   animation: touch-pulse 0.55s ease-in-out infinite alternate;
 }
 
+/* HOMING MISSILE button (above EVADE) */
+.touch-btn-missile {
+  right: 14px;
+  bottom: 156px;
+  width: 52px;
+  height: 52px;
+  font-size: 10px;
+  background: rgba(14, 116, 144, 0.58);
+  border-color: rgba(34, 211, 238, 0.82);
+  color: #cffafe;
+}
+
+.touch-btn-missile.pressed {
+  background: rgba(6, 182, 212, 0.72);
+  border-color: #ffffff;
+}
+
 /* REAR MISSILE button (above-left of FIRE) */
 .touch-btn-rear {
   right: 78px;

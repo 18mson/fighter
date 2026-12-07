@@ -456,16 +456,28 @@ export class HUD {
     const { width, height } = getProjectionViewport();
     const halfW = width * 0.5;
     const halfH = height * 0.5;
-    const margin = 5;
-    const innerBoundX = halfW - margin;
-    const innerBoundY = halfH - margin;
+    const margin = 6;
+    let visHalfW = halfW;
+    let visHalfH = halfH;
+    if (typeof window !== 'undefined' && window.innerWidth > 0 && window.innerHeight > 0) {
+      const cssScale = Math.max(window.innerWidth / width, window.innerHeight / height);
+      visHalfW = Math.min(halfW, (window.innerWidth / cssScale) * 0.5);
+      visHalfH = Math.min(halfH, (window.innerHeight / cssScale) * 0.5);
+    }
+    const innerBoundX = Math.max(margin, visHalfW - margin);
+    const innerBoundY = Math.max(margin, visHalfH - margin);
 
     const cam = worldToCameraSpace(position, camera);
     if (cam.depth > 8) {
       const scale = camera.focalLength / cam.depth;
       const sx = halfW + cam.x * scale;
       const sy = halfH - cam.z * scale;
-      if (sx >= margin && sx <= width - margin && sy >= margin && sy <= height - margin) {
+      if (
+        sx >= halfW - innerBoundX &&
+        sx <= halfW + innerBoundX &&
+        sy >= halfH - innerBoundY &&
+        sy <= halfH + innerBoundY
+      ) {
         return; // Already visible inside viewport
       }
     }
@@ -486,8 +498,8 @@ export class HUD {
     const ty = absY > 1e-4 ? innerBoundY / absY : 1e9;
     const tEdge = Math.min(tx, ty);
 
-    const ex = Math.round(Math.max(margin, Math.min(width - margin, halfW + dx * tEdge)));
-    const ey = Math.round(Math.max(margin, Math.min(height - margin, halfH + dy * tEdge)));
+    const ex = Math.round(Math.max(halfW - innerBoundX, Math.min(halfW + innerBoundX, halfW + dx * tEdge)));
+    const ey = Math.round(Math.max(halfH - innerBoundY, Math.min(halfH + innerBoundY, halfH + dy * tEdge)));
 
     ctx.fillStyle = '#0a0f1c';
     ctx.fillRect(ex - 3, ey - 3, 6, 6);

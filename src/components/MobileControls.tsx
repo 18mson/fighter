@@ -18,6 +18,7 @@ const ACTION_BUTTONS: readonly ButtonSpec[] = [
   { action: 'repair', label: 'REP', className: 'touch-btn-repair' },
   { action: 'rear', label: 'REAR', className: 'touch-btn-rear' },
   { action: 'evade', label: 'EVADE', className: 'touch-btn-evade' },
+  { action: 'missile', label: 'MSL', className: 'touch-btn-missile' },
   { action: 'brake', label: 'BRK', className: 'touch-btn-brake' },
   { action: 'boost', label: 'BST', className: 'touch-btn-boost' },
   { action: 'fire', label: 'FIRE', className: 'touch-btn-fire' },

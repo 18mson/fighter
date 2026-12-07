@@ -1,5 +1,6 @@
 import { createNeutralIntent, type InputIntent } from '../sim/InputIntent';
 import { clamp } from '../utils/MathUtils';
+import { readGamepadIntent } from './GamepadSource';
 import type { InputManager } from './InputManager';
 
 /** Converts the local keyboard/pointer into a plain InputIntent for the current tick. */
@@ -26,21 +27,27 @@ export function readLocalIntent(input: InputManager): InputIntent {
     if (pitch === 0) pitch = -pointer.y;
   }
 
+  const gp = readGamepadIntent();
+  if (yaw === 0 && gp.yaw !== 0) yaw = gp.yaw;
+  if (pitch === 0 && gp.pitch !== 0) pitch = gp.pitch;
+
   intent.yaw = clamp(yaw, -1, 1);
   intent.pitch = clamp(pitch, -1, 1);
   intent.boost =
-    input.isDown('ShiftLeft') || input.isDown('ShiftRight') || input.isVirtualDown('boost');
-  intent.brake = input.isDown('KeyB') || input.isVirtualDown('brake');
-  intent.fireCannon = input.isDown('Space') || input.isVirtualDown('fire');
+    input.isDown('ShiftLeft') || input.isDown('ShiftRight') || input.isVirtualDown('boost') || gp.boost;
+  intent.brake = input.isDown('KeyB') || input.isVirtualDown('brake') || gp.brake;
+  intent.fireCannon = input.isDown('Space') || input.isVirtualDown('fire') || gp.fireCannon;
   intent.fireMissile =
     input.wasJustPressed('KeyF') ||
     input.wasJustPressed('KeyR') ||
-    input.wasVirtualPressed('missile');
+    input.wasVirtualPressed('missile') ||
+    gp.fireMissile;
   intent.evade =
     input.wasJustPressed('KeyX') ||
-    input.wasVirtualPressed('evade');
-  intent.rearMissile = input.wasJustPressed('KeyZ') || input.wasVirtualPressed('rear');
-  intent.emp = input.wasJustPressed('KeyQ') || input.wasVirtualPressed('emp');
-  intent.repair = input.wasJustPressed('KeyE') || input.wasVirtualPressed('repair');
+    input.wasVirtualPressed('evade') ||
+    gp.evade;
+  intent.rearMissile = input.wasJustPressed('KeyZ') || input.wasVirtualPressed('rear') || gp.rearMissile;
+  intent.emp = input.wasJustPressed('KeyQ') || input.wasVirtualPressed('emp') || gp.emp;
+  intent.repair = input.wasJustPressed('KeyE') || input.wasVirtualPressed('repair') || gp.repair;
   return intent;
 }
