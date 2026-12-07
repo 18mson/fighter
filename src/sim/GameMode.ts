@@ -61,7 +61,7 @@ export const GAME_MODES: Record<GameModeKind, GameMode> = {
     maxPlayers: 4,
     enemyScaling: { base: 5, perExtraPlayer: 2, max: 11 },
     enemyLevelRule: 'average',
-    cannonDamage: 5,
+    cannonDamage: 4,
     missileDamage: 50,
   },
   pvp: {
@@ -74,7 +74,7 @@ export const GAME_MODES: Record<GameModeKind, GameMode> = {
     maxPlayers: 8,
     enemyScaling: { base: 0, perExtraPlayer: 0, max: 0 },
     enemyLevelRule: 'max',
-    cannonDamage: 10,
+    cannonDamage: 7,
     missileDamage: 60,
     pvpRules: { teams: false, limit: 'kills', killLimit: 10, timeLimitSeconds: 300 },
   },

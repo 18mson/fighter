@@ -26,7 +26,7 @@ export interface SimulationOptions {
 }
 
 const ENEMY_CANNON_HIT_RADIUS_SQ = 28 * 28;
-const ENEMY_CANNON_DAMAGE = 34;
+const ENEMY_CANNON_DAMAGE = 20;
 const PLAYER_CANNON_HIT_RADIUS_SQ = 20 * 20;
 const CANNON_ENERGY_COST = 0.085;
 const CANNON_RECHARGE_RATE = 0.34;

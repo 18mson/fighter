@@ -4,6 +4,8 @@ import { PixelBuffer } from './PixelBuffer';
 export class CanvasRenderer {
   internalWidth: number = GAME_CONFIG.INTERNAL_WIDTH;
   internalHeight: number = GAME_CONFIG.INTERNAL_HEIGHT;
+  displayWidth: number = GAME_CONFIG.INTERNAL_WIDTH * 2;
+  displayHeight: number = Math.max(540, GAME_CONFIG.INTERNAL_HEIGHT * 2);
   quality: QualityPreset = 'medium';
 
   private readonly displayCanvas: HTMLCanvasElement;
@@ -40,6 +42,10 @@ export class CanvasRenderer {
     return this.bufferCtx;
   }
 
+  get displayContext(): CanvasRenderingContext2D {
+    return this.displayCtx;
+  }
+
   get focalScale(): number {
     return this.internalHeight / 216;
   }
@@ -72,8 +78,11 @@ export class CanvasRenderer {
     const targetW = Math.max(1, Math.ceil(this.internalWidth * scale));
     const targetH = Math.max(1, Math.ceil(this.internalHeight * scale));
 
-    this.displayCanvas.width = this.internalWidth;
-    this.displayCanvas.height = this.internalHeight;
+    this.displayHeight = Math.max(540, this.internalHeight * 2);
+    this.displayWidth = Math.max(512, Math.round((this.displayHeight * aspect) / 2) * 2);
+
+    this.displayCanvas.width = this.displayWidth;
+    this.displayCanvas.height = this.displayHeight;
     this.displayCanvas.style.width = `${targetW}px`;
     this.displayCanvas.style.height = `${targetH}px`;
 

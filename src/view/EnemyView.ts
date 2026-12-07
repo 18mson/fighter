@@ -59,6 +59,18 @@ export class EnemyView {
             flameLevel: 1,
             flameTime: timeSec + i * 0.37,
           });
+          const hp = e.health ?? 100;
+          if (hp > 0 && hp < 100) {
+            const ratio = Math.max(0, Math.min(1, hp / 100));
+            const barW = Math.max(12, Math.min(34, Math.round(24 * renderScale)));
+            const barH = Math.max(2, Math.round(3 * Math.min(1.4, Math.max(0.7, renderScale))));
+            const barX = Math.round(proj.screenX - barW / 2);
+            const barY = Math.round(proj.screenY - Math.max(10, 18 * renderScale) - barH);
+            ctx.fillStyle = 'rgba(10, 14, 20, 0.85)';
+            ctx.fillRect(barX - 1, barY - 1, barW + 2, barH + 2);
+            ctx.fillStyle = ratio > 0.5 ? '#4ade80' : ratio > 0.25 ? '#facc15' : '#ef4444';
+            ctx.fillRect(barX, barY, Math.max(1, Math.round(barW * ratio)), barH);
+          }
         },
       });
     }

@@ -576,6 +576,9 @@ export class Presenter {
         empCooldown: local.cooldowns.emp,
         repairUnlocked: mods.repairUnlocked,
         repairCooldown: local.cooldowns.repair,
+        cannonEnergy: local.weapons.cannonEnergy,
+        cannonOverheated: local.weapons.cannonOverheated,
+        missileCooldown: local.weapons.missileCooldown,
       },
     });
   }

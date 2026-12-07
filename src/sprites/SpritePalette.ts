@@ -40,6 +40,20 @@ export const ENEMY_PALETTE: AircraftPalette = {
   engineRim: '#57534e',
 };
 
+export const THERMAL_PALETTE: AircraftPalette = {
+  hullLight: '#ff4d4d',
+  hullMid: '#dc2626',
+  hullDark: '#991b1b',
+  hullShadow: '#450a0a',
+  accentRed: '#ff6b6b',
+  accentOrange: '#ff9966',
+  canopyHighlight: '#ffd6cc',
+  canopyMain: '#ff7b54',
+  canopyDark: '#b91c1c',
+  engineDark: '#7f1d1d',
+  engineRim: '#ff5252',
+};
+
 export const TERRAIN_PALETTE = {
   deepWater: '#0f294a',
   midWater: '#153b66',

@@ -11,7 +11,8 @@ import type { ProjectileSystem } from '../entities/ProjectileSystem';
 import type { WreckSystem } from '../entities/WreckSystem';
 import type { PlayerSim } from '../sim/PlayerSim';
 import type { CameraMode, CameraState, RenderableItem, Vector3 } from '../types';
-import type { CockpitRadarBlip, HUD } from '../ui/HUD';
+import type { HUD } from '../ui/HUD';
+import type { CockpitRadarBlip } from '../ui/cockpit/CockpitRenderer';
 import type { World } from '../world/World';
 import { renderCloudFogOverlay } from './AtmosphereRenderer';
 import type { EnemyView } from '../view/EnemyView';
@@ -53,6 +54,9 @@ export interface RenderSceneInput {
     empCooldown: number;
     repairUnlocked: boolean;
     repairCooldown: number;
+    cannonEnergy: number;
+    cannonOverheated: boolean;
+    missileCooldown: number;
   };
 }
 
@@ -226,14 +230,27 @@ export class RenderPipeline {
     renderCloudFogOverlay(ctx, immersion, world.getAtmosphere(), width, height);
     const postMs = performance.now() - postStartMs;
 
-    // Pass 5: Cockpit overlay (only when pilot is in cockpit & not in rescue cutscene)
+    ctx.restore();
+
+    // Pass 5: Present 3D world buffer to display canvas
+    renderer.present();
+
+    // Pass 6: High-res Cockpit overlay directly on displayCanvas
     const hudStartMs = performance.now();
     if (cameraMode === 'cockpit' && !scene.ejection.isActive()) {
       const blips: CockpitRadarBlip[] = [];
+      const thermalTargets: NonNullable<import('../ui/cockpit/CockpitRenderer').CockpitData['thermalTargets']> = [];
       const pPos = scene.aircraft.state.position;
       for (const e of scene.enemies.getEnemies()) {
         if (!e.alive) continue;
         blips.push({ dx: e.position.x - pPos.x, dy: e.position.y - pPos.y, kind: 'enemy' });
+        thermalTargets.push({
+          position: e.position,
+          pitch: e.pitch,
+          yaw: e.yaw,
+          roll: e.roll,
+          kind: 'enemy',
+        });
       }
       for (const mp of scene.missiles.getEnemyMissilePositions()) {
         blips.push({ dx: mp.x - pPos.x, dy: mp.y - pPos.y, kind: 'missile' });
@@ -245,26 +262,43 @@ export class RenderPipeline {
           dy: rp.state.position.y - pPos.y,
           kind: rp.team === scene.localTeam ? 'ally' : 'rival',
         });
+        thermalTargets.push({
+          position: rp.state.position,
+          pitch: rp.state.pitch,
+          yaw: rp.state.yaw,
+          roll: rp.state.roll,
+          kind: 'player',
+        });
       }
-      scene.hud.renderCockpitOverlay(
-        ctx,
+      const co = scene.cockpitOptions;
+      const displayCtx = renderer.displayContext;
+      displayCtx.save();
+      displayCtx.imageSmoothingEnabled = false;
+      scene.hud.renderCockpitOverlay(displayCtx, {
+        aircraft: scene.aircraft.state,
         camera,
-        scene.aircraft.state,
-        scene.cockpitOptions
-          ? {
-              ...scene.cockpitOptions,
-              incomingCount: scene.incoming.count,
-              blips,
-            }
-          : undefined
-      );
+        timeSec: performance.now() * 0.001,
+        maxHealth: co?.maxHealth ?? 100,
+        level: co?.level ?? 1,
+        killsInLevel: co?.killsInLevel ?? 0,
+        killsRequired: co?.killsRequired ?? 5,
+        empUnlocked: co?.empUnlocked ?? false,
+        empCooldown: co?.empCooldown ?? 0,
+        repairUnlocked: co?.repairUnlocked ?? false,
+        repairCooldown: co?.repairCooldown ?? 0,
+        cannonEnergy: co?.cannonEnergy ?? 1,
+        cannonOverheated: co?.cannonOverheated ?? false,
+        missileCooldown: co?.missileCooldown ?? 0,
+        lockProgress: scene.lockProgress,
+        lockTargetPosition: scene.lockTargetPosition,
+        incoming: scene.incoming,
+        evadeReady: scene.evadeReady,
+        blips,
+        thermalTargets,
+      });
+      displayCtx.restore();
     }
     const hudMs = performance.now() - hudStartMs;
-
-    ctx.restore();
-
-    // Pass 6: Present buffer to display canvas
-    renderer.present();
 
     const totalMs = performance.now() - startMs;
     this.profiler.recordFrame(
