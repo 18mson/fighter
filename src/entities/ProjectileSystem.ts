@@ -76,6 +76,22 @@ export class ProjectileSystem {
     }
   }
 
+  /** Spawns an enemy cannon bolt aimed toward `targetPos` (marked with ownerTeam = -1). */
+  fireEnemyBolt(origin: Vector3, targetPos: Vector3, speed = 460): void {
+    const dx = targetPos.x - origin.x;
+    const dy = targetPos.y - origin.y;
+    const dz = targetPos.z - origin.z;
+    const dist = Math.hypot(dx, dy, dz);
+    if (dist <= 1e-4) return;
+    const inv = speed / dist;
+    this.spawn(
+      { x: origin.x, y: origin.y, z: origin.z },
+      { x: dx * inv, y: dy * inv, z: dz * inv },
+      NO_ID,
+      -1
+    );
+  }
+
   private spawn(position: Vector3, velocity: Vector3, ownerId: PlayerId, ownerTeam: number): void {
     for (let i = 0; i < this.pool.length; i++) {
       const p = this.pool[i];

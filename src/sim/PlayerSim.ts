@@ -3,6 +3,7 @@ import { Aircraft } from '../entities/Aircraft';
 import { EjectionSequence } from '../entities/EjectionSequence';
 import { EMPTY_INCOMING_STATUS, type IncomingMissileStatus } from '../entities/MissileSystem';
 import type { AircraftState } from '../types';
+import { HealthRegen } from './HealthRegen';
 import type { EntityId, PlayerId } from './ids';
 import type { LockTargetKind } from './LockOn';
 
@@ -33,6 +34,7 @@ export class PlayerSim {
   readonly airframe = new Aircraft();
   readonly ejection = new EjectionSequence();
   readonly progression = new RoguelikeManager();
+  readonly regen = new HealthRegen();
 
   readonly weapons: PlayerWeapons = {
     cannonCooldown: 0,

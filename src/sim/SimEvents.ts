@@ -1,6 +1,7 @@
 import type { BuffDefinition } from '../core/RoguelikeManager';
 import type { Vector3 } from '../types';
 import type { EntityId, PlayerId } from './ids';
+import type { LevelPhase } from './levels/MissionTypes';
 
 /**
  * Things that happened during a simulation step. The simulation never plays sounds or spawns
@@ -33,4 +34,7 @@ export type SimEvent =
   | { type: 'missileDetonate'; position: Vector3 }
   | { type: 'wreckSmoke'; position: Vector3 }
   | { type: 'wreckImpact'; position: Vector3 }
-  | { type: 'buffOffer'; playerId: PlayerId; level: number; cards: readonly BuffDefinition[] };
+  | { type: 'buffOffer'; playerId: PlayerId; level: number; cards: readonly BuffDefinition[] }
+  | { type: 'levelPhase'; phase: LevelPhase; level: number; levelName: string; missionLabel: string }
+  | { type: 'gameOver'; level: number; kills: number; elapsedSec: number; deaths: number }
+  | { type: 'runComplete'; level: number; kills: number; elapsedSec: number; deaths: number };

@@ -7,6 +7,7 @@ import { MENU_CSS } from '../ui/menu/menuStyle';
 
 export interface OnlineMenuHandlers {
   offline(): void;
+  training(): void;
   practice(): void;
   host(kind: 'coop' | 'pvp', name: string, pvpRules?: PvpRules): void;
   join(code: string, name: string): void;
@@ -545,60 +546,50 @@ export const OnlineMenu: React.FC<OnlineMenuProps> = ({ handlers, error = '', lo
           </div>
         </div>
 
-        {/* Right Deck 3D Armored Kiosk: TRAINING DECK (OFFLINE) & PRACTICE MODE */}
-        <div
-          className="absolute right-4 top-62 w-72"
-          style={{ transform: 'perspective(760px) rotateY(-18deg) rotateX(8deg) rotateZ(4deg)' }}
-        >
-          {/* Cast shadow on carrier deck */}
+        {/* Center Floating Glass Hologram: SOLO / CAMPAIGN / PRACTICE */}
+        <div className="absolute left-1/2 top-54 -translate-x-1/2 w-72">
+          {/* Hologram light-cone projection underneath */}
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute -bottom-4 left-2 right-2 h-6 bg-black/65 blur-xs rounded-full"
+            className="pointer-events-none absolute left-1/2 -bottom-10 -translate-x-1/2 w-56 h-12 bg-[radial-gradient(ellipse_at_50%_0%,rgba(120,245,255,0.3),transparent_72%)] blur-xs"
           />
-          <div className="relative w-full">
-            {/* Top angled monitor housing */}
-            <div className="rounded-t-md border-2 border-t-[#5c5a56] border-x-[#383633] border-b-[#1c1b19] bg-linear-to-b from-[#343432] to-[#1e1e1d] p-2 shadow-[0_8px_16px_rgba(0,0,0,0.7)] flex flex-col gap-1.5">
-              <button
-                type="button"
-                id="fm-offline"
-                onClick={() => {
-                  blip();
-                  leave(() => handlers.offline());
-                }}
-                className="w-full min-h-10 px-2 rounded-xs border border-[#72f5e8] bg-linear-to-b from-[#0f454c] to-[#07262b] shadow-[inset_0_0_14px_rgba(90,255,235,0.35),0_0_14px_rgba(80,255,230,0.35)] flex items-center justify-center hover:brightness-125 active:translate-y-0.5 cursor-pointer transition focus-visible:outline-3 focus-visible:outline-[#fff7b0]"
-              >
-                <span className="text-sm tracking-wider whitespace-nowrap text-[#b6fff8] [text-shadow:0_0_8px_rgba(100,255,235,0.9)]">
-                  [ TRAINING DECK (OFFLINE) ]
-                </span>
-              </button>
-              <button
-                type="button"
-                id="fm-practice"
-                onClick={() => {
-                  blip(720);
-                  leave(() => handlers.practice());
-                }}
-                className="w-full min-h-9 px-2 rounded-xs border border-[#fbbf24]/80 bg-linear-to-b from-[#3b2f10] to-[#1f1807] shadow-[inset_0_0_12px_rgba(251,191,36,0.28)] flex items-center justify-center hover:brightness-125 active:translate-y-0.5 cursor-pointer transition focus-visible:outline-3 focus-visible:outline-[#fff7b0]"
-              >
-                <span className="text-xs tracking-wider whitespace-nowrap text-[#fde68a] [text-shadow:0_0_8px_rgba(251,191,36,0.75)]">
-                  [ PRACTICE MODE ]
-                </span>
-              </button>
-              {/* Hardware status LEDs */}
-              <div className="mt-0.5 px-1 flex items-center justify-between">
-                <div className="flex items-center gap-1.5">
-                  <span className="w-1.5 h-1.5 rounded-full bg-red-500 shadow-[0_0_5px_#ef4444]" />
-                  <span className="w-1.5 h-1.5 rounded-full bg-amber-400 shadow-[0_0_5px_#fbbf24]" />
-                  <span className="w-1.5 h-1.5 rounded-full bg-teal-300 shadow-[0_0_5px_#5eead4]" />
-                </div>
-                <span className="w-10 h-1 rounded-full bg-[#111211] border border-white/10" />
-              </div>
+          <div className="relative w-full rounded-md border-2 border-[#b8f7ff]/75 bg-[linear-gradient(155deg,rgba(150,225,245,0.22),rgba(70,150,180,0.16))] backdrop-blur-[2px] shadow-[0_0_22px_rgba(110,235,255,0.35),inset_0_0_20px_rgba(200,250,255,0.18)] px-3 py-2.5 flex flex-col gap-1.5">
+            <div className="text-center text-xs tracking-[0.18em] text-[#f0ffff]/90 [text-shadow:0_0_8px_rgba(140,245,255,0.8)] pb-0.5 border-b border-white/20">
+              SOLO SORTIE
             </div>
-            {/* Armored pedestal base */}
-            <div className="mx-2 h-10 border-x-2 border-b-2 border-[#2a2927] bg-linear-to-b from-[#252422] to-[#161514] flex items-center justify-around px-3">
-              <span className="w-12 h-5 rounded-xs bg-[#1b1a19] border border-[#3a3835]/60" />
-              <span className="w-12 h-5 rounded-xs bg-[#1b1a19] border border-[#3a3835]/60" />
-            </div>
+            <button
+              type="button"
+              id="fm-training"
+              onClick={() => {
+                blip(620);
+                leave(() => handlers.training());
+              }}
+              className="w-full min-h-9 px-2.5 rounded-sm border border-[#6ee7b7]/80 bg-[#34d399]/16 hover:bg-[#34d399]/30 hover:border-white flex items-center justify-center text-sm tracking-wider whitespace-nowrap text-[#d1fae5] [text-shadow:0_0_10px_rgba(52,211,153,0.9)] cursor-pointer transition active:translate-y-0.5 focus-visible:outline-3 focus-visible:outline-[#fff7b0]"
+            >
+              <span>[ CAMPAIGN ]</span>
+            </button>
+            <button
+              type="button"
+              id="fm-offline"
+              onClick={() => {
+                blip();
+                leave(() => handlers.offline());
+              }}
+              className="w-full min-h-9 px-2.5 rounded-sm border border-[#c6faff]/80 bg-[#7be8ff]/12 hover:bg-[#9ef0ff]/28 hover:border-white flex items-center justify-center text-sm tracking-wider whitespace-nowrap text-[#f2ffff] [text-shadow:0_0_10px_rgba(130,245,255,0.9)] cursor-pointer transition active:translate-y-0.5 focus-visible:outline-3 focus-visible:outline-[#fff7b0]"
+            >
+              <span>[ HARDCORE ]</span>
+            </button>
+            <button
+              type="button"
+              id="fm-practice"
+              onClick={() => {
+                blip(720);
+                leave(() => handlers.practice());
+              }}
+              className="w-full min-h-8 px-2.5 rounded-sm border border-[#fde68a]/70 bg-[#fbbf24]/14 hover:bg-[#fbbf24]/28 hover:border-white flex items-center justify-center text-xs tracking-wider whitespace-nowrap text-[#fef3c7] [text-shadow:0_0_8px_rgba(251,191,36,0.8)] cursor-pointer transition active:translate-y-0.5 focus-visible:outline-3 focus-visible:outline-[#fff7b0]"
+            >
+              <span>[ PRACTICE ]</span>
+            </button>
           </div>
         </div>
 
@@ -822,12 +813,22 @@ export const OnlineMenu: React.FC<OnlineMenuProps> = ({ handlers, error = '', lo
           <button
             type="button"
             onClick={() => {
+              blip(620);
+              leave(() => handlers.training());
+            }}
+            className="w-full min-h-11 px-3 rounded-sm border-2 border-[#34d399]/80 bg-[#0b3b2e]/90 active:translate-y-0.5 flex items-center justify-center text-sm tracking-wider whitespace-nowrap text-[#a7f3d0]"
+          >
+            <span>[ CAMPAIGN ]</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
               blip();
               leave(() => handlers.offline());
             }}
             className="w-full min-h-11 px-3 rounded-sm border-2 border-[#72f5e8] bg-[#0a363c]/90 active:translate-y-0.5 flex items-center justify-center text-sm tracking-wider whitespace-nowrap text-[#b6fff8]"
           >
-            <span>[ TRAINING DECK (OFFLINE) ]</span>
+            <span>[ HARDCORE ]</span>
           </button>
           <button
             type="button"
@@ -837,7 +838,7 @@ export const OnlineMenu: React.FC<OnlineMenuProps> = ({ handlers, error = '', lo
             }}
             className="w-full min-h-11 px-3 rounded-sm border-2 border-[#fbbf24]/80 bg-[#2b220b]/90 active:translate-y-0.5 flex items-center justify-center text-sm tracking-wider whitespace-nowrap text-[#fde68a]"
           >
-            <span>[ PRACTICE MODE ]</span>
+            <span>[ PRACTICE ]</span>
           </button>
         </div>
 

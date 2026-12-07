@@ -22,6 +22,7 @@ export interface PlayerSnapshot {
   deaths: number;
   respawnTimer: number;
   invulnerabilityTimer: number;
+  regenDelayTimer: number;
   /** Host-computed, so a client shows the same evade window the host will judge. */
   incoming: IncomingMissileStatus;
   progression: { level: number; killsInLevel: number; buffs: BuffId[] };
@@ -59,6 +60,7 @@ export function takeSnapshot(sim: Simulation): SimSnapshot {
       deaths: p.deaths,
       respawnTimer: p.respawnTimer,
       invulnerabilityTimer: p.invulnerabilityTimer,
+      regenDelayTimer: p.regen.delayTimer,
       // Infinity is not representable in JSON; 1e9 behaves the same for every comparison we make.
       incoming: {
         ...p.incoming,
@@ -106,6 +108,8 @@ export function applyPlayerSnapshot(sim: Simulation, ps: PlayerSnapshot): Player
   p.deaths = ps.deaths;
   p.respawnTimer = ps.respawnTimer;
   p.invulnerabilityTimer = ps.invulnerabilityTimer;
+  p.regen.delayTimer = ps.regenDelayTimer ?? 0;
+  p.regen.active = false;
   p.incoming = ps.incoming ?? EMPTY_INCOMING_STATUS;
   p.progression.resetRun();
   for (const id of ps.progression.buffs) p.progression.applyBuff(id);

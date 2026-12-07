@@ -10,7 +10,8 @@ export type BuffId =
   | 'extended_reflex'
   | 'afterburner_core'
   | 'emp_flare'
-  | 'repair_drone';
+  | 'repair_drone'
+  | 'nanite_weave';
 
 export type BuffCategory = 'OFFENSE' | 'DEFENSE' | 'MOBILITY' | 'TACTICAL';
 
@@ -38,6 +39,9 @@ export interface PlayerModifiers {
   repairUnlocked: boolean;
   repairCooldown: number;
   repairAmount: number;
+  regenDelay: number;
+  regenRate: number;
+  regenCapRatio: number;
 }
 
 function pxIcon(color: string, rects: readonly [number, number, number, number][]): string {
@@ -192,6 +196,21 @@ export const BUFF_CATALOG: readonly BuffDefinition[] = [
       [1, 7, 2, 2],
     ]),
   },
+  {
+    id: 'nanite_weave',
+    title: 'NANITE WEAVE',
+    category: 'DEFENSE',
+    description: '-1.5s regen delay, +2 HP/s, +15% regen cap',
+    accentColor: '#22d3ee',
+    icon: pxIcon('#22d3ee', [
+      [2, 1, 6, 1],
+      [1, 2, 2, 6],
+      [7, 2, 2, 6],
+      [4, 3, 2, 4],
+      [3, 4, 4, 2],
+      [2, 8, 6, 1],
+    ]),
+  },
 ];
 
 export const BUFF_BY_ID: Record<BuffId, BuffDefinition> = Object.fromEntries(
@@ -214,6 +233,9 @@ export function createDefaultModifiers(): PlayerModifiers {
     repairUnlocked: false,
     repairCooldown: 18,
     repairAmount: 35,
+    regenDelay: 6.0,
+    regenRate: 3.0,
+    regenCapRatio: 0.9,
   };
 }
 
@@ -302,6 +324,11 @@ export class RoguelikeManager {
         } else {
           m.repairUnlocked = true;
         }
+        return 0;
+      case 'nanite_weave':
+        m.regenDelay = Math.max(2.5, m.regenDelay - 1.5);
+        m.regenRate += 2;
+        m.regenCapRatio = Math.min(1, m.regenCapRatio + 0.15);
         return 0;
     }
   }

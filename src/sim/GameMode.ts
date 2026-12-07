@@ -34,6 +34,10 @@ export interface GameMode {
   cannonDamage: number;
   /** Damage dealt to a player by one missile. */
   missileDamage: number;
+  /** Controls whether the structured LevelDirector runs (`director`) or legacy endless mode (`legacy`). */
+  levelMode?: 'director' | 'legacy';
+  /** Training mode: dying respawns via ejection while keeping level, buffs, and incrementing deaths. */
+  noGameOver?: boolean;
   pvpRules?: PvpRules;
 }
 
@@ -50,6 +54,7 @@ export const GAME_MODES: Record<GameModeKind, GameMode> = {
     enemyLevelRule: 'max',
     cannonDamage: 0,
     missileDamage: 50,
+    levelMode: 'director',
   },
   coop: {
     kind: 'coop',
@@ -63,6 +68,7 @@ export const GAME_MODES: Record<GameModeKind, GameMode> = {
     enemyLevelRule: 'average',
     cannonDamage: 4,
     missileDamage: 50,
+    levelMode: 'legacy',
   },
   pvp: {
     kind: 'pvp',
@@ -76,6 +82,7 @@ export const GAME_MODES: Record<GameModeKind, GameMode> = {
     enemyLevelRule: 'max',
     cannonDamage: 7,
     missileDamage: 60,
+    levelMode: 'legacy',
     pvpRules: { teams: false, limit: 'kills', killLimit: 10, timeLimitSeconds: 300 },
   },
 };

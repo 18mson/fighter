@@ -24,12 +24,12 @@ function patrol(sim: Simulation, id: PlayerId, t: number): InputIntent {
 }
 
 describe('Enemy scaling with the number of pilots', () => {
-  it('coop: 5, 7, 9, 11 enemies for 1..4 pilots; single stays at 5; pvp has none', () => {
+  it('coop: 5, 7, 9, 11 enemies for 1..4 pilots; single starts at 0 in briefing; pvp has none', () => {
     const counts = [1, 2, 3, 4].map((n) => coopSim(n).enemies.getEnemies().length);
     expect(counts).toEqual([5, 7, 9, 11]);
     const single = new Simulation({ seed: 1, mode: GAME_MODES.single, terrain: FLAT });
     single.addPlayer('solo');
-    expect(single.enemies.getEnemies().length).toBe(5);
+    expect(single.enemies.getEnemies().length).toBe(0);
     const pvp = new Simulation({ seed: 1, mode: GAME_MODES.pvp, terrain: FLAT });
     pvp.addPlayer('a');
     pvp.addPlayer('b');
@@ -138,5 +138,98 @@ describe('Missile pressure with several pilots', () => {
     sim.removePlayer(2);
     sim.step(DT, new Map());
     expect(sim.missiles.getActiveEnemyMissileCount(2)).toBe(0);
+  });
+});
+
+describe('Coop 3.0s respawn cooldown & Game Over (G11)', () => {
+  it('crashing in coop preserves score/buffs, uses 3.0s higher eject, and restores control at 3.0s', () => {
+    const sim = coopSim(2);
+    const p1 = sim.getPlayer(1)!;
+    const p2 = sim.getPlayer(2)!;
+    p1.score = 7;
+    p1.progression.applyBuff('rapid_cannons');
+    p2.state.position = { x: 1000, y: 1000, z: 150 };
+
+    // Crash p1 into ground
+    p1.state.position.z = -10;
+    p1.state.pitch = -0.5;
+    let crashed = false;
+    for (let i = 0; i < 5 && !crashed; i++) {
+      const evs = sim.step(DT, new Map([[1, { ...createNeutralIntent(), pitch: -1 }], [2, patrol(sim, 2, i)]]));
+      if (evs.some((e) => e.type === 'playerCrashed' && e.playerId === 1)) crashed = true;
+    }
+    expect(crashed).toBe(true);
+    expect(sim.coopGameOver).toBe(false);
+    expect(p1.phase).toBe('ejecting');
+    expect(p1.score).toBe(7);
+    expect(p1.progression.activeBuffs).toContain('rapid_cannons');
+    expect(p1.ejection.getRemainingSeconds()).toBeCloseTo(3.0, 1);
+
+    // Step 3.0s (180 ticks) + 2 ticks -> ejection completes within 3.1s
+    let finished = false;
+    for (let t = 0; t <= 185 && !finished; t++) {
+      const evs = sim.step(DT, new Map([[2, patrol(sim, 2, t + 10)]]));
+      if (evs.some((e) => e.type === 'ejectionFinished' && e.playerId === 1)) finished = true;
+    }
+    expect(finished).toBe(true);
+    expect(p1.phase).toBe('alive');
+    expect(p1.state.health).toBe(p1.progression.modifiers.maxHealth);
+  });
+
+  it('triggers gameOver if the second player dies while the first is still in 3.0s cooldown', () => {
+    const sim = coopSim(2);
+    const p1 = sim.getPlayer(1)!;
+    const p2 = sim.getPlayer(2)!;
+
+    // Crash p1
+    p1.state.position.z = -10;
+    p1.state.pitch = -0.5;
+    for (let i = 0; i < 5 && p1.phase === 'alive'; i++) {
+      sim.step(DT, new Map([[1, { ...createNeutralIntent(), pitch: -1 }], [2, patrol(sim, 2, i)]]));
+    }
+    expect(p1.phase).toBe('ejecting');
+    expect(sim.coopGameOver).toBe(false);
+
+    // Crash p2 1.0s later (inside p1's 3.0s cooldown)
+    for (let i = 0; i < 60; i++) {
+      sim.step(DT, new Map([[2, patrol(sim, 2, i + 10)]]));
+    }
+    expect(p1.phase).toBe('ejecting');
+
+    p2.state.position.z = -10;
+    p2.state.pitch = -0.5;
+    const allEvs: SimEvent[] = [];
+    for (let i = 0; i < 5 && !sim.coopGameOver; i++) {
+      allEvs.push(...sim.step(DT, new Map([[2, { ...createNeutralIntent(), pitch: -1 }]])));
+    }
+    expect(sim.coopGameOver).toBe(true);
+    expect(allEvs.some((e) => e.type === 'gameOver')).toBe(true);
+  });
+
+  it('does NOT trigger gameOver if the second player dies after the first finished respawning (>3.0s)', () => {
+    const sim = coopSim(2);
+    const p1 = sim.getPlayer(1)!;
+    const p2 = sim.getPlayer(2)!;
+
+    // Crash p1
+    p1.state.position.z = -10;
+    p1.state.pitch = -0.5;
+    for (let i = 0; i < 5 && p1.phase === 'alive'; i++) {
+      sim.step(DT, new Map([[1, { ...createNeutralIntent(), pitch: -1 }], [2, patrol(sim, 2, i)]]));
+    }
+    // Wait > 3.0s so p1 is alive again
+    for (let i = 0; i < 190 && p1.phase !== 'alive'; i++) {
+      sim.step(DT, new Map([[2, patrol(sim, 2, i + 10)]]));
+    }
+    expect(p1.phase).toBe('alive');
+
+    // Now crash p2
+    p2.state.position.z = -10;
+    p2.state.pitch = -0.5;
+    for (let i = 0; i < 5 && p2.phase === 'alive'; i++) {
+      sim.step(DT, new Map([[1, patrol(sim, 1, i)], [2, { ...createNeutralIntent(), pitch: -1 }]]));
+    }
+    expect(p2.phase).toBe('ejecting');
+    expect(sim.coopGameOver).toBe(false);
   });
 });

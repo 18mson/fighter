@@ -404,6 +404,12 @@ export class Presenter {
           );
         }
         break;
+      case 'gameOver':
+        useGameStore.getState().openGameOver(ev.level, ev.kills, ev.elapsedSec, false, ev.deaths);
+        break;
+      case 'runComplete':
+        useGameStore.getState().openGameOver(ev.level, ev.kills, ev.elapsedSec, true, ev.deaths);
+        break;
     }
   }
 
@@ -442,7 +448,30 @@ export class Presenter {
     const hitMarker = this.hitMarkerTimer > 0;
     const damageVisible = this.damageDirectionTimer > 0;
     const lockedReady = lockProgress >= 1;
-    const hudKey = `${cameraMode}|${this.renderer.quality}|${this.world.weather}|${this.sound.isMuted()}|${ejectionPhase}|${hitMarker}|${damageVisible}|${this.evadeFeedback}|${evadeReady}|${incoming.inEvadeWindow}|${incoming.count}|${local.score}|${local.progression.level}|${local.progression.killsInLevel}|${this.sim.matchResult ? 1 : 0}|${lockedReady}|${local.weapons.cannonOverheated}`;
+    const dir = this.sim.levelDirector;
+    const missionProg = dir ? dir.getMissionProgress() : null;
+    const mission = dir && missionProg
+      ? {
+          phase: dir.phase,
+          levelName: dir.levelDef.name,
+          label: missionProg.label,
+          current: missionProg.current,
+          target: missionProg.target,
+        }
+      : null;
+    const laserWarning = this.sim.lasers.hasWarningFor(this.localId);
+    const bossState = this.sim.boss.getState();
+    const boss = bossState && bossState.alive
+      ? {
+          displayName: bossState.displayName,
+          health: bossState.health,
+          maxHealth: bossState.maxHealth,
+          phase: bossState.phase,
+          maxPhases: bossState.maxPhases,
+          invulnerable: bossState.invulnTimer > 0,
+        }
+      : null;
+    const hudKey = `${cameraMode}|${this.renderer.quality}|${this.world.weather}|${this.sound.isMuted()}|${ejectionPhase}|${hitMarker}|${damageVisible}|${this.evadeFeedback}|${evadeReady}|${incoming.inEvadeWindow}|${incoming.count}|${local.score}|${local.deaths}|${local.progression.level}|${missionProg?.current ?? local.progression.killsInLevel}|${mission?.phase ?? ''}|${boss?.phase ?? 0}|${local.regen.active ? 1 : 0}|${laserWarning ? 1 : 0}|${this.sim.matchResult ? 1 : 0}|${lockedReady}|${local.weapons.cannonOverheated}`;
 
     if (hudKey !== this.lastHudKey || nowMs - this.lastHudPushMs >= 50) {
       this.lastHudKey = hudKey;
@@ -451,9 +480,9 @@ export class Presenter {
       gameStore.setHud({
         aircraft: local.state,
         maxHealth: mods.maxHealth,
-        level: local.progression.level,
-        killsInLevel: local.progression.killsInLevel,
-        killsRequired: local.progression.killsRequired,
+        level: dir ? dir.level : local.progression.level,
+        killsInLevel: missionProg ? missionProg.current : local.progression.killsInLevel,
+        killsRequired: missionProg ? missionProg.target : local.progression.killsRequired,
         empUnlocked: mods.empUnlocked,
         empCooldown: local.cooldowns.emp,
         repairUnlocked: mods.repairUnlocked,
@@ -467,7 +496,10 @@ export class Presenter {
         muted: this.sound.isMuted(),
         score: local.score,
         bestScore: this.settings.bestScore,
+        deaths: local.deaths,
+        trainingMode: Boolean(this.sim.mode.noGameOver),
         ejectionPhase,
+        ejectionRemainingSec: local.ejection.getRemainingSeconds(),
         lockProgress,
         missileCooldown: local.weapons.missileCooldown,
         cannonEnergy: local.weapons.cannonEnergy,
@@ -499,6 +531,12 @@ export class Presenter {
         damageDirectionDegrees: damageVisible ? this.damageDirectionDegrees : null,
         networkQuality: this.deps.getNetworkQuality?.() ?? null,
         debugEnabled: this.deps.debugEnabled ?? import.meta.env.DEV,
+        regenActive: local.regen.active,
+        regenCooldown: local.regen.delayTimer,
+        regenCapRatio: mods.regenCapRatio,
+        laserWarning,
+        mission,
+        boss,
       });
 
       gameStore.setMobileState({
@@ -554,6 +592,7 @@ export class Presenter {
       missiles: this.sim.missiles,
       wrecks: this.sim.wrecks,
       particles: this.particles,
+      lasers: this.sim.lasers,
       ejection: local.ejection,
       remotePlayers: [...this.sim.players.values()].filter((p) => p.id !== this.localId),
       localTeam: local.team,
@@ -567,11 +606,16 @@ export class Presenter {
       showGrid: this.showGrid,
       showSliceDebug: this.showSliceDebug,
       shakeIntensity: this.shakeIntensity,
+      bossCloaked: this.sim.boss.isCloaked(),
+      priorityKind:
+        this.sim.levelDirector?.levelDef.mission.type === 'priority'
+          ? this.sim.levelDirector.levelDef.mission.kind
+          : null,
       cockpitOptions: {
         maxHealth: mods.maxHealth,
-        level: local.progression.level,
-        killsInLevel: local.progression.killsInLevel,
-        killsRequired: local.progression.killsRequired,
+        level: dir ? dir.level : local.progression.level,
+        killsInLevel: missionProg ? missionProg.current : local.progression.killsInLevel,
+        killsRequired: missionProg ? missionProg.target : local.progression.killsRequired,
         empUnlocked: mods.empUnlocked,
         empCooldown: local.cooldowns.emp,
         repairUnlocked: mods.repairUnlocked,
@@ -579,6 +623,9 @@ export class Presenter {
         cannonEnergy: local.weapons.cannonEnergy,
         cannonOverheated: local.weapons.cannonOverheated,
         missileCooldown: local.weapons.missileCooldown,
+        regenActive: local.regen.active,
+        regenCooldown: local.regen.delayTimer,
+        laserWarning,
       },
     });
   }

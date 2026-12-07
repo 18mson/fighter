@@ -65,6 +65,8 @@ export class EjectionSequence {
   private active = false;
   private elapsed = 0;
   private phase: EjectionPhase = 'idle';
+  private totalDuration: number = RESCUE_TIMELINE.TOTAL;
+  private heightMul = 1.0;
 
   private originPos: Vector3 = { x: 0, y: 0, z: 0 };
   private jetYaw = 0;
@@ -113,13 +115,14 @@ export class EjectionSequence {
   /** Computes continuous pilot position in the crash-local frame (f, r, u) for t in [0, 5.0]. */
   computePilotLocal(t: number): LocalPos {
     const f = 17.8 * t;
+    const hm = this.heightMul;
     if (t <= RESCUE_TIMELINE.EJECT_END) {
       const s = clamp(t / RESCUE_TIMELINE.EJECT_END, 0, 1);
-      const u = hermite(s, 6, 170 * RESCUE_TIMELINE.EJECT_END, 76, -12 * RESCUE_TIMELINE.EJECT_END);
+      const u = hermite(s, 6, 170 * hm * RESCUE_TIMELINE.EJECT_END, 76 * hm, -12 * hm * RESCUE_TIMELINE.EJECT_END);
       return { f, r: 0, u };
     }
 
-    const u = 76 - 12 * (t - RESCUE_TIMELINE.EJECT_END);
+    const u = (76 - 12 * (t - RESCUE_TIMELINE.EJECT_END)) * hm;
     // Gentle pendulum sway that smoothly damps to exactly r = 0 before boarding
     const swayFade = 1 - smoothstep01((t - 3.6) / 1.1);
     const r = Math.sin((t - RESCUE_TIMELINE.EJECT_END) * 2.1) * 4.2 * swayFade;
@@ -309,9 +312,16 @@ export class EjectionSequence {
     return this.jetYaw;
   }
 
-  start(crashPos: Vector3, yaw: number): void {
+  getRemainingSeconds(): number {
+    if (!this.active) return 0;
+    return Math.max(0, ((RESCUE_TIMELINE.TOTAL - this.elapsed) / RESCUE_TIMELINE.TOTAL) * this.totalDuration);
+  }
+
+  start(crashPos: Vector3, yaw: number, opts?: { totalDuration?: number; heightMul?: number }): void {
     this.active = true;
     this.elapsed = 0;
+    this.totalDuration = Math.max(0.5, opts?.totalDuration ?? RESCUE_TIMELINE.TOTAL);
+    this.heightMul = Math.max(0.5, opts?.heightMul ?? 1.0);
     this.originPos = { ...crashPos };
     this.jetYaw = yaw;
     this.sinYaw = Math.sin(yaw);
@@ -320,17 +330,24 @@ export class EjectionSequence {
   }
 
   /** Network/snapshot support: the sequence is a pure function of (origin, yaw, elapsed). */
-  exportState(): { active: boolean; elapsed: number; origin: Vector3; yaw: number } {
-    return { active: this.active, elapsed: this.elapsed, origin: { ...this.originPos }, yaw: this.jetYaw };
+  exportState(): { active: boolean; elapsed: number; origin: Vector3; yaw: number; totalDuration?: number; heightMul?: number } {
+    return {
+      active: this.active,
+      elapsed: this.elapsed,
+      origin: { ...this.originPos },
+      yaw: this.jetYaw,
+      totalDuration: this.totalDuration,
+      heightMul: this.heightMul,
+    };
   }
 
-  importState(st: { active: boolean; elapsed: number; origin: Vector3; yaw: number }): void {
+  importState(st: { active: boolean; elapsed: number; origin: Vector3; yaw: number; totalDuration?: number; heightMul?: number }): void {
     if (!st.active) {
       this.active = false;
       this.phase = 'idle';
       return;
     }
-    this.start(st.origin, st.yaw);
+    this.start(st.origin, st.yaw, { totalDuration: st.totalDuration, heightMul: st.heightMul });
     this.elapsed = st.elapsed;
     this.evaluateAt(st.elapsed);
   }
@@ -352,7 +369,7 @@ export class EjectionSequence {
       };
     }
 
-    this.elapsed += dt;
+    this.elapsed += dt * (RESCUE_TIMELINE.TOTAL / this.totalDuration);
     if (this.elapsed >= RESCUE_TIMELINE.TOTAL) {
       this.evaluateAt(RESCUE_TIMELINE.TOTAL);
       this.active = false;

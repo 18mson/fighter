@@ -2,17 +2,45 @@ import { projectPoint } from '../engine/Projection';
 import { SpriteStackRenderer } from '../engine/SpriteStack';
 import type { EnemyAircraft } from '../entities/EnemyManager';
 import { createAircraftSpriteAtlas } from '../sprites/AircraftSprite';
-import { ENEMY_PALETTE } from '../sprites/SpritePalette';
+import {
+  AEGIS_PALETTE,
+  BOSS_PALETTE,
+  DRONE_PALETTE,
+  ENEMY_PALETTE,
+  IRON_MAN_PALETTE,
+  LANCER_PALETTE,
+  LASER_GUNNER_PALETTE,
+  STRIKER_PALETTE,
+} from '../sprites/SpritePalette';
+import type { EnemyKindId } from '../sim/enemies/EnemyKinds';
 import type { CameraState, RenderableItem } from '../types';
 import { wrapAngle } from '../utils/MathUtils';
 
-/** Draws enemy aircraft from sim data. Holds the sprite atlas (needs a DOM canvas). */
+/** Draws enemy aircraft from sim data. Holds the sprite atlases (needs a DOM canvas). */
 export class EnemyView {
   private readonly spriteRenderer: SpriteStackRenderer;
+  private readonly bossRenderer: SpriteStackRenderer;
+  private readonly ironManRenderer: SpriteStackRenderer;
+  private readonly kindRenderers = new Map<EnemyKindId, SpriteStackRenderer>();
 
   constructor() {
     const atlas = createAircraftSpriteAtlas(ENEMY_PALETTE, 'enemy-v1');
     this.spriteRenderer = new SpriteStackRenderer(atlas.canvas, atlas.stack);
+    const bossAtlas = createAircraftSpriteAtlas(BOSS_PALETTE, 'enemy-boss-v1');
+    this.bossRenderer = new SpriteStackRenderer(bossAtlas.canvas, bossAtlas.stack);
+    const ironAtlas = createAircraftSpriteAtlas(IRON_MAN_PALETTE, 'enemy-ironman-v1');
+    this.ironManRenderer = new SpriteStackRenderer(ironAtlas.canvas, ironAtlas.stack);
+    this.kindRenderers.set('interceptor', this.spriteRenderer);
+    const strikerAtlas = createAircraftSpriteAtlas(STRIKER_PALETTE, 'enemy-striker-v1');
+    this.kindRenderers.set('striker', new SpriteStackRenderer(strikerAtlas.canvas, strikerAtlas.stack));
+    const laserAtlas = createAircraftSpriteAtlas(LASER_GUNNER_PALETTE, 'enemy-laser-v1');
+    this.kindRenderers.set('laser_gunner', new SpriteStackRenderer(laserAtlas.canvas, laserAtlas.stack));
+    const lancerAtlas = createAircraftSpriteAtlas(LANCER_PALETTE, 'enemy-lancer-v1');
+    this.kindRenderers.set('lancer', new SpriteStackRenderer(lancerAtlas.canvas, lancerAtlas.stack));
+    const aegisAtlas = createAircraftSpriteAtlas(AEGIS_PALETTE, 'enemy-aegis-v1');
+    this.kindRenderers.set('aegis', new SpriteStackRenderer(aegisAtlas.canvas, aegisAtlas.stack));
+    const droneAtlas = createAircraftSpriteAtlas(DRONE_PALETTE, 'enemy-drone-v1');
+    this.kindRenderers.set('drone', new SpriteStackRenderer(droneAtlas.canvas, droneAtlas.stack));
   }
 
   getSpriteRenderer(): SpriteStackRenderer {
@@ -42,12 +70,17 @@ export class EnemyView {
       }
 
       const relativeYaw = wrapAngle(e.yaw - camera.yaw);
-      const renderScale = proj.scale * 1.0;
+      const renderScale = proj.scale * (e.renderScaleMul ?? 1.0);
+      const renderer = e.isBoss
+        ? (e.bossId === 'final' ? this.ironManRenderer : this.bossRenderer)
+        : (e.kind ? this.kindRenderers.get(e.kind) : undefined) ?? this.spriteRenderer;
+      const maxHp = e.maxHealth ?? 100;
+      const telegraph = (e.telegraphTimer ?? 0) > 0;
 
       out.push({
         depth: proj.depth,
         draw: (ctx) => {
-          this.spriteRenderer.render(ctx, {
+          renderer.render(ctx, {
             screenX: proj.screenX,
             screenY: proj.screenY,
             scale: renderScale,
@@ -59,17 +92,38 @@ export class EnemyView {
             flameLevel: 1,
             flameTime: timeSec + i * 0.37,
           });
-          const hp = e.health ?? 100;
-          if (hp > 0 && hp < 100) {
-            const ratio = Math.max(0, Math.min(1, hp / 100));
+          if (telegraph) {
+            ctx.save();
+            ctx.strokeStyle = '#fbbf24';
+            ctx.lineWidth = 1.5;
+            ctx.beginPath();
+            ctx.arc(proj.screenX, proj.screenY, Math.max(4, 9 * renderScale), 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.restore();
+          }
+          const hp = e.health ?? maxHp;
+          const shield = e.shield ?? 0;
+          const maxShield = e.maxShield ?? 0;
+          if ((hp > 0 && hp < maxHp) || (shield > 0 && maxShield > 0)) {
             const barW = Math.max(12, Math.min(34, Math.round(24 * renderScale)));
             const barH = Math.max(2, Math.round(3 * Math.min(1.4, Math.max(0.7, renderScale))));
             const barX = Math.round(proj.screenX - barW / 2);
             const barY = Math.round(proj.screenY - Math.max(10, 18 * renderScale) - barH);
-            ctx.fillStyle = 'rgba(10, 14, 20, 0.85)';
-            ctx.fillRect(barX - 1, barY - 1, barW + 2, barH + 2);
-            ctx.fillStyle = ratio > 0.5 ? '#4ade80' : ratio > 0.25 ? '#facc15' : '#ef4444';
-            ctx.fillRect(barX, barY, Math.max(1, Math.round(barW * ratio)), barH);
+            if (hp > 0 && hp < maxHp) {
+              const ratio = Math.max(0, Math.min(1, hp / Math.max(1, maxHp)));
+              ctx.fillStyle = 'rgba(10, 14, 20, 0.85)';
+              ctx.fillRect(barX - 1, barY - 1, barW + 2, barH + 2);
+              ctx.fillStyle = ratio > 0.5 ? '#4ade80' : ratio > 0.25 ? '#facc15' : '#ef4444';
+              ctx.fillRect(barX, barY, Math.max(1, Math.round(barW * ratio)), barH);
+            }
+            if (shield > 0 && maxShield > 0) {
+              const sRatio = Math.max(0, Math.min(1, shield / maxShield));
+              const sY = barY - barH - 2;
+              ctx.fillStyle = 'rgba(10, 14, 20, 0.85)';
+              ctx.fillRect(barX - 1, sY - 1, barW + 2, barH + 2);
+              ctx.fillStyle = '#38bdf8';
+              ctx.fillRect(barX, sY, Math.max(1, Math.round(barW * sRatio)), barH);
+            }
           }
         },
       });

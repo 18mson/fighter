@@ -10,6 +10,7 @@ import type { IncomingMissileStatus, MissileSystem } from '../entities/MissileSy
 import type { ProjectileSystem } from '../entities/ProjectileSystem';
 import type { WreckSystem } from '../entities/WreckSystem';
 import type { PlayerSim } from '../sim/PlayerSim';
+import type { LaserSystem } from '../sim/enemies/LaserSystem';
 import type { CameraMode, CameraState, RenderableItem, Vector3 } from '../types';
 import type { HUD } from '../ui/HUD';
 import type { CockpitRadarBlip } from '../ui/cockpit/CockpitRenderer';
@@ -30,6 +31,7 @@ export interface RenderSceneInput {
   missiles: MissileSystem;
   wrecks: WreckSystem;
   particles: ParticleSystem;
+  lasers?: LaserSystem;
   ejection: EjectionSequence;
   spriteRenderer: SpriteStackRenderer;
   hud: HUD;
@@ -45,6 +47,8 @@ export interface RenderSceneInput {
   showGrid: boolean;
   showSliceDebug: boolean;
   shakeIntensity: number;
+  bossCloaked?: boolean;
+  priorityKind?: string | null;
   cockpitOptions?: {
     maxHealth: number;
     level: number;
@@ -57,6 +61,9 @@ export interface RenderSceneInput {
     cannonEnergy: number;
     cannonOverheated: boolean;
     missileCooldown: number;
+    regenActive?: boolean;
+    regenCooldown?: number;
+    laserWarning?: boolean;
   };
 }
 
@@ -202,6 +209,46 @@ export class RenderPipeline {
     const sortMs = performance.now() - sortStart;
     const spritesMs = performance.now() - spritesStartMs;
 
+    // Render enemy laser charge telegraph & active beams in 3D world space
+    if (scene.lasers) {
+      const beams = scene.lasers.getBeams();
+      if (beams.length > 0) {
+        ctx.save();
+        for (const beam of beams) {
+          const pts: { x: number; y: number }[] = [];
+          for (let s = 0; s <= 4; s++) {
+            const t = s / 4;
+            const p = {
+              x: beam.origin.x + (beam.endPos.x - beam.origin.x) * t,
+              y: beam.origin.y + (beam.endPos.y - beam.origin.y) * t,
+              z: beam.origin.z + (beam.endPos.z - beam.origin.z) * t,
+            };
+            const pr = projectPoint(p, camera);
+            if (pr.visible) pts.push({ x: pr.screenX, y: pr.screenY });
+          }
+          if (pts.length < 2) continue;
+          ctx.beginPath();
+          ctx.moveTo(pts[0].x, pts[0].y);
+          for (let k = 1; k < pts.length; k++) ctx.lineTo(pts[k].x, pts[k].y);
+          if (beam.phase === 'charge') {
+            ctx.strokeStyle = 'rgba(239, 68, 68, 0.72)';
+            ctx.lineWidth = 1.25;
+            ctx.setLineDash([4, 4]);
+            ctx.stroke();
+            ctx.setLineDash([]);
+          } else {
+            ctx.strokeStyle = 'rgba(239, 68, 68, 0.85)';
+            ctx.lineWidth = 5;
+            ctx.stroke();
+            ctx.strokeStyle = '#fef2f2';
+            ctx.lineWidth = 2;
+            ctx.stroke();
+          }
+        }
+        ctx.restore();
+      }
+    }
+
     // Pass 3 & 4: Reticles, Edge indicators, Evasion rings, Cloud immersion fog
     const postStartMs = performance.now();
     if (!scene.ejection.isActive()) {
@@ -243,7 +290,14 @@ export class RenderPipeline {
       const pPos = scene.aircraft.state.position;
       for (const e of scene.enemies.getEnemies()) {
         if (!e.alive) continue;
-        blips.push({ dx: e.position.x - pPos.x, dy: e.position.y - pPos.y, kind: 'enemy' });
+        if (!(e.isBoss && scene.bossCloaked)) {
+          const kind = e.isBoss
+            ? 'boss'
+            : scene.priorityKind && e.kind === scene.priorityKind
+              ? 'priority'
+              : 'enemy';
+          blips.push({ dx: e.position.x - pPos.x, dy: e.position.y - pPos.y, kind });
+        }
         thermalTargets.push({
           position: e.position,
           pitch: e.pitch,
@@ -289,6 +343,9 @@ export class RenderPipeline {
         cannonEnergy: co?.cannonEnergy ?? 1,
         cannonOverheated: co?.cannonOverheated ?? false,
         missileCooldown: co?.missileCooldown ?? 0,
+        regenActive: co?.regenActive ?? false,
+        regenCooldown: co?.regenCooldown ?? 0,
+        laserWarning: co?.laserWarning ?? false,
         lockProgress: scene.lockProgress,
         lockTargetPosition: scene.lockTargetPosition,
         incoming: scene.incoming,

@@ -21,7 +21,7 @@ import { clamp, radToDeg, wrapAngle } from '../../utils/MathUtils';
 export interface CockpitRadarBlip {
   dx: number;
   dy: number;
-  kind: 'enemy' | 'missile' | 'ally' | 'rival';
+  kind: 'enemy' | 'missile' | 'ally' | 'rival' | 'priority' | 'boss';
 }
 
 export interface CockpitData {
@@ -40,6 +40,9 @@ export interface CockpitData {
   cannonOverheated: boolean;
   /** Seconds until the next missile is ready (0 = ready). */
   missileCooldown: number;
+  regenActive?: boolean;
+  regenCooldown?: number;
+  laserWarning?: boolean;
   lockProgress: number;
   lockTargetPosition: Vector3 | null;
   incoming: IncomingMissileStatus;
@@ -513,10 +516,22 @@ export class CockpitRenderer {
       const fade = clamp(1 - age / (Math.PI * 2), 0.28, 1);
       if (b.kind === 'missile' && Math.floor(t * 10) % 2 === 0) continue;
       ctx.globalAlpha = edge ? fade * 0.55 : fade;
-      ctx.fillStyle =
-        b.kind === 'missile' ? COL.amber : b.kind === 'ally' ? COL.cyan : b.kind === 'rival' ? '#fb923c' : COL.red;
-      const sz = b.kind === 'missile' ? 1 : 2;
-      ctx.fillRect(px - 1, py - 1, sz + (b.kind === 'enemy' ? 1 : 0), sz + (b.kind === 'enemy' ? 1 : 0));
+      if (b.kind === 'boss') {
+        ctx.fillStyle = COL.amber;
+        ctx.fillRect(px - 2, py - 2, 5, 5);
+        ctx.fillStyle = Math.floor(t * 6) % 2 === 0 ? COL.red : '#fef08a';
+        ctx.fillRect(px - 1, py - 1, 3, 3);
+      } else if (b.kind === 'priority') {
+        ctx.fillStyle = COL.amber;
+        ctx.fillRect(px - 2, py - 2, 4, 4);
+        ctx.fillStyle = '#fef08a';
+        ctx.fillRect(px - 1, py - 1, 2, 2);
+      } else {
+        ctx.fillStyle =
+          b.kind === 'missile' ? COL.amber : b.kind === 'ally' ? COL.cyan : b.kind === 'rival' ? '#fb923c' : COL.red;
+        const sz = b.kind === 'missile' ? 1 : 2;
+        ctx.fillRect(px - 1, py - 1, sz + (b.kind === 'enemy' ? 1 : 0), sz + (b.kind === 'enemy' ? 1 : 0));
+      }
     }
     ctx.globalAlpha = 1;
 
@@ -653,6 +668,13 @@ export class CockpitRenderer {
     ctx.fillText(`LVL ${data.level} (${data.killsInLevel}/${data.killsRequired})`, u(L, mx + 3), v(L, my + 6.5));
     ctx.fillStyle = '#94a3b8';
     ctx.fillText(`HP ${Math.round(a.health)}`, u(L, mx + 3), v(L, my + 13));
+    if (data.regenActive) {
+      ctx.fillStyle = COL.cyan;
+      ctx.fillText('RGN+', u(L, mx + 17), v(L, my + 13));
+    } else if ((data.regenCooldown ?? 0) > 0.05) {
+      ctx.fillStyle = '#64748b';
+      ctx.fillText(`R${Math.ceil(data.regenCooldown!)}s`, u(L, mx + 18), v(L, my + 13));
+    }
     rect(ctx, L, mx + 3, my + 14.5, 20, 2, '#1e293b');
     rect(ctx, L, mx + 3, my + 14.5, 20 * hullRatio, 2, hullRatio <= 0.25 ? COL.red : hullRatio <= 0.5 ? COL.amber : '#22c55e');
     ctx.fillStyle = '#94a3b8';
@@ -702,6 +724,9 @@ export class CockpitRenderer {
     ctx.fillStyle = COL.black;
     ctx.fillRect(tx, ty - d(L, 3), Math.max(1, d(L, 1)), d(L, 5));
     ctx.fillRect(tx, ty + d(L, 3), Math.max(1, d(L, 1)), Math.max(1, d(L, 1)));
+    if (data.regenActive && blink) {
+      disc(ctx, u(L, P.circuit.x + P.circuit.w - 4), v(L, P.circuit.y + 4), Math.max(1.5, d(L, 1.5)), COL.cyan);
+    }
   }
 
   private drawJet(ctx: CanvasRenderingContext2D, L: Layout, x: number, y: number, c: string): void {
@@ -863,7 +888,13 @@ export class CockpitRenderer {
       }
     }
 
-    // incoming missile warnings
+    // incoming missile / laser warnings
+    if (data.laserWarning && fastBlink) {
+      font(ctx, L, 6);
+      ctx.textAlign = 'center';
+      ctx.fillStyle = COL.red;
+      ctx.fillText('LASER', cx, by + bh - v(L, 10));
+    }
     if (missileAlert) {
       font(ctx, L, 6);
       ctx.textAlign = 'center';

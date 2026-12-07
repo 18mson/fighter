@@ -9,6 +9,10 @@ import type { Vector3 } from '../types';
 import { GAME_MODES, type GameMode, type MatchResult } from './GameMode';
 import { IdAllocator, NO_ID, type EntityId, type PlayerId } from './ids';
 import { intentToFlightInput, NEUTRAL_INTENT, type InputIntent } from './InputIntent';
+import { BossController } from './boss/BossController';
+import { BOSS_DEFS } from './boss/BossDefs';
+import { LaserSystem } from './enemies/LaserSystem';
+import { LevelDirector } from './LevelDirector';
 import { findLockCandidate, type LockTarget } from './LockOn';
 import { PlayerSim } from './PlayerSim';
 import type { SimEvent } from './SimEvents';
@@ -46,11 +50,15 @@ export class Simulation {
   readonly projectiles = new ProjectileSystem();
   readonly missiles = new MissileSystem();
   readonly wrecks = new WreckSystem();
+  readonly lasers = new LaserSystem();
+  readonly boss = new BossController();
+  readonly levelDirector: LevelDirector | null;
 
   tick = 0;
   time = 0;
   matchElapsed = 0;
   matchResult: MatchResult | null = null;
+  coopGameOver = false;
 
   private readonly terrain: TerrainQuery;
   /** Enemy count follows the number of pilots unless a fixed count was requested (tests, replicas). */
@@ -65,8 +73,21 @@ export class Simulation {
     this.mode = opts.mode ?? GAME_MODES.single;
     this.terrain = opts.terrain;
     this.rng = new SeededRandom(this.seed ^ 0x9e3779b9);
-    this.autoScaleEnemies = opts.enemyCount === undefined && this.mode.enemiesEnabled;
-    this.enemies = new EnemyManager(opts.enemyCount ?? this.mode.enemyScaling.base, this.rng, this.ids);
+    const useDirector = this.mode.levelMode === 'director';
+    this.autoScaleEnemies = opts.enemyCount === undefined && this.mode.enemiesEnabled && !useDirector;
+    this.enemies = new EnemyManager(
+      useDirector ? 0 : (opts.enemyCount ?? this.mode.enemyScaling.base),
+      this.rng,
+      this.ids
+    );
+    if (useDirector) {
+      this.levelDirector = new LevelDirector();
+      this.enemies.setRespawnEnabled(false);
+      this.coopGameOver = false;
+    this.enemies.clearAllEnemies();
+    } else {
+      this.levelDirector = null;
+    }
   }
 
   // ───────────────────────────── players ─────────────────────────────
@@ -96,7 +117,17 @@ export class Simulation {
       }
     }
     if (this.players.size === 1 && this.mode.enemiesEnabled) {
-      this.enemies.spawnProcedural(player.state.position, player.state.yaw);
+      if (this.levelDirector) {
+        this.events.push({
+          type: 'levelPhase',
+          phase: this.levelDirector.phase,
+          level: this.levelDirector.level,
+          levelName: this.levelDirector.levelDef.name,
+          missionLabel: this.levelDirector.getMissionProgress().label,
+        });
+      } else {
+        this.enemies.spawnProcedural(player.state.position, player.state.yaw);
+      }
     }
     this.rescaleEnemies();
     this.refreshEnemyLevel();
@@ -237,10 +268,95 @@ export class Simulation {
   step(dt: number, intents: ReadonlyMap<PlayerId, InputIntent>): SimEvent[] {
     this.events = [];
 
-    if (this.matchResult) {
+    if (
+      this.matchResult ||
+      this.coopGameOver ||
+      this.levelDirector?.phase === 'game_over' ||
+      this.levelDirector?.phase === 'run_complete'
+    ) {
       this.tick += 1;
       this.time += dt;
       return this.events;
+    }
+    if (this.levelDirector) {
+      const anyEjecting = [...this.players.values()].some((p) => p.ejection.isActive());
+      if (!anyEjecting) {
+        const dirRes = this.levelDirector.update(dt, this.enemies.getAliveCount());
+        const firstPlayer = this.players.values().next().value as PlayerSim | undefined;
+        if (dirRes.spawnWave && firstPlayer) {
+          this.enemies.spawnRoster(dirRes.spawnWave.roster, firstPlayer.state.position, firstPlayer.state.yaw);
+          this.events.push({
+            type: 'levelPhase',
+            phase: this.levelDirector.phase,
+            level: this.levelDirector.level,
+            levelName: this.levelDirector.levelDef.name,
+            missionLabel: this.levelDirector.getMissionProgress().label,
+          });
+        }
+        if (dirRes.spawnBoss && firstPlayer) {
+          this.coopGameOver = false;
+    this.enemies.clearAllEnemies();
+          const def = BOSS_DEFS[dirRes.spawnBoss.bossId];
+          const bossEnemy = this.enemies.spawnBoss(def, firstPlayer.state.position, firstPlayer.state.yaw);
+          this.boss.spawn(dirRes.spawnBoss.bossId, bossEnemy.id);
+          if (dirRes.spawnBoss.escortRoster.length > 0) {
+            this.enemies.spawnAdditionalRoster(
+              dirRes.spawnBoss.escortRoster,
+              firstPlayer.state.position,
+              firstPlayer.state.yaw
+            );
+          }
+          this.events.push({
+            type: 'levelPhase',
+            phase: this.levelDirector.phase,
+            level: this.levelDirector.level,
+            levelName: this.levelDirector.levelDef.name,
+            missionLabel: this.levelDirector.getMissionProgress().label,
+          });
+        }
+        if (dirRes.phaseChanged) {
+          this.events.push({
+            type: 'levelPhase',
+            phase: this.levelDirector.phase,
+            level: this.levelDirector.level,
+            levelName: this.levelDirector.levelDef.name,
+            missionLabel: this.levelDirector.getMissionProgress().label,
+          });
+        }
+        if (dirRes.appendWave && firstPlayer) {
+          this.enemies.spawnAdditionalRoster(dirRes.appendWave, firstPlayer.state.position, firstPlayer.state.yaw);
+        }
+        if (dirRes.cleared && firstPlayer) {
+          this.missiles.clearAllIncomingEnemyMissiles(firstPlayer.id);
+          this.lasers.clearAll();
+          this.events.push({
+            type: 'levelPhase',
+            phase: this.levelDirector.phase,
+            level: this.levelDirector.level,
+            levelName: this.levelDirector.levelDef.name,
+            missionLabel: this.levelDirector.getMissionProgress().label,
+          });
+        }
+        if (dirRes.openBuffPick && firstPlayer) {
+          const cards = firstPlayer.progression.drawThreeBuffs(
+            this.seed + firstPlayer.score + this.levelDirector.level * 31
+          );
+          firstPlayer.pendingBuffs = cards;
+          this.events.push({
+            type: 'buffOffer',
+            playerId: firstPlayer.id,
+            level: this.levelDirector.level,
+            cards,
+          });
+          this.events.push({
+            type: 'levelPhase',
+            phase: this.levelDirector.phase,
+            level: this.levelDirector.level,
+            levelName: this.levelDirector.levelDef.name,
+            missionLabel: this.levelDirector.getMissionProgress().label,
+          });
+        }
+      }
     }
     if (this.mode.kind === 'pvp' && this.players.size >= 2 && !this.matchStarted) {
       this.matchStarted = true;
@@ -257,12 +373,57 @@ export class Simulation {
       player.weapons.cannonCooldown = Math.max(0, player.weapons.cannonCooldown - dt);
     }
 
-    if (this.mode.enemiesEnabled) {
+    if (
+      this.mode.enemiesEnabled &&
+      (!this.levelDirector || this.levelDirector.phase === 'combat' || this.levelDirector.phase === 'boss')
+    ) {
       const targets: EnemyTarget[] = [];
       for (const p of this.players.values()) {
         targets.push({ id: p.id, position: p.state.position, active: p.phase === 'alive' && this.enemiesCanFire });
       }
-      this.enemies.update(dt, targets, this.missiles, this.events);
+      this.enemies.update(dt, targets, this.missiles, this.events, this.projectiles, this.lasers);
+      const bossSt = this.boss.getState();
+      if (this.levelDirector?.phase === 'boss' && bossSt?.alive) {
+        const bossEnemy = this.enemies.getEnemyById(bossSt.enemyId);
+        const firstPlayer = this.players.values().next().value as PlayerSim | undefined;
+        if (bossEnemy && bossEnemy.alive && firstPlayer && firstPlayer.phase === 'alive' && this.enemiesCanFire) {
+          this.boss.update(
+            dt,
+            bossEnemy,
+            firstPlayer.state.position,
+            firstPlayer.id,
+            this.missiles,
+            this.projectiles,
+            this.lasers,
+            (count) => {
+              const aliveDrones = this.enemies.getEnemies().filter((e) => e.alive && e.kind === 'drone').length;
+              const toSpawn = Math.max(0, Math.min(count, 6 - aliveDrones));
+              if (toSpawn > 0) {
+                this.enemies.spawnAdditionalRoster(
+                  [{ kind: 'drone', count: toSpawn }],
+                  bossEnemy.position,
+                  bossEnemy.yaw
+                );
+              }
+            },
+            this.events
+          );
+        }
+      }
+      this.lasers.update(
+        dt,
+        this.enemies.getEnemies(),
+        [...this.players.values()].map((p) => ({
+          id: p.id,
+          position: p.state.position,
+          alive: p.phase === 'alive',
+          invulnerable: p.invulnerabilityTimer > 0 || p.state.barrelRollTimer > 0,
+        })),
+        (playerId, dmg, pos) => {
+          const target = this.players.get(playerId);
+          if (target) this.damagePlayer(target, dmg, NO_ID, pos, 'cannon');
+        }
+      );
       this.resolveCannonHitsOnEnemies();
     }
     this.resolveCannonHitsOnPlayers();
@@ -276,8 +437,17 @@ export class Simulation {
       enemies: this.enemies.getEnemies(),
       getGroundHeight: (x, y) => this.terrain.getGroundHeightAt(x, y),
       onEnemyHit: (enemyId, pos, ownerId) => {
-        this.onEnemyKilled(pos, enemyId, ownerId);
-        this.enemies.destroyEnemy(enemyId);
+        const hitEnemy = this.enemies.getEnemyById(enemyId);
+        if (hitEnemy?.isBoss && this.boss.isInvulnerable()) {
+          this.events.push({ type: 'spark', position: { ...pos }, count: 6 });
+          return;
+        }
+        if (this.enemies.damageEnemy(enemyId, 100, 'missile')) {
+          this.onEnemyKilled(pos, enemyId, ownerId);
+        } else {
+          if (hitEnemy?.isBoss) this.boss.onDamaged(hitEnemy.health ?? 0);
+          this.events.push({ type: 'spark', position: { ...pos }, count: 10 });
+        }
       },
       onPlayerHit: (playerId, ownerId, pos) => {
         const target = this.players.get(playerId);
@@ -350,6 +520,16 @@ export class Simulation {
     }
 
     const state = p.state;
+    if (!this.mode.playersHostile) {
+      state.health = p.regen.update(
+        dt,
+        state.health,
+        mods.maxHealth,
+        p.phase === 'alive',
+        mods.regenRate,
+        mods.regenCapRatio
+      );
+    }
     const owner = { ownerId: p.id, ownerTeam: p.team };
 
     // Laser / cannon firing with energy pool + 100% overheat lockout
@@ -482,17 +662,22 @@ export class Simulation {
     for (const e of this.enemies.getEnemies()) {
       if (!e.alive) continue;
       for (const b of bolts) {
-        if (!b.active) continue;
+        if (!b.active || b.ownerTeam < 0) continue;
         const dx = b.position.x - e.position.x;
         const dy = b.position.y - e.position.y;
         const dz = b.position.z - e.position.z;
         if (dx * dx + dy * dy + dz * dz <= ENEMY_CANNON_HIT_RADIUS_SQ) {
           b.active = false;
-          const destroyed = this.enemies.damageEnemy(e.id, ENEMY_CANNON_DAMAGE);
+          if (e.isBoss && this.boss.isInvulnerable()) {
+            this.events.push({ type: 'spark', position: { ...b.position }, count: 4 });
+            continue;
+          }
+          const destroyed = this.enemies.damageEnemy(e.id, ENEMY_CANNON_DAMAGE, 'cannon');
           if (destroyed) {
             this.onEnemyKilled({ ...e.position }, e.id, b.ownerId);
             break;
           } else {
+            if (e.isBoss) this.boss.onDamaged(e.health ?? 0);
             this.events.push({ type: 'spark', position: { ...b.position }, count: 6 });
           }
         }
@@ -501,19 +686,29 @@ export class Simulation {
   }
 
   private resolveCannonHitsOnPlayers(): void {
-    if (this.mode.cannonDamage <= 0 || (!this.mode.playersHostile && !this.mode.friendlyFire)) return;
     const bolts = this.projectiles.getActiveProjectiles();
     for (const target of this.players.values()) {
       if (target.phase !== 'alive') continue;
       for (const b of bolts) {
-        if (!b.active || b.ownerId === target.id) continue;
-        if (b.ownerTeam === target.team && !this.mode.friendlyFire) continue;
+        if (!b.active) continue;
+        const isEnemyBolt = b.ownerTeam < 0;
+        if (!isEnemyBolt) {
+          if (this.mode.cannonDamage <= 0 || (!this.mode.playersHostile && !this.mode.friendlyFire)) continue;
+          if (b.ownerId === target.id) continue;
+          if (b.ownerTeam === target.team && !this.mode.friendlyFire) continue;
+        }
         const dx = b.position.x - target.state.position.x;
         const dy = b.position.y - target.state.position.y;
         const dz = b.position.z - target.state.position.z;
         if (dx * dx + dy * dy + dz * dz <= PLAYER_CANNON_HIT_RADIUS_SQ) {
           b.active = false;
-          this.damagePlayer(target, this.mode.cannonDamage, b.ownerId, { ...b.position }, 'cannon');
+          this.damagePlayer(
+            target,
+            isEnemyBolt ? 4 : this.mode.cannonDamage,
+            b.ownerId,
+            { ...b.position },
+            'cannon'
+          );
           if (target.phase !== 'alive') break;
         }
       }
@@ -534,6 +729,7 @@ export class Simulation {
     });
     if (!fatal) {
       target.state.health = Math.max(0, target.state.health - damage);
+      target.regen.onDamage(target.progression.modifiers.regenDelay);
       this.events.push({ type: 'explosion', position: { ...target.state.position }, size: 18 });
       return;
     }
@@ -562,6 +758,52 @@ export class Simulation {
     const killer = this.players.get(killerId);
     if (!killer) return;
     killer.score += 1;
+    if (this.levelDirector) {
+      if (e?.isBoss) {
+        this.boss.clear();
+        this.coopGameOver = false;
+    this.enemies.clearAllEnemies();
+        this.missiles.clearAllIncomingEnemyMissiles(killer.id);
+        this.lasers.clearAll();
+        const { runComplete } = this.levelDirector.onBossDefeated();
+        this.events.push({ type: 'explosion', position: { ...pos }, size: 46 });
+        if (runComplete) {
+          const totalDeaths = [...this.players.values()].reduce((sum, pl) => sum + pl.deaths, 0);
+          this.events.push({
+            type: 'runComplete',
+            level: this.levelDirector.level,
+            kills: this.levelDirector.totalKills,
+            elapsedSec: this.levelDirector.elapsedSec,
+            deaths: totalDeaths,
+          });
+        }
+        this.events.push({
+          type: 'levelPhase',
+          phase: this.levelDirector.phase,
+          level: this.levelDirector.level,
+          levelName: this.levelDirector.levelDef.name,
+          missionLabel: this.levelDirector.getMissionProgress().label,
+        });
+        return;
+      }
+      const { cleared, clearRemainingEnemies } = this.levelDirector.onEnemyKilled(e?.kind);
+      if (clearRemainingEnemies) {
+        this.coopGameOver = false;
+    this.enemies.clearAllEnemies();
+      }
+      if (cleared) {
+        this.missiles.clearAllIncomingEnemyMissiles(killer.id);
+        this.lasers.clearAll();
+        this.events.push({
+          type: 'levelPhase',
+          phase: this.levelDirector.phase,
+          level: this.levelDirector.level,
+          levelName: this.levelDirector.levelDef.name,
+          missionLabel: this.levelDirector.getMissionProgress().label,
+        });
+      }
+      return;
+    }
     if (this.mode.progressionEnabled && killer.phase === 'alive' && killer.progression.recordKill()) {
       const cards = killer.progression.drawThreeBuffs(this.seed + killer.score);
       killer.pendingBuffs = cards;
@@ -585,6 +827,115 @@ export class Simulation {
       this.events.push({ type: 'explosion', position: { ...state.position }, size: 34 });
       this.events.push({ type: 'playerCrashed', playerId: p.id, position: { ...state.position }, yaw: state.yaw, byAttacker: attackerId });
       this.events.push({ type: 'spark', position: { x: state.position.x, y: state.position.y, z: state.position.z + 6 }, count: 16 });
+      return;
+    }
+    if (this.levelDirector) {
+      if (this.mode.noGameOver) {
+        p.deaths += 1;
+        this.events.push({ type: 'explosion', position: { ...state.position }, size: 34 });
+        const groundZ = this.terrain.getGroundHeightAt(state.position.x, state.position.y);
+        if (state.position.z > groundZ + 4) {
+          this.wrecks.spawn(state.position, state.velocity, state.yaw, state.pitch, state.roll, false);
+        }
+        this.events.push({
+          type: 'playerCrashed',
+          playerId: p.id,
+          position: { ...state.position },
+          yaw: state.yaw,
+          byAttacker: attackerId,
+        });
+        p.weapons.cannonEnergy = 1;
+        p.weapons.cannonOverheated = false;
+        p.regen.reset();
+        p.resetLock();
+        p.ejection.start(state.position, state.yaw);
+        this.events.push({
+          type: 'ejectionStarted',
+          playerId: p.id,
+          position: { ...state.position },
+          yaw: state.yaw,
+        });
+        this.events.push({
+          type: 'spark',
+          position: { x: state.position.x, y: state.position.y, z: state.position.z + 6 },
+          count: 16,
+        });
+        return;
+      }
+      this.events.push({ type: 'explosion', position: { ...state.position }, size: 34 });
+      this.events.push({
+        type: 'playerCrashed',
+        playerId: p.id,
+        position: { ...state.position },
+        yaw: state.yaw,
+        byAttacker: attackerId,
+      });
+      this.events.push({
+        type: 'spark',
+        position: { x: state.position.x, y: state.position.y, z: state.position.z + 6 },
+        count: 16,
+      });
+      p.resetLock();
+      this.lasers.clearAll();
+      this.boss.clear();
+      this.levelDirector.triggerGameOver();
+      const totalDeaths = [...this.players.values()].reduce((sum, pl) => sum + pl.deaths, 0);
+      this.events.push({
+        type: 'gameOver',
+        level: this.levelDirector.level,
+        kills: this.levelDirector.totalKills,
+        elapsedSec: this.levelDirector.elapsedSec,
+        deaths: totalDeaths,
+      });
+      return;
+    }
+    if (this.mode.kind === 'coop') {
+      p.deaths += 1;
+      this.events.push({ type: 'explosion', position: { ...state.position }, size: 34 });
+      const groundZ = this.terrain.getGroundHeightAt(state.position.x, state.position.y);
+      if (state.position.z > groundZ + 4) {
+        this.wrecks.spawn(state.position, state.velocity, state.yaw, state.pitch, state.roll, false);
+      }
+      this.events.push({
+        type: 'playerCrashed',
+        playerId: p.id,
+        position: { ...state.position },
+        yaw: state.yaw,
+        byAttacker: attackerId,
+      });
+      p.weapons.cannonEnergy = 1;
+      p.weapons.cannonOverheated = false;
+      p.regen.reset();
+      p.ejection.start(state.position, state.yaw, { totalDuration: 3.0, heightMul: 1.65 });
+      this.events.push({
+        type: 'ejectionStarted',
+        playerId: p.id,
+        position: { ...state.position },
+        yaw: state.yaw,
+      });
+      this.events.push({
+        type: 'spark',
+        position: { x: state.position.x, y: state.position.y, z: state.position.z + 6 },
+        count: 16,
+      });
+      p.resetLock();
+
+      const anyAlive = [...this.players.values()].some((other) => other.phase === 'alive');
+      if (this.players.size >= 2 && !anyAlive) {
+        this.coopGameOver = true;
+        this.enemies.clearAllEnemies();
+        this.lasers.clearAll();
+        this.boss.clear();
+        const totalKills = [...this.players.values()].reduce((sum, pl) => sum + pl.score, 0);
+        const totalDeaths = [...this.players.values()].reduce((sum, pl) => sum + pl.deaths, 0);
+        this.events.push({
+          type: 'gameOver',
+          level: p.progression.level,
+          kills: totalKills,
+          elapsedSec: this.time,
+          deaths: totalDeaths,
+        });
+      }
       return;
     }
     p.score = 0;
@@ -670,6 +1021,39 @@ export class Simulation {
     this.events.push({ type: 'ejectionFinished', playerId: p.id });
   }
 
+  /** Retries a finished single-player run by launching the pilot ejection & rescue sequence. */
+  retryRun(playerId: PlayerId): void {
+    const p = this.players.get(playerId);
+    if (!p) return;
+    p.score = 0;
+    p.deaths = 0;
+    p.progression.resetRun();
+    p.pendingBuffs = null;
+    p.cooldowns.emp = 0;
+    p.cooldowns.repair = 0;
+    p.cooldowns.evade = 0;
+    p.weapons.cannonEnergy = 1;
+    p.weapons.cannonOverheated = false;
+    p.regen.reset();
+    p.resetLock();
+
+    this.coopGameOver = false;
+    this.enemies.clearAllEnemies();
+    this.enemies.setLevelScale(1);
+    this.missiles.clearAllIncomingEnemyMissiles(p.id);
+    this.lasers.clearAll();
+    this.boss.clear();
+    this.levelDirector?.startLevel(1);
+
+    p.ejection.start(p.state.position, p.state.yaw);
+    this.events.push({
+      type: 'ejectionStarted',
+      playerId: p.id,
+      position: { ...p.state.position },
+      yaw: p.state.yaw,
+    });
+  }
+
   /** Debug/test helper: start the rescue sequence without a crash (no score or progress loss). */
   forceEjection(playerId: PlayerId): void {
     const p = this.players.get(playerId);
@@ -695,6 +1079,18 @@ export class Simulation {
     }
     p.progression.advanceLevel();
     p.pendingBuffs = null;
+    if (this.levelDirector) {
+      this.levelDirector.onBuffChosen();
+      this.enemies.setLevelScale(this.levelDirector.level);
+      this.events.push({
+        type: 'levelPhase',
+        phase: this.levelDirector.phase,
+        level: this.levelDirector.level,
+        levelName: this.levelDirector.levelDef.name,
+        missionLabel: this.levelDirector.getMissionProgress().label,
+      });
+      return true;
+    }
     this.refreshEnemyLevel();
     return true;
   }
@@ -715,7 +1111,8 @@ export class Simulation {
   configurePracticeEnemies(count: number, canFire: boolean, nearPos: Vector3, playerId: PlayerId): void {
     this.enemiesCanFire = canFire;
     if (count <= 0) {
-      this.enemies.clearAllEnemies();
+      this.coopGameOver = false;
+    this.enemies.clearAllEnemies();
       this.missiles.clearAllIncomingEnemyMissiles(playerId);
       return;
     }

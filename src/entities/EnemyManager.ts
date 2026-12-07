@@ -1,7 +1,11 @@
 import type { Vector3 } from '../types';
 import { clamp, expLerp, shortestAngleDelta, wrapAngle } from '../utils/MathUtils';
 import type { MissileSystem } from './MissileSystem';
+import type { ProjectileSystem } from './ProjectileSystem';
 import { SeededRandom } from '../core/Random';
+import type { BossDef, BossId } from '../sim/boss/BossDefs';
+import { ENEMY_KINDS, type EnemyKindId } from '../sim/enemies/EnemyKinds';
+import type { LaserSystem } from '../sim/enemies/LaserSystem';
 import { IdAllocator, NO_ID, type EntityId, type PlayerId } from '../sim/ids';
 import type { SimEvent } from '../sim/SimEvents';
 
@@ -17,6 +21,17 @@ export interface EnemyAircraft {
   respawnTimer: number;
   alive: boolean;
   health?: number;
+  kind?: EnemyKindId;
+  maxHealth?: number;
+  shield?: number;
+  maxShield?: number;
+  weaponCooldown?: number;
+  burstRemaining?: number;
+  burstTimer?: number;
+  telegraphTimer?: number;
+  isBoss?: boolean;
+  bossId?: BossId;
+  renderScaleMul?: number;
 }
 
 export interface EnemyTarget {
@@ -47,6 +62,15 @@ export class EnemyManager {
   private readonly rng: SeededRandom;
   private readonly ids: IdAllocator;
   private targetCount: number;
+  private respawnEnabled = true;
+
+  setRespawnEnabled(enabled: boolean): void {
+    this.respawnEnabled = enabled;
+  }
+
+  isRespawnEnabled(): boolean {
+    return this.respawnEnabled;
+  }
 
   getLevelScale(): number {
     return this.level;
@@ -110,7 +134,8 @@ export class EnemyManager {
       e.missileCooldown = 7.5 + i * 2.2 + this.rng.next() * 2.0;
       e.respawnTimer = 0;
       e.alive = true;
-      e.health = 100;
+      e.health = e.maxHealth ?? 100;
+      e.shield = e.maxShield ?? 0;
       e.id = this.ids.next();
     }
   }
@@ -144,6 +169,104 @@ export class EnemyManager {
 
   getTargetCount(): number {
     return this.targetCount;
+  }
+
+  /** Spawns a typed roster of enemies around the player. */
+  spawnRoster(
+    roster: readonly { kind: EnemyKindId; count: number }[],
+    playerPos: Vector3,
+    playerYaw: number
+  ): void {
+    this.clearAllEnemies();
+    this.spawnAdditionalRoster(roster, playerPos, playerYaw);
+  }
+
+  /** Appends additional typed enemies around the player without clearing existing ones. */
+  spawnAdditionalRoster(
+    roster: readonly { kind: EnemyKindId; count: number }[],
+    playerPos: Vector3,
+    playerYaw: number
+  ): void {
+    const fwdX = Math.sin(playerYaw);
+    const fwdY = Math.cos(playerYaw);
+    let idx = this.enemies.length;
+    for (const entry of roster) {
+      const def = ENEMY_KINDS[entry.kind];
+      for (let c = 0; c < entry.count; c++) {
+        let angle = this.rng.next() * Math.PI * 2;
+        for (let attempt = 0; attempt < 8; attempt++) {
+          const ax = Math.sin(angle);
+          const ay = Math.cos(angle);
+          if (ax * fwdX + ay * fwdY < 0.55) break;
+          angle += Math.PI * 0.65;
+        }
+        const dist = 480 + this.rng.next() * 480;
+        this.enemies.push({
+          id: this.ids.next(),
+          position: {
+            x: playerPos.x + Math.sin(angle) * dist,
+            y: playerPos.y + Math.cos(angle) * dist,
+            z: 95 + this.rng.next() * 75,
+          },
+          yaw: wrapAngle(angle + Math.PI * 0.5 + (this.rng.next() - 0.5) * 0.6),
+          pitch: 0,
+          roll: 0,
+          speed: def.speed + (idx % 3) * 6,
+          turnRate: def.turnRate + (idx % 2) * 0.08,
+          missileCooldown: 7.5 + idx * 2.2 + this.rng.next() * 2.0,
+          respawnTimer: 0,
+          alive: true,
+          health: def.maxHealth,
+          maxHealth: def.maxHealth,
+          shield: def.maxShield,
+          maxShield: def.maxShield,
+          kind: entry.kind,
+          weaponCooldown: 2.8 + idx * 0.9,
+          burstRemaining: 0,
+          burstTimer: 0,
+          telegraphTimer: 0,
+        });
+        idx++;
+      }
+    }
+    this.targetCount = this.enemies.length;
+  }
+
+  /** Spawns a boss aircraft ~750m ahead of the player. */
+  spawnBoss(def: BossDef, playerPos: Vector3, playerYaw: number): EnemyAircraft {
+    const dist = 750;
+    const boss: EnemyAircraft = {
+      id: this.ids.next(),
+      position: {
+        x: playerPos.x + Math.sin(playerYaw) * dist,
+        y: playerPos.y + Math.cos(playerYaw) * dist,
+        z: Math.max(120, playerPos.z + 30),
+      },
+      yaw: wrapAngle(playerYaw + Math.PI),
+      pitch: 0,
+      roll: 0,
+      speed: def.speed,
+      turnRate: def.turnRate,
+      missileCooldown: 99,
+      respawnTimer: 0,
+      alive: true,
+      health: def.maxHealth,
+      maxHealth: def.maxHealth,
+      shield: 0,
+      maxShield: 0,
+      kind: 'interceptor',
+      isBoss: true,
+      bossId: def.id,
+      renderScaleMul: def.scale,
+    };
+    this.enemies.push(boss);
+    this.targetCount = this.enemies.length;
+    return boss;
+  }
+
+  /** Spawns a fresh wave of `count` enemies around the player. */
+  spawnWave(count: number, playerPos: Vector3, playerYaw: number): void {
+    this.spawnRoster([{ kind: 'interceptor', count: Math.max(0, count) }], playerPos, playerYaw);
   }
 
   /** Removes all active enemies immediately (used during non-combat Practice steps). */
@@ -203,11 +326,23 @@ export class EnemyManager {
     e.respawnTimer = 4.0;
   }
 
-  /** Applies damage to an enemy and returns true if this hit destroyed it. */
-  damageEnemy(id: EntityId, amount: number): boolean {
+  /** Applies damage to an enemy (respecting Aegis shields) and returns true if destroyed. */
+  damageEnemy(id: EntityId, amount: number, source: 'cannon' | 'missile' = 'cannon'): boolean {
     const e = this.getEnemyById(id);
     if (!e || !e.alive) return false;
-    const next = (e.health ?? 100) - amount;
+    let hpDamage = amount;
+    if ((e.shield ?? 0) > 0) {
+      const mul = source === 'cannon' ? 1.5 : 0.5;
+      const effective = amount * mul;
+      const remainingShield = (e.shield ?? 0) - effective;
+      if (remainingShield >= 0) {
+        e.shield = remainingShield;
+        return false;
+      }
+      e.shield = 0;
+      hpDamage = -remainingShield / mul;
+    }
+    const next = (e.health ?? 100) - hpDamage;
     e.health = next;
     if (next <= 0) {
       this.destroyEnemy(id);
@@ -238,7 +373,9 @@ export class EnemyManager {
     dt: number,
     targets: readonly EnemyTarget[],
     missiles: MissileSystem,
-    events: SimEvent[]
+    events: SimEvent[],
+    projectiles?: ProjectileSystem,
+    lasers?: LaserSystem
   ): void {
     if (targets.length === 0) return;
 
@@ -263,9 +400,11 @@ export class EnemyManager {
       const playerPos = target.position;
 
       if (!e.alive) {
-        e.respawnTimer -= dt;
-        if (e.respawnTimer <= 0) {
-          this.respawnNear(e, playerPos);
+        if (this.respawnEnabled) {
+          e.respawnTimer -= dt;
+          if (e.respawnTimer <= 0) {
+            this.respawnNear(e, playerPos);
+          }
         }
         continue;
       }
@@ -299,26 +438,96 @@ export class EnemyManager {
         continue;
       }
 
-      // Fire twin homing missiles when aligned, in range, and the salvo gap has elapsed
-      e.missileCooldown -= dt;
-      if (
-        target.active &&
-        e.missileCooldown <= 0 &&
-        (this.salvoCooldown.get(target.id) ?? 0) <= 0 &&
-        distToPlayer > 280 &&
-        distToPlayer < 1000 &&
-        Math.abs(yawErr) < 0.48 &&
-        missiles.getActiveEnemyMissileCount(target.id) === 0
-      ) {
-        e.missileCooldown = 9.0 + this.rng.next() * 4.0;
-        this.salvoCooldown.set(target.id, salvoGap);
-        missiles.launchEnemyTwinSalvo(e.position, playerPos, target.id);
-        events.push({
-          type: 'missileLaunched',
-          ownerId: NO_ID,
-          enemy: true,
-          position: { ...e.position },
-        });
+      const kind = e.kind ?? 'interceptor';
+      if (e.isBoss) {
+        // BossController drives boss weapons & phase patterns
+      } else if (kind === 'striker') {
+        if ((e.telegraphTimer ?? 0) > 0) {
+          e.telegraphTimer = Math.max(0, (e.telegraphTimer ?? 0) - dt);
+          if (e.telegraphTimer === 0) {
+            e.burstRemaining = 3;
+            e.burstTimer = 0;
+          }
+        } else if ((e.burstRemaining ?? 0) > 0) {
+          e.burstTimer = Math.max(0, (e.burstTimer ?? 0) - dt);
+          if (e.burstTimer === 0 && projectiles) {
+            projectiles.fireEnemyBolt(e.position, playerPos);
+            e.burstRemaining = (e.burstRemaining ?? 1) - 1;
+            e.burstTimer = 0.12;
+          }
+        } else {
+          e.weaponCooldown = Math.max(0, (e.weaponCooldown ?? 2.5) - dt);
+          if (target.active && e.weaponCooldown === 0 && distToPlayer < 760 && Math.abs(yawErr) < 0.45) {
+            e.telegraphTimer = 0.4;
+            e.weaponCooldown = 3.2 + this.rng.next() * 1.4;
+          }
+        }
+      } else if (kind === 'lancer') {
+        e.weaponCooldown = Math.max(0, (e.weaponCooldown ?? 4.0) - dt);
+        if (
+          target.active &&
+          e.weaponCooldown === 0 &&
+          distToPlayer > 300 &&
+          distToPlayer < 1500 &&
+          Math.abs(yawErr) < 0.55 &&
+          missiles.getActiveEnemyMissileCount(target.id) === 0
+        ) {
+          e.weaponCooldown = 7.5 + this.rng.next() * 2.0;
+          missiles.launchEnemyTwinSalvo(e.position, playerPos, target.id);
+          missiles.launchEnemyTwinSalvo(
+            { x: e.position.x + 18, y: e.position.y - 18, z: e.position.z + 8 },
+            playerPos,
+            target.id
+          );
+          events.push({
+            type: 'missileLaunched',
+            ownerId: NO_ID,
+            enemy: true,
+            position: { ...e.position },
+          });
+        }
+      } else if (kind === 'drone') {
+        e.weaponCooldown = Math.max(0, (e.weaponCooldown ?? 1.8) - dt);
+        if (target.active && projectiles && e.weaponCooldown === 0 && distToPlayer < 650 && Math.abs(yawErr) < 0.5) {
+          projectiles.fireEnemyBolt(e.position, playerPos, 420);
+          e.weaponCooldown = 2.2 + this.rng.next() * 0.8;
+        }
+      } else if (kind === 'laser_gunner') {
+        e.weaponCooldown = Math.max(0, (e.weaponCooldown ?? 3.5) - dt);
+        if (
+          target.active &&
+          lasers &&
+          e.weaponCooldown === 0 &&
+          distToPlayer > 220 &&
+          distToPlayer < 980 &&
+          Math.abs(yawErr) < 0.55
+        ) {
+          if (lasers.startCharge(e.id, target.id, e.position, playerPos)) {
+            e.weaponCooldown = 5.5 + this.rng.next() * 1.5;
+          }
+        }
+      } else {
+        // Fire twin homing missiles when aligned, in range, and the salvo gap has elapsed
+        e.missileCooldown -= dt;
+        if (
+          target.active &&
+          e.missileCooldown <= 0 &&
+          (this.salvoCooldown.get(target.id) ?? 0) <= 0 &&
+          distToPlayer > 280 &&
+          distToPlayer < 1000 &&
+          Math.abs(yawErr) < 0.48 &&
+          missiles.getActiveEnemyMissileCount(target.id) === 0
+        ) {
+          e.missileCooldown = 9.0 + this.rng.next() * 4.0;
+          this.salvoCooldown.set(target.id, salvoGap);
+          missiles.launchEnemyTwinSalvo(e.position, playerPos, target.id);
+          events.push({
+            type: 'missileLaunched',
+            ownerId: NO_ID,
+            enemy: true,
+            position: { ...e.position },
+          });
+        }
       }
     }
     this.afterUpdate();

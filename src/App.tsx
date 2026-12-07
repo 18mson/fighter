@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BuffModal } from './components/BuffModal';
 import { DebugPanel } from './components/DebugPanel';
+import { GameOverModal } from './components/GameOverModal';
 import { HudOverlay, type HudAction } from './components/HudOverlay';
 import { MobileControls } from './components/MobileControls';
 import { OnlineMenu, type OnlineMenuHandlers } from './components/OnlineMenu';
@@ -70,6 +71,20 @@ export const App: React.FC = () => {
     usePracticeStore.getState().stopPractice();
     gameRef.current?.destroy();
     const game = new Game(canvas);
+    gameRef.current = game;
+    setActiveInput(game.getInput());
+    setScreen('playing');
+    game.start();
+  }, [setScreen]);
+
+  const startTraining = useCallback((): void => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    usePracticeStore.getState().stopPractice();
+    gameRef.current?.destroy();
+    const game = new Game(canvas, undefined, undefined, undefined, {
+      mode: { ...GAME_MODES.single, noGameOver: true },
+    });
     gameRef.current = game;
     setActiveInput(game.getInput());
     setScreen('playing');
@@ -205,11 +220,12 @@ export const App: React.FC = () => {
   const menuHandlers = useMemo<OnlineMenuHandlers>(
     () => ({
       offline: startOffline,
+      training: startTraining,
       practice: startPractice,
       host: (kind, name, pvpRules) => startHost(kind, name, pvpRules),
       join: (code, name) => void startJoin(code, name),
     }),
-    [startHost, startJoin, startOffline, startPractice]
+    [startHost, startJoin, startOffline, startPractice, startTraining]
   );
 
   const handleHudAction = useCallback((action: HudAction) => {
@@ -224,6 +240,10 @@ export const App: React.FC = () => {
         <MobileControls input={activeInput} />
         <DebugPanel />
         <BuffModal />
+        <GameOverModal
+          onRetry={() => (gameRef.current ? gameRef.current.retryRun() : startOffline())}
+          onMenu={returnToMenu}
+        />
         <PracticeOverlay onExitMenu={returnToMenu} onStartFreeFlight={startOffline} />
       </div>
 

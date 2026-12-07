@@ -8,6 +8,7 @@ import type { AircraftState, CameraMode, CameraState, Vector3 } from '../types';
 import { radToDeg } from '../utils/MathUtils';
 import type { WeatherMode } from '../world/Ocean';
 import type { MatchResult } from '../sim/GameMode';
+import type { LevelPhase } from '../sim/levels/MissionTypes';
 import type { NetworkQuality } from '../core/MatchDriver';
 import { CockpitRenderer, type CockpitData } from './cockpit/CockpitRenderer';
 
@@ -30,7 +31,10 @@ export interface HudState {
   muted: boolean;
   score: number;
   bestScore: number;
+  deaths?: number;
+  trainingMode?: boolean;
   ejectionPhase: EjectionPhase;
+  ejectionRemainingSec?: number;
   lockProgress: number;
   missileCooldown: number;
   cannonEnergy: number;
@@ -51,6 +55,12 @@ export interface HudState {
   damageDirectionDegrees: number | null;
   networkQuality: NetworkQuality | null;
   debugEnabled: boolean;
+  regenActive?: boolean;
+  regenCooldown?: number;
+  regenCapRatio?: number;
+  laserWarning?: boolean;
+  mission?: { phase: LevelPhase; levelName: string; label: string; current: number; target: number } | null;
+  boss?: { displayName: string; health: number; maxHealth: number; phase: number; maxPhases: number; invulnerable: boolean } | null;
 }
 
 const HTML_ESCAPES: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };

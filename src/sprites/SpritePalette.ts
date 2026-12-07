@@ -54,6 +54,104 @@ export const THERMAL_PALETTE: AircraftPalette = {
   engineRim: '#ff5252',
 };
 
+export const STRIKER_PALETTE: AircraftPalette = {
+  hullLight: '#b91c1c',
+  hullMid: '#7f1d1d',
+  hullDark: '#450a0a',
+  hullShadow: '#270606',
+  accentRed: '#f97316',
+  accentOrange: '#fbbf24',
+  canopyHighlight: '#bae6fd',
+  canopyMain: '#38bdf8',
+  canopyDark: '#0369a1',
+  engineDark: '#18181b',
+  engineRim: '#71717a',
+};
+
+export const LASER_GUNNER_PALETTE: AircraftPalette = {
+  hullLight: '#7e22ce',
+  hullMid: '#581c87',
+  hullDark: '#3b0764',
+  hullShadow: '#1e0438',
+  accentRed: '#f43f5e',
+  accentOrange: '#fb7185',
+  canopyHighlight: '#fecdd3',
+  canopyMain: '#f43f5e',
+  canopyDark: '#9f1239',
+  engineDark: '#141418',
+  engineRim: '#a855f7',
+};
+
+export const LANCER_PALETTE: AircraftPalette = {
+  hullLight: '#d97706',
+  hullMid: '#92400e',
+  hullDark: '#451a03',
+  hullShadow: '#270e02',
+  accentRed: '#f59e0b',
+  accentOrange: '#fef08a',
+  canopyHighlight: '#fde68a',
+  canopyMain: '#f59e0b',
+  canopyDark: '#b45309',
+  engineDark: '#18181b',
+  engineRim: '#fbbf24',
+};
+
+export const AEGIS_PALETTE: AircraftPalette = {
+  hullLight: '#0284c7',
+  hullMid: '#0369a1',
+  hullDark: '#0c4a6e',
+  hullShadow: '#082f49',
+  accentRed: '#22d3ee',
+  accentOrange: '#67e8f9',
+  canopyHighlight: '#e0f2fe',
+  canopyMain: '#38bdf8',
+  canopyDark: '#0284c7',
+  engineDark: '#0f172a',
+  engineRim: '#38bdf8',
+};
+
+export const DRONE_PALETTE: AircraftPalette = {
+  hullLight: '#64748b',
+  hullMid: '#475569',
+  hullDark: '#1e293b',
+  hullShadow: '#0f172a',
+  accentRed: '#f43f5e',
+  accentOrange: '#fb7185',
+  canopyHighlight: '#fda4af',
+  canopyMain: '#f43f5e',
+  canopyDark: '#be123c',
+  engineDark: '#09090b',
+  engineRim: '#94a3b8',
+};
+
+export const BOSS_PALETTE: AircraftPalette = {
+  hullLight: '#334155',
+  hullMid: '#1e293b',
+  hullDark: '#0f172a',
+  hullShadow: '#020617',
+  accentRed: '#dc2626',
+  accentOrange: '#f59e0b',
+  canopyHighlight: '#fef08a',
+  canopyMain: '#ef4444',
+  canopyDark: '#991b1b',
+  engineDark: '#09090b',
+  engineRim: '#f59e0b',
+};
+
+export const IRON_MAN_PALETTE: AircraftPalette = {
+  hullLight: '#ef4444',
+  hullMid: '#b91c1c',
+  hullDark: '#7f1d1d',
+  hullShadow: '#450a0a',
+  accentRed: '#facc15',
+  accentOrange: '#fbbf24',
+  canopyHighlight: '#e0f2fe',
+  canopyMain: '#38bdf8',
+  canopyDark: '#0284c7',
+  engineDark: '#0f172a',
+  engineRim: '#38bdf8',
+};
+
 export const TERRAIN_PALETTE = {
   deepWater: '#0f294a',
   midWater: '#153b66',

@@ -74,6 +74,7 @@ export class Game {
         ? {
             ...GAME_MODES.single,
             progressionEnabled: false,
+            levelMode: 'legacy' as const,
             enemyScaling: { base: 0, perExtraPlayer: 0, max: 0 },
           }
         : options.mode ?? GAME_MODES.single;
@@ -138,6 +139,11 @@ export class Game {
 
   handleHudAction(action: HudAction): void {
     this.presenter.handleHudAction(action);
+  }
+
+  retryRun(): void {
+    this.sim.retryRun(this.localPlayerId);
+    this.presenter.attachLocalCinematic();
   }
 
   destroy(): void {

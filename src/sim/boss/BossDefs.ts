@@ -1,0 +1,50 @@
+export type BossId = 'bulwark' | 'carrier' | 'specter' | 'final';
+
+export interface BossDef {
+  id: BossId;
+  displayName: string;
+  maxHealth: number;
+  speed: number;
+  turnRate: number;
+  scale: number;
+  phaseThresholds: readonly number[];
+}
+
+export const BOSS_DEFS: Record<BossId, BossDef> = {
+  bulwark: {
+    id: 'bulwark',
+    displayName: 'BULWARK',
+    maxHealth: 600,
+    speed: 78,
+    turnRate: 0.42,
+    scale: 2.0,
+    phaseThresholds: [0.5],
+  },
+  carrier: {
+    id: 'carrier',
+    displayName: 'CARRIER',
+    maxHealth: 1000,
+    speed: 38,
+    turnRate: 0.25,
+    scale: 2.5,
+    phaseThresholds: [0.6, 0.25],
+  },
+  specter: {
+    id: 'specter',
+    displayName: 'SPECTER',
+    maxHealth: 900,
+    speed: 142,
+    turnRate: 1.05,
+    scale: 1.35,
+    phaseThresholds: [0.6, 0.3],
+  },
+  final: {
+    id: 'final',
+    displayName: 'IRON MAN',
+    maxHealth: 1800,
+    speed: 148,
+    turnRate: 1.15,
+    scale: 1.5,
+    phaseThresholds: [0.7, 0.4],
+  },
+};

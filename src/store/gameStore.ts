@@ -11,6 +11,24 @@ export interface BuffModalState {
   onPick: ((id: BuffId) => void) | null;
 }
 
+export interface GameOverState {
+  open: boolean;
+  level: number;
+  kills: number;
+  elapsedSec: number;
+  victory?: boolean;
+  deaths?: number;
+}
+
+const INITIAL_GAME_OVER: GameOverState = {
+  open: false,
+  level: 1,
+  kills: 0,
+  elapsedSec: 0,
+  victory: false,
+  deaths: 0,
+};
+
 const INITIAL_MOBILE_STATE: MobileControlsState = {
   empUnlocked: false,
   empCooldown: 0,
@@ -33,6 +51,7 @@ interface GameStoreState {
   debugVisible: boolean;
   debugSnapshot: DebugSnapshot | null;
   buffModal: BuffModalState;
+  gameOver: GameOverState;
   mobileEnabled: boolean;
   mobileState: MobileControlsState;
   setHud: (hud: HudState) => void;
@@ -46,6 +65,8 @@ interface GameStoreState {
   ) => void;
   pickBuffIndex: (idx: number) => boolean;
   closeBuffModal: () => void;
+  openGameOver: (level: number, kills: number, elapsedSec: number, victory?: boolean, deaths?: number) => void;
+  closeGameOver: () => void;
   setMobileEnabled: (enabled: boolean) => void;
   setMobileState: (mobileState: MobileControlsState) => void;
   reset: () => void;
@@ -56,6 +77,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
   debugVisible: false,
   debugSnapshot: null,
   buffModal: INITIAL_BUFF_MODAL,
+  gameOver: INITIAL_GAME_OVER,
   mobileEnabled: false,
   mobileState: INITIAL_MOBILE_STATE,
 
@@ -95,6 +117,11 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
 
   closeBuffModal: () => set({ buffModal: INITIAL_BUFF_MODAL }),
 
+  openGameOver: (level, kills, elapsedSec, victory = false, deaths = 0) =>
+    set({ gameOver: { open: true, level, kills, elapsedSec, victory, deaths } }),
+
+  closeGameOver: () => set({ gameOver: INITIAL_GAME_OVER }),
+
   setMobileEnabled: (mobileEnabled) => set({ mobileEnabled }),
 
   setMobileState: (mobileState) => set({ mobileState }),
@@ -105,6 +132,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       debugVisible: false,
       debugSnapshot: null,
       buffModal: INITIAL_BUFF_MODAL,
+      gameOver: INITIAL_GAME_OVER,
       mobileState: INITIAL_MOBILE_STATE,
     }),
 }));

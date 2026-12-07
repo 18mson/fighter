@@ -209,7 +209,7 @@ describe('Players, teams and friendly fire', () => {
 
 describe('Lifecycle', () => {
   it('crash starts an ejection that finishes and emits events', () => {
-    const sim = new Simulation({ seed: 3, mode: GAME_MODES.single, terrain: { getGroundHeightAt: () => 500 } });
+    const sim = new Simulation({ seed: 3, mode: GAME_MODES.coop, terrain: { getGroundHeightAt: () => 500 } });
     const p = sim.addPlayer('solo');
     const events: SimEvent[] = [];
     for (let t = 0; t < 600; t++) events.push(...sim.step(DT, new Map()));

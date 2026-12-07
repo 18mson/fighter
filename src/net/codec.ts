@@ -101,6 +101,7 @@ function encodePlayer(p: PlayerSnapshot): unknown[] {
     p.deaths,
     p.respawnTimer,
     p.invulnerabilityTimer,
+    p.regenDelayTimer,
   ];
 }
 
@@ -147,6 +148,7 @@ function decodePlayer(t: unknown[]): PlayerSnapshot {
     deaths: t[12] as number,
     respawnTimer: t[13] as number,
     invulnerabilityTimer: t[14] as number,
+    regenDelayTimer: (t[15] as number) ?? 0,
     progression: {
       level: t[8] as number,
       killsInLevel: t[9] as number,

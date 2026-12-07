@@ -41,7 +41,10 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({ onAction }) => {
     weather,
     muted,
     score,
+    deaths,
+    trainingMode,
     ejectionPhase,
+    ejectionRemainingSec,
     lockProgress,
     missileCooldown,
     cannonEnergy,
@@ -54,6 +57,12 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({ onAction }) => {
     damageDirectionDegrees,
     networkQuality,
     debugEnabled,
+    regenActive,
+    regenCooldown,
+    regenCapRatio,
+    laserWarning,
+    mission,
+    boss,
   } = state;
 
   const speedKts = Math.round(aircraft.speed * 1.4);
@@ -121,6 +130,12 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({ onAction }) => {
           TOO EARLY! WAIT FOR THE RING
         </div>
       );
+    } else if (laserWarning) {
+      missileBanner = (
+        <div className="absolute top-[24%] left-1/2 -translate-x-1/2 -translate-y-1/2 whitespace-nowrap font-bold tracking-[0.12em] px-4 py-2 bg-red-950/95 border-2 border-red-400 text-red-200 text-[13px]">
+          LASER INBOUND! EVADE [X]
+        </div>
+      );
     } else if (incoming.inEvadeWindow) {
       missileBanner = (
         <div className="absolute top-[24%] left-1/2 -translate-x-1/2 -translate-y-1/2 whitespace-nowrap font-bold tracking-[0.12em] px-4 py-2 bg-red-950/95 border-2 border-red-400 text-yellow-200 text-[13px]">
@@ -163,7 +178,16 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({ onAction }) => {
   return (
     <div id="hud-overlay">
       {isCockpit ? (
-        <div className="hud-corner hud-top-right">
+        <>
+          {trainingMode && (
+            <div className="hud-corner hud-top-left">
+              <div className="hud-row">
+                <span className="hud-label">CAMPAIGN // DEATHS</span>{' '}
+                <span className="hud-value text-amber-300">{deaths ?? 0}</span>
+              </div>
+            </div>
+          )}
+          <div className="hud-corner hud-top-right">
           <div className="hud-btn-row">
             <button type="button" className="hud-btn" onClick={() => onAction('cam')}>
               {cameraMode.toUpperCase()}
@@ -179,6 +203,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({ onAction }) => {
           </div>
           {renderBuffIcons()}
         </div>
+        </>
       ) : (
         <>
           <div className="hud-corner hud-top-left">
@@ -194,6 +219,11 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({ onAction }) => {
                     <span key={i} className={`hud-seg ${i < hullFilled ? hullClass : ''}`} />
                   ))}
                 </span>
+                {regenActive ? (
+                  <span className="hud-value text-cyan-300 ml-1">REGEN+</span>
+                ) : (regenCooldown ?? 0) > 0.05 && hullRatio < (regenCapRatio ?? 0.9) ? (
+                  <span className="hud-label ml-1">RGN {Math.ceil(regenCooldown!)}S</span>
+                ) : null}
               </span>
             </div>
             <div className="hud-row">
@@ -204,6 +234,13 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({ onAction }) => {
               <span className="hud-label">ALT</span> <span className="hud-value">{altMeters}M</span>
               <span className="hud-label">HDG</span>{' '}
               <span className="hud-value">{String(headingDeg).padStart(3, '0')}°</span>
+              {trainingMode && (
+                <>
+                  {' '}
+                  <span className="hud-label">DEATHS</span>{' '}
+                  <span className="hud-value text-amber-300">{deaths ?? 0}</span>
+                </>
+              )}
             </div>
           </div>
 
@@ -307,6 +344,56 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({ onAction }) => {
         </div>
       )}
 
+      {mission?.phase === 'briefing' && (
+        <div className="absolute top-[14%] left-1/2 -translate-x-1/2 -translate-y-1/2 text-center pointer-events-none px-5 py-2.5 bg-slate-950/90 border border-sky-400/70">
+          <div className="text-[11px] font-bold tracking-[0.2em] text-sky-300">
+            LEVEL {level} — {mission.levelName.toUpperCase()}
+          </div>
+          <div className="text-xs font-bold tracking-[0.14em] text-white mt-0.5">
+            MISSION: {mission.label}
+          </div>
+        </div>
+      )}
+
+      {mission?.phase === 'boss_intro' && (
+        <div className="absolute top-[14%] left-1/2 -translate-x-1/2 -translate-y-1/2 text-center pointer-events-none px-6 py-3 bg-red-950/90 border-2 border-red-500">
+          <div className="text-[11px] font-bold tracking-[0.22em] text-red-300">
+            WARNING: BOSS APPROACHING
+          </div>
+          <div className="text-sm font-bold tracking-[0.16em] text-white mt-0.5">
+            {mission.levelName.toUpperCase()}
+          </div>
+        </div>
+      )}
+
+      {boss && (
+        <div className="absolute top-3 left-1/2 -translate-x-1/2 pointer-events-none w-72 max-w-[75vw] bg-slate-950/85 border border-red-500/70 px-3 py-1.5">
+          <div className="flex items-center justify-between text-[10px] font-bold tracking-[0.14em] text-red-200 mb-1">
+            <span>
+              {boss.displayName}
+              {boss.invulnerable ? ' [SHIELDED]' : ''}
+            </span>
+            <span>
+              PHASE {boss.phase}/{boss.maxPhases}
+            </span>
+          </div>
+          <div className="w-full h-2 bg-slate-800 overflow-hidden">
+            <div
+              className="h-full bg-red-500 transition-all duration-75"
+              style={{ width: `${Math.max(0, Math.min(100, (boss.health / Math.max(1, boss.maxHealth)) * 100))}%` }}
+            />
+          </div>
+        </div>
+      )}
+
+      {mission?.phase === 'cleared' && (
+        <div className="absolute top-[14%] left-1/2 -translate-x-1/2 -translate-y-1/2 text-center pointer-events-none px-5 py-2 bg-emerald-950/90 border border-emerald-400">
+          <div className="text-xs font-bold tracking-[0.2em] text-emerald-200">
+            MISSION COMPLETE
+          </div>
+        </div>
+      )}
+
       {pvp && (
         <>
           <section className="hud-pvp-board" aria-label="PvP scoreboard">
@@ -376,8 +463,13 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({ onAction }) => {
       )}
 
       {ejectionPhase !== 'idle' && (
-        <div className="absolute top-[18%] left-1/2 -translate-x-1/2 -translate-y-1/2 px-4 py-2 bg-slate-900/90 border border-amber-400 text-amber-200 font-bold text-xs tracking-widest whitespace-nowrap">
-          {PHASE_MESSAGES[ejectionPhase]}
+        <div className="absolute top-[18%] left-1/2 -translate-x-1/2 -translate-y-1/2 px-4 py-2 bg-slate-900/90 border border-amber-400 text-amber-200 font-bold text-xs tracking-widest whitespace-nowrap text-center">
+          <div>{PHASE_MESSAGES[ejectionPhase]}</div>
+          {(ejectionRemainingSec ?? 0) > 0.05 && (
+            <div className="text-[10px] text-sky-300 mt-0.5">
+              RESPAWN IN {ejectionRemainingSec!.toFixed(1)}S
+            </div>
+          )}
         </div>
       )}
 

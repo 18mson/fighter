@@ -1,0 +1,31 @@
+import type { BossId } from '../boss/BossDefs';
+import type { EnemyKindId } from '../enemies/EnemyKinds';
+
+export type LevelPhase =
+  | 'briefing'
+  | 'boss_intro'
+  | 'combat'
+  | 'boss'
+  | 'cleared'
+  | 'buff_pick'
+  | 'game_over'
+  | 'run_complete';
+
+export type MissionDef =
+  | { type: 'eliminate'; count: number }
+  | { type: 'priority'; kind: string; count: number }
+  | { type: 'survive'; seconds: number }
+  | { type: 'boss'; boss: BossId };
+
+export interface LevelDef {
+  id: number;
+  name: string;
+  mission: MissionDef;
+  roster?: readonly { kind: EnemyKindId; count: number }[];
+}
+
+export interface MissionProgress {
+  label: string;
+  current: number;
+  target: number;
+}
