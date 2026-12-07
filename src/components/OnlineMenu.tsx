@@ -286,9 +286,8 @@ export const OnlineMenu: React.FC<OnlineMenuProps> = ({ handlers, error = '', lo
   return (
     <div
       ref={overlayRef}
-      className={`fm-overlay fixed inset-0 z-50 overflow-hidden text-[#d9fff8] font-bold bg-[#140e0c] select-none transition-opacity duration-360${
-        leaving ? ' fm-leaving' : ''
-      }`}
+      className={`fm-overlay fixed inset-0 z-50 overflow-hidden text-[#d9fff8] font-bold bg-[#140e0c] select-none transition-opacity duration-360${leaving ? ' fm-leaving' : ''
+        }`}
     >
       {/* Carrier sunset backdrop */}
       <div
@@ -308,14 +307,14 @@ export const OnlineMenu: React.FC<OnlineMenuProps> = ({ handlers, error = '', lo
       {/* Scaled 16:9 Stage matching the carrier deck layout */}
       <div
         ref={stageRef}
-        className="fm-stage absolute left-0 top-0 w-[1372px] h-[784px] origin-top-left transition-transform duration-360 ease-[cubic-bezier(.5,0,.8,.4)]"
+        className="fm-stage absolute left-0 top-0 w-343 h-196 origin-top-left transition-transform duration-360 ease-[cubic-bezier(.5,0,.8,.4)]"
       >
         {/* Left Floating Hologram: Host Mode */}
         <div
-          className="absolute left-[135px] top-[56px] w-[360px] h-[184px]"
+          className="absolute left-33.75 top-14 w-90 h-46"
           style={{ transform: 'perspective(900px) rotateY(15deg) rotateX(-4deg) rotateZ(1.5deg)' }}
         >
-          <HoloPanel className="rounded-[6px] px-5 py-3 flex flex-col justify-between">
+          <HoloPanel className="rounded-md px-5 py-3 flex flex-col justify-between">
             <div className="text-center text-[19px] tracking-[0.06em] text-[#b4fff0] [text-shadow:0_0_8px_rgba(100,255,230,0.75)]">
               Host Match
             </div>
@@ -327,7 +326,7 @@ export const OnlineMenu: React.FC<OnlineMenuProps> = ({ handlers, error = '', lo
                   blip();
                   leave(() => handlers.host('coop', pilotName()));
                 }}
-                className="relative flex items-center justify-center w-full h-[46px] px-8 rounded-[4px] border border-[#9bfff0]/70 bg-[#0d4f52]/55 hover:bg-[#147478]/75 hover:border-[#d4fff8] text-[22px] tracking-[0.08em] text-[#e6fffb] [text-shadow:0_0_10px_rgba(100,255,230,0.85)] cursor-pointer transition active:translate-y-0.5"
+                className="relative flex items-center justify-center w-full h-11.5 px-8 rounded-sm border border-[#9bfff0]/70 bg-[#0d4f52]/55 hover:bg-[#147478]/75 hover:border-[#d4fff8] text-[22px] tracking-[0.08em] text-[#e6fffb] [text-shadow:0_0_10px_rgba(100,255,230,0.85)] cursor-pointer transition active:translate-y-0.5"
               >
                 <JetIcon side="l" />
                 <span>[ COOP SORTIE ]</span>
@@ -341,7 +340,7 @@ export const OnlineMenu: React.FC<OnlineMenuProps> = ({ handlers, error = '', lo
                   const r = rules();
                   leave(() => handlers.host('pvp', pilotName(), r));
                 }}
-                className="relative flex items-center justify-center w-full h-[46px] px-8 rounded-[4px] border border-[#9bfff0]/70 bg-[#0d4f52]/55 hover:bg-[#147478]/75 hover:border-[#d4fff8] text-[22px] tracking-[0.08em] text-[#e6fffb] [text-shadow:0_0_10px_rgba(100,255,230,0.85)] cursor-pointer transition active:translate-y-0.5"
+                className="relative flex items-center justify-center w-full h-11.5 px-8 rounded-sm border border-[#9bfff0]/70 bg-[#0d4f52]/55 hover:bg-[#147478]/75 hover:border-[#d4fff8] text-[22px] tracking-[0.08em] text-[#e6fffb] [text-shadow:0_0_10px_rgba(100,255,230,0.85)] cursor-pointer transition active:translate-y-0.5"
               >
                 <span>[ PVP ARENA ]</span>
               </button>
@@ -351,15 +350,15 @@ export const OnlineMenu: React.FC<OnlineMenuProps> = ({ handlers, error = '', lo
 
         {/* Right Floating Hologram: Match Settings Panel */}
         <div
-          className="absolute right-[135px] top-[64px] w-[355px] h-[184px]"
+          className="absolute right-33.75 top-16 w-88.75 h-46"
           style={{ transform: 'perspective(900px) rotateY(-15deg) rotateX(-4deg) rotateZ(-1.5deg)' }}
         >
           <HoloPanel
-            className="rounded-[6px] px-4 py-2.5 flex flex-col justify-between text-[14px]"
+            className="rounded-md px-4 py-2.5 flex flex-col justify-between text-sm"
             role="group"
             aria-label="PvP match settings"
           >
-            <div className="text-center text-[17px] tracking-[0.05em] text-[#b4fff0] [text-shadow:0_0_8px_rgba(100,255,230,0.75)]">
+            <div className="text-center text-[17px] tracking-wider text-[#b4fff0] [text-shadow:0_0_8px_rgba(100,255,230,0.75)]">
               Match Settings Panel
             </div>
 
@@ -388,11 +387,10 @@ export const OnlineMenu: React.FC<OnlineMenuProps> = ({ handlers, error = '', lo
                     setLimit('kills');
                     blip(480);
                   }}
-                  className={`px-2 py-0.5 rounded border text-[13px] cursor-pointer transition ${
-                    limit === 'kills'
-                      ? 'border-[#9bfff0] bg-[#147478]/70 text-white [text-shadow:0_0_8px_#5fffe6]'
-                      : 'border-[#5fb8ad]/40 bg-[#082c30]/60 text-[#7fcfc4]'
-                  }`}
+                  className={`px-2 py-0.5 rounded border text-[13px] cursor-pointer transition ${limit === 'kills'
+                    ? 'border-[#9bfff0] bg-[#147478]/70 text-white [text-shadow:0_0_8px_#5fffe6]'
+                    : 'border-[#5fb8ad]/40 bg-[#082c30]/60 text-[#7fcfc4]'
+                    }`}
                 >
                   Kill Limit
                 </button>
@@ -402,11 +400,10 @@ export const OnlineMenu: React.FC<OnlineMenuProps> = ({ handlers, error = '', lo
                     setLimit('time');
                     blip(600);
                   }}
-                  className={`px-2 py-0.5 rounded border text-[13px] cursor-pointer transition ${
-                    limit === 'time'
-                      ? 'border-[#9bfff0] bg-[#147478]/70 text-white [text-shadow:0_0_8px_#5fffe6]'
-                      : 'border-[#5fb8ad]/40 bg-[#082c30]/60 text-[#7fcfc4]'
-                  }`}
+                  className={`px-2 py-0.5 rounded border text-[13px] cursor-pointer transition ${limit === 'time'
+                    ? 'border-[#9bfff0] bg-[#147478]/70 text-white [text-shadow:0_0_8px_#5fffe6]'
+                    : 'border-[#5fb8ad]/40 bg-[#082c30]/60 text-[#7fcfc4]'
+                    }`}
                 >
                   Time Limit
                 </button>
@@ -430,12 +427,12 @@ export const OnlineMenu: React.FC<OnlineMenuProps> = ({ handlers, error = '', lo
                   else setTimeIdx(v);
                 }}
               />
-              <span className="text-[14px] text-white [text-shadow:0_0_8px_#5fffe6] whitespace-nowrap">
+              <span className="text-sm text-white [text-shadow:0_0_8px_#5fffe6] whitespace-nowrap">
                 {limit === 'kills' ? `${KILLS[killIdx]} Kills` : `${TIMES_MIN[timeIdx]} Min`}
               </span>
             </div>
 
-            <div className="text-[12px] leading-tight text-[#a4efe3]">
+            <div className="text-xs leading-tight text-[#a4efe3]">
               {limit === 'kills'
                 ? `First pilot to ${KILLS[killIdx]} kills ends the match.`
                 : `The match ends after ${TIMES_MIN[timeIdx]} minutes.`}
@@ -444,10 +441,10 @@ export const OnlineMenu: React.FC<OnlineMenuProps> = ({ handlers, error = '', lo
         </div>
 
         {/* Center Horizon Hologram: Open Rooms */}
-        <div className="absolute left-1/2 top-[248px] -translate-x-1/2 w-[310px] h-[118px]">
-          <HoloPanel className="rounded-[5px] px-2.5 py-2 flex flex-col gap-1.5 text-[12px]">
+        <div className="absolute left-1/2 top-62 -translate-x-1/2 w-77.5 h-29.5">
+          <HoloPanel className="rounded-[5px] px-2.5 py-2 flex flex-col gap-1.5 text-xs">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-[13px] tracking-[0.05em] text-[#c8fff6]">Open Rooms (Global)</span>
+              <span className="text-[13px] tracking-wider text-[#c8fff6]">Open Rooms (Global)</span>
               <button
                 type="button"
                 disabled={!lobby}
@@ -465,7 +462,7 @@ export const OnlineMenu: React.FC<OnlineMenuProps> = ({ handlers, error = '', lo
             </div>
             <div className="fm-roomlist flex-1 overflow-auto flex flex-col gap-1">
               {hasRoomNote ? (
-                <div className={`text-[12px] ${roomNoteErr ? 'text-[#ffb1a5]' : 'text-[#8fe0d4]'}`}>{roomNote}</div>
+                <div className={`text-xs ${roomNoteErr ? 'text-[#ffb1a5]' : 'text-[#8fe0d4]'}`}>{roomNote}</div>
               ) : (
                 rooms.map((r) => {
                   const full = r.playerCount >= r.maxPlayers;
@@ -499,7 +496,7 @@ export const OnlineMenu: React.FC<OnlineMenuProps> = ({ handlers, error = '', lo
 
         {/* Right Deck Console: Offline Training */}
         <div
-          className="absolute right-[26px] top-[312px] w-[262px] h-[64px]"
+          className="absolute right-6.5 top-78 w-65.5 h-16"
           style={{ transform: 'perspective(800px) rotateY(-18deg) rotateX(6deg) rotateZ(2deg)' }}
         >
           <button
@@ -509,16 +506,16 @@ export const OnlineMenu: React.FC<OnlineMenuProps> = ({ handlers, error = '', lo
               blip();
               leave(() => handlers.offline());
             }}
-            className="w-full h-full rounded-[5px] border-2 border-[#7ef7e4] bg-[linear-gradient(170deg,rgba(12,68,72,0.88),rgba(6,34,38,0.92))] shadow-[0_0_16px_rgba(80,255,226,0.45),0_8px_14px_rgba(0,0,0,0.65)] hover:brightness-120 active:translate-y-0.5 text-[18px] tracking-[0.06em] text-[#c8fff6] [text-shadow:0_0_8px_rgba(100,255,230,0.8)] cursor-pointer transition"
+            className="w-full h-full rounded-[5px] border-2 border-[#7ef7e4] bg-linear-170 from-[#0c4448]/88 to-[#062226]/92 shadow-[0_0_16px_rgba(80,255,226,0.45),0_8px_14px_rgba(0,0,0,0.65)] hover:brightness-120 active:translate-y-0.5 text-[18px] tracking-[0.06em] text-[#c8fff6] [text-shadow:0_0_8px_rgba(100,255,230,0.8)] cursor-pointer transition"
           >
             [ TRAINING DECK (OFFLINE) ]
           </button>
         </div>
 
         {/* Foreground Bottom-Center Flight Deck Console */}
-        <div className="absolute left-1/2 bottom-[22px] -translate-x-1/2 w-[740px] h-[252px] rounded-t-[14px] rounded-b-[6px] border-4 border-t-[#696864] border-x-[#42423f] border-b-[#222220] bg-[linear-gradient(180deg,#3b3c39_0%,#252624_100%)] shadow-[0_-4px_24px_rgba(0,0,0,0.75),inset_0_2px_0_rgba(255,255,255,0.16)] p-3 flex flex-col gap-2.5">
+        <div className="absolute left-1/2 bottom-5.5 -translate-x-1/2 w-185 h-63 rounded-t-[14px] rounded-b-md border-4 border-t-[#696864] border-x-[#42423f] border-b-[#222220] bg-linear-to-b from-[#3b3c39] to-[#252624] shadow-[0_-4px_24px_rgba(0,0,0,0.75),inset_0_2px_0_rgba(255,255,255,0.16)] p-3 flex flex-col gap-2.5">
           {/* Top CRT Banner */}
-          <div className="h-[46px] rounded-[4px] border-2 border-[#163638] bg-[linear-gradient(180deg,#0b2b2f,#06191d)] shadow-[inset_0_0_18px_rgba(80,255,226,0.22)] flex items-center justify-center">
+          <div className="h-11.5 rounded border-2 border-[#163638] bg-linear-to-b from-[#0b2b2f] to-[#06191d] shadow-[inset_0_0_18px_rgba(80,255,226,0.22)] flex items-center justify-center">
             <span className="text-[28px] tracking-[0.08em] text-[#8efdf0] [text-shadow:0_0_12px_rgba(100,255,230,0.8)]">
               FIGHTER: MULTIPLAYER OPERATIONS
             </span>
@@ -527,10 +524,10 @@ export const OnlineMenu: React.FC<OnlineMenuProps> = ({ handlers, error = '', lo
           {/* Lower Console Split: Pilot Profile (Left) + Join with Code (Right) */}
           <div className="flex-1 grid grid-cols-[1.08fr_1fr] gap-3 min-h-0">
             {/* Left: Pilot Avatar + Callsign */}
-            <div className="fm-screen rounded-[8px] p-2.5 flex items-center gap-3">
+            <div className="fm-screen rounded-lg p-2.5 flex items-center gap-3">
               <button
                 type="button"
-                className="fm-avatar w-[112px] h-[112px] shrink-0 rounded border-2 border-[#2a7d78] bg-[#041b20]/85 p-1 cursor-pointer hover:border-[#9bfff0]"
+                className="fm-avatar w-28 h-28 shrink-0 rounded border-2 border-[#2a7d78] bg-[#041b20]/85 p-1 cursor-pointer hover:border-[#9bfff0]"
                 id="fm-avatar"
                 aria-label="Change flight suit"
                 title="Click to change flight suit"
@@ -561,9 +558,8 @@ export const OnlineMenu: React.FC<OnlineMenuProps> = ({ handlers, error = '', lo
                 </label>
                 {statusText && (
                   <div
-                    className={`text-[12px] leading-tight truncate ${
-                      statusErr ? 'text-[#ffb1a5]' : 'text-[#8fe0d4]'
-                    }`}
+                    className={`text-xs leading-tight truncate ${statusErr ? 'text-[#ffb1a5]' : 'text-[#8fe0d4]'
+                      }`}
                     role="status"
                     aria-live="polite"
                   >
@@ -574,7 +570,7 @@ export const OnlineMenu: React.FC<OnlineMenuProps> = ({ handlers, error = '', lo
             </div>
 
             {/* Right: Join with Code + Keypad + 3D ENTER */}
-            <div className="rounded-[8px] border-2 border-[#1b2c2c] bg-[#121c1d]/90 p-2 flex flex-col gap-1.5 min-h-0">
+            <div className="rounded-lg border-2 border-[#1b2c2c] bg-[#121c1d]/90 p-2 flex flex-col gap-1.5 min-h-0">
               <div className="text-center text-[15px] tracking-[0.06em] text-[#a6fff0] leading-none">
                 Join with Code
               </div>
@@ -585,9 +581,8 @@ export const OnlineMenu: React.FC<OnlineMenuProps> = ({ handlers, error = '', lo
                     <button
                       key={k}
                       type="button"
-                      className={`appearance-none font-[inherit] text-[16px] text-[#e8efd8] cursor-pointer border-2 border-t-[#a3ac90] border-r-[#3a4034] border-b-[#3a4034] border-l-[#a3ac90] bg-[linear-gradient(180deg,#68725c,#515a47)] [text-shadow:0_1px_0_#1f241c] p-0 hover:brightness-120 active:translate-y-0.5 active:shadow-none focus-visible:outline-2 focus-visible:outline-[#fff7b0] ${
-                        downKey === k ? 'translate-y-0.5 shadow-none' : 'shadow-[0_2px_0_#1c201a]'
-                      }`}
+                      className={`appearance-none font-[inherit] text-base text-[#e8efd8] cursor-pointer border-2 border-t-[#a3ac90] border-r-[#3a4034] border-b-[#3a4034] border-l-[#a3ac90] bg-linear-to-b from-[#68725c] to-[#515a47] [text-shadow:0_1px_0_#1f241c] p-0 hover:brightness-120 active:translate-y-0.5 active:shadow-none focus-visible:outline-2 focus-visible:outline-[#fff7b0] ${downKey === k ? 'translate-y-0.5 shadow-none' : 'shadow-[0_2px_0_#1c201a]'
+                        }`}
                       aria-label={k === '⌫' ? 'Backspace' : k === 'CLR' ? 'Clear' : k}
                       onClick={() => pressKey(k)}
                     >
@@ -599,9 +594,8 @@ export const OnlineMenu: React.FC<OnlineMenuProps> = ({ handlers, error = '', lo
                 {/* LCD Code Display + 3D Volumetric ENTER / JOIN */}
                 <div className="flex flex-col gap-2 min-h-0">
                   <div
-                    className={`fm-lcd h-[36px] flex items-center px-2.5 border-2 border-[#1c3837] bg-[linear-gradient(180deg,#0c2b30,#06171b)] shadow-[inset_0_0_16px_rgba(60,255,225,0.22)] [text-shadow:0_0_8px_rgba(100,255,230,0.6)] text-[16px] tracking-wider whitespace-nowrap overflow-hidden ${
-                      code ? 'text-[#a8fff0]' : 'text-[#6ac9bd]'
-                    }${codeBad ? ' bad' : ''}`}
+                    className={`fm-lcd h-9 flex items-center px-2.5 border-2 border-[#1c3837] bg-linear-to-b from-[#0c2b30] to-[#06171b] shadow-[inset_0_0_16px_rgba(60,255,225,0.22)] [text-shadow:0_0_8px_rgba(100,255,230,0.6)] text-base tracking-wider whitespace-nowrap overflow-hidden ${code ? 'text-[#a8fff0]' : 'text-[#6ac9bd]'
+                      }${codeBad ? ' bad' : ''}`}
                     role="status"
                     aria-live="polite"
                   >
@@ -618,13 +612,13 @@ export const OnlineMenu: React.FC<OnlineMenuProps> = ({ handlers, error = '', lo
                   <button
                     type="button"
                     onClick={submitJoin}
-                    className="group appearance-none relative flex-1 w-full p-0 bg-transparent border-0 cursor-pointer focus-visible:outline-[3px] focus-visible:outline-[#fff7b0] focus-visible:outline-offset-2"
+                    className="group appearance-none relative flex-1 w-full p-0 bg-transparent border-0 cursor-pointer focus-visible:outline-3 focus-visible:outline-[#fff7b0] focus-visible:outline-offset-2"
                   >
                     <span
                       aria-hidden="true"
-                      className="absolute inset-x-0 bottom-[-2px] top-[8px] rounded-[6px] bg-[#2a2421] border-2 border-t-[#6f7468] border-r-[#3a3632] border-b-[#191513] border-l-[#5a5e54] shadow-[0_6px_12px_rgba(0,0,0,0.75)]"
+                      className="absolute inset-x-0 -bottom-0.5 top-2 rounded-md bg-[#2a2421] border-2 border-t-[#6f7468] border-r-[#3a3632] border-b-[#191513] border-l-[#5a5e54] shadow-[0_6px_12px_rgba(0,0,0,0.75)]"
                     />
-                    <span className="relative flex flex-col items-center justify-center w-full h-full -translate-y-[8px] rounded-[5px] font-[inherit] text-[20px] leading-[1.05] tracking-[0.06em] text-[#f3f7ea] [text-shadow:0_2px_0_#191d16] border-2 border-t-[#96a084] border-r-[#3a4033] border-b-[#232820] border-l-[#6f7861] bg-[linear-gradient(180deg,#59624e_0%,#424a3a_100%)] shadow-[0_10px_0_#191d16,0_12px_8px_rgba(0,0,0,0.65),inset_0_2px_0_rgba(255,255,255,0.2)] transition-[transform,filter,box-shadow] duration-75 group-hover:brightness-[1.14] group-active:-translate-y-[2px] group-active:shadow-[0_4px_0_#191d16,0_6px_5px_rgba(0,0,0,0.6),inset_0_2px_0_rgba(255,255,255,0.14)]">
+                    <span className="relative flex flex-col items-center justify-center w-full h-full -translate-y-2 rounded-[5px] font-[inherit] text-[20px] leading-[1.05] tracking-[0.06em] text-[#f3f7ea] [text-shadow:0_2px_0_#191d16] border-2 border-t-[#96a084] border-r-[#3a4033] border-b-[#232820] border-l-[#6f7861] bg-linear-to-b from-[#59624e] to-[#424a3a] shadow-[0_10px_0_#191d16,0_12px_8px_rgba(0,0,0,0.65),inset_0_2px_0_rgba(255,255,255,0.2)] transition-[transform,filter,box-shadow] duration-75 group-hover:brightness-[1.14] group-active:-translate-y-0.5 group-active:shadow-[0_4px_0_#191d16,0_6px_5px_rgba(0,0,0,0.6),inset_0_2px_0_rgba(255,255,255,0.14)]">
                       <span>ENTER /</span>
                       <span>JOIN</span>
                     </span>
@@ -637,7 +631,7 @@ export const OnlineMenu: React.FC<OnlineMenuProps> = ({ handlers, error = '', lo
       </div>
 
       {/* CRT scanline overlay */}
-      <div className="fm-fx absolute inset-0 pointer-events-none z-[5]" />
+      <div className="fm-fx absolute inset-0 pointer-events-none z-5" />
     </div>
   );
 };
