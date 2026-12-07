@@ -76,7 +76,7 @@ export const MobileControls: React.FC<MobileControlsProps> = ({ input }) => {
   }, [enabled, input]);
 
   if (!enabled) {
-    return <div id="touch-controls" className="hidden" />;
+    return null;
   }
 
   const updateStickFromPointer = (e: React.PointerEvent<HTMLDivElement>): void => {

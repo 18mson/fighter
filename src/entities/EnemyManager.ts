@@ -16,6 +16,7 @@ export interface EnemyAircraft {
   missileCooldown: number;
   respawnTimer: number;
   alive: boolean;
+  health?: number;
 }
 
 export interface EnemyTarget {
@@ -72,6 +73,7 @@ export class EnemyManager {
         missileCooldown: 3.5 + i * 1.4,
         respawnTimer: 0,
         alive: true,
+        health: 100,
       });
     }
     this.spawnProcedural({ x: 0, y: 0, z: 150 }, 0);
@@ -108,6 +110,7 @@ export class EnemyManager {
       e.missileCooldown = 7.5 + i * 2.2 + this.rng.next() * 2.0;
       e.respawnTimer = 0;
       e.alive = true;
+      e.health = 100;
       e.id = this.ids.next();
     }
   }
@@ -131,6 +134,7 @@ export class EnemyManager {
         missileCooldown: 3.5 + i * 1.4,
         respawnTimer: 0,
         alive: true,
+        health: 100,
       };
       this.respawnNear(e, near);
       this.enemies.push(e);
@@ -140,6 +144,13 @@ export class EnemyManager {
 
   getTargetCount(): number {
     return this.targetCount;
+  }
+
+  /** Removes all active enemies immediately (used during non-combat Practice steps). */
+  clearAllEnemies(): void {
+    this.targetCount = 0;
+    this.enemies.length = 0;
+    this.salvoCooldown.clear();
   }
 
   private trimDeadSurplus(): void {
@@ -188,7 +199,21 @@ export class EnemyManager {
     const e = this.getEnemyById(id);
     if (!e || !e.alive) return;
     e.alive = false;
+    e.health = 0;
     e.respawnTimer = 4.0;
+  }
+
+  /** Applies damage to an enemy and returns true if this hit destroyed it. */
+  damageEnemy(id: EntityId, amount: number): boolean {
+    const e = this.getEnemyById(id);
+    if (!e || !e.alive) return false;
+    const next = (e.health ?? 100) - amount;
+    e.health = next;
+    if (next <= 0) {
+      this.destroyEnemy(id);
+      return true;
+    }
+    return false;
   }
 
   private respawnNear(enemy: EnemyAircraft, playerPos: Vector3): void {
@@ -200,6 +225,7 @@ export class EnemyManager {
     enemy.yaw = wrapAngle(Math.atan2(playerPos.x - enemy.position.x, playerPos.y - enemy.position.y));
     enemy.missileCooldown = 3.5 + this.rng.next() * 3.0;
     enemy.alive = true;
+    enemy.health = 100;
     enemy.respawnTimer = 0;
     enemy.id = this.ids.next();
   }

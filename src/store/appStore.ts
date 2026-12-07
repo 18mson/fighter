@@ -6,6 +6,7 @@ export type AppScreen = 'menu' | 'playing' | 'test';
 export interface BannerState {
   kind: 'info' | 'error';
   text: string;
+  roomCode?: string;
 }
 
 interface AppStoreState {
@@ -15,7 +16,7 @@ interface AppStoreState {
   lobby: LobbyService | undefined;
   lobbyNote: string;
   setScreen: (screen: AppScreen) => void;
-  showBanner: (kind: 'info' | 'error', text: string) => void;
+  showBanner: (kind: 'info' | 'error', text: string, roomCode?: string) => void;
   hideBanner: () => void;
   setMenuError: (error: string) => void;
   setLobby: (lobby: LobbyService | undefined, lobbyNote: string) => void;
@@ -28,7 +29,7 @@ export const useAppStore = create<AppStoreState>((set) => ({
   lobby: undefined,
   lobbyNote: '',
   setScreen: (screen) => set({ screen }),
-  showBanner: (kind, text) => set({ banner: { kind, text } }),
+  showBanner: (kind, text, roomCode) => set({ banner: { kind, text, roomCode } }),
   hideBanner: () => set({ banner: null }),
   setMenuError: (menuError) => set({ menuError }),
   setLobby: (lobby, lobbyNote) => set({ lobby, lobbyNote }),

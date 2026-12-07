@@ -27,7 +27,7 @@ interface Peer {
   lastPingTick: number;
   lastIntent: InputIntent;
   /** One-shot actions (evade, EMP...) from inputs that arrived too late to be simulated. */
-  carryEdges: Pick<InputIntent, 'evade' | 'rearMissile' | 'emp' | 'repair'>;
+  carryEdges: Pick<InputIntent, 'fireMissile' | 'evade' | 'rearMissile' | 'emp' | 'repair'>;
 }
 
 const INPUTS_PER_TICK_LIMIT = 8;
@@ -42,6 +42,7 @@ export function sanitizeInputIntent(value: unknown): InputIntent {
     boost: intent.boost === true,
     brake: intent.brake === true,
     fireCannon: intent.fireCannon === true,
+    fireMissile: intent.fireMissile === true,
     evade: intent.evade === true,
     rearMissile: intent.rearMissile === true,
     emp: intent.emp === true,
@@ -101,7 +102,7 @@ export class HostSession {
       lastResyncTick: this.sim.tick - 30,
       lastPingTick: this.sim.tick - 10,
       lastIntent: createNeutralIntent(),
-      carryEdges: { evade: false, rearMissile: false, emp: false, repair: false },
+      carryEdges: { fireMissile: false, evade: false, rearMissile: false, emp: false, repair: false },
     };
     this.peers.set(playerId, peer);
     endpoint.onMessage((raw) => this.onClientMessage(peer, raw as ClientMessage));
@@ -189,6 +190,7 @@ export class HostSession {
     const clean = sanitizeInputIntent(intent);
     if (peer.started && seq <= peer.ack) {
       // Too late: that tick was already simulated with a held input. Keep its one-shot actions.
+      peer.carryEdges.fireMissile ||= clean.fireMissile;
       peer.carryEdges.evade ||= clean.evade;
       peer.carryEdges.rearMissile ||= clean.rearMissile;
       peer.carryEdges.emp ||= clean.emp;
@@ -207,6 +209,7 @@ export class HostSession {
     const base = newestSeq > peer.ack ? peer.inbox.get(newestSeq)! : peer.lastIntent;
     for (const [seq, intent] of peer.inbox) {
       if (seq > peer.ack && seq < newestSeq) {
+        peer.carryEdges.fireMissile ||= intent.fireMissile;
         peer.carryEdges.evade ||= intent.evade;
         peer.carryEdges.rearMissile ||= intent.rearMissile;
         peer.carryEdges.emp ||= intent.emp;
@@ -218,13 +221,14 @@ export class HostSession {
 
     const intent = {
       ...base,
+      fireMissile: base.fireMissile || peer.carryEdges.fireMissile,
       evade: base.evade || peer.carryEdges.evade,
       rearMissile: base.rearMissile || peer.carryEdges.rearMissile,
       emp: base.emp || peer.carryEdges.emp,
       repair: base.repair || peer.carryEdges.repair,
     };
-    peer.carryEdges = { evade: false, rearMissile: false, emp: false, repair: false };
-    peer.lastIntent = { ...intent, evade: false, rearMissile: false, emp: false, repair: false };
+    peer.carryEdges = { fireMissile: false, evade: false, rearMissile: false, emp: false, repair: false };
+    peer.lastIntent = { ...intent, fireMissile: false, evade: false, rearMissile: false, emp: false, repair: false };
     return intent;
   }
 

@@ -11,6 +11,7 @@ export interface InputIntent {
   boost: boolean;
   brake: boolean;
   fireCannon: boolean;
+  fireMissile: boolean;
   evade: boolean;
   rearMissile: boolean;
   emp: boolean;
@@ -23,6 +24,7 @@ export const NEUTRAL_INTENT: Readonly<InputIntent> = {
   boost: false,
   brake: false,
   fireCannon: false,
+  fireMissile: false,
   evade: false,
   rearMissile: false,
   emp: false,

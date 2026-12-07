@@ -4,7 +4,9 @@ import { DebugPanel } from './components/DebugPanel';
 import { HudOverlay, type HudAction } from './components/HudOverlay';
 import { MobileControls } from './components/MobileControls';
 import { OnlineMenu, type OnlineMenuHandlers } from './components/OnlineMenu';
+import { PracticeOverlay } from './components/PracticeOverlay';
 import { TestPage } from './components/TestPage';
+import { RoomBanner } from './components/ui';
 import { Game } from './core/Game';
 import type { InputManager } from './core/InputManager';
 import { buildIceServers, type IceEnv } from './net/iceConfig';
@@ -16,6 +18,7 @@ import { OnlineHostDriver } from './net/OnlineHostDriver';
 import { joinRoom } from './net/PeerRoom';
 import { GAME_MODES, type PvpRules } from './sim/GameMode';
 import { useAppStore } from './store/appStore';
+import { usePracticeStore } from './store/practiceStore';
 import { MENU_CSS } from './ui/menu/menuStyle';
 
 export const App: React.FC = () => {
@@ -64,6 +67,7 @@ export const App: React.FC = () => {
   const startOffline = useCallback((): void => {
     const canvas = canvasRef.current;
     if (!canvas) return;
+    usePracticeStore.getState().stopPractice();
     gameRef.current?.destroy();
     const game = new Game(canvas);
     gameRef.current = game;
@@ -71,6 +75,27 @@ export const App: React.FC = () => {
     setScreen('playing');
     game.start();
   }, [setScreen]);
+
+  const startPractice = useCallback((): void => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    gameRef.current?.destroy();
+    usePracticeStore.getState().startPractice();
+    const game = new Game(canvas, undefined, undefined, undefined, { practice: true });
+    gameRef.current = game;
+    setActiveInput(game.getInput());
+    setScreen('playing');
+    game.start();
+  }, [setScreen]);
+
+  const returnToMenu = useCallback((): void => {
+    gameRef.current?.destroy();
+    gameRef.current = null;
+    usePracticeStore.getState().stopPractice();
+    setActiveInput(null);
+    hideBanner();
+    setScreen('menu');
+  }, [hideBanner, setScreen]);
 
   const startHost = useCallback(
     (kind: 'coop' | 'pvp', name: string, pvpRules?: PvpRules, lobbyOverride?: LobbyService): void => {
@@ -95,7 +120,7 @@ export const App: React.FC = () => {
             terrain,
             name,
             iceServers,
-            onRoomReady: (code) => showBanner('info', `Room code: ${code}  (share it, then fly)`),
+            onRoomReady: (code) => showBanner('info', `Room code: ${code}`, code),
             lobby: activeLobby,
             onError: (msg) => showBanner('error', `Network error: ${msg}`),
           }),
@@ -180,10 +205,11 @@ export const App: React.FC = () => {
   const menuHandlers = useMemo<OnlineMenuHandlers>(
     () => ({
       offline: startOffline,
+      practice: startPractice,
       host: (kind, name, pvpRules) => startHost(kind, name, pvpRules),
       join: (code, name) => void startJoin(code, name),
     }),
-    [startHost, startJoin, startOffline]
+    [startHost, startJoin, startOffline, startPractice]
   );
 
   const handleHudAction = useCallback((action: HudAction) => {
@@ -198,6 +224,7 @@ export const App: React.FC = () => {
         <MobileControls input={activeInput} />
         <DebugPanel />
         <BuffModal />
+        <PracticeOverlay onExitMenu={returnToMenu} onStartFreeFlight={startOffline} />
       </div>
 
       {screen === 'menu' && (
@@ -206,16 +233,7 @@ export const App: React.FC = () => {
 
       {screen === 'test' && <TestPage />}
 
-      {banner && (
-        <div
-          className={`fixed top-2 left-1/2 -translate-x-1/2 bg-[#0c1d1f]/95 border px-3 py-1.75 z-60 font-mono text-xs pointer-events-none ${banner.kind === 'error'
-              ? 'border-[#ff8e7e] text-[#ffb1a5]'
-              : 'border-[#94dad1]/55 text-slate-100'
-            }`}
-        >
-          {banner.text}
-        </div>
-      )}
+      {banner && <RoomBanner banner={banner} />}
     </div>
   );
 };

@@ -6,7 +6,7 @@ export const BuffModal: React.FC = () => {
   const pickBuffIndex = useGameStore((s) => s.pickBuffIndex);
 
   if (!buffModal.open || !buffModal.cards) {
-    return <div id="buff-overlay" className="hidden" />;
+    return null;
   }
 
   return (

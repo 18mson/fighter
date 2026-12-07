@@ -80,6 +80,8 @@ export class Presenter {
   private lastLocalPos: Vector3 | null = null;
   private ringSmooth = 0;
   private warningBeepTimer = 0;
+  private lastHudPushMs = 0;
+  private lastHudKey = '';
 
   private readonly onWindowResize = (): void => {
     this.renderer.resize();
@@ -434,83 +436,99 @@ export class Presenter {
     const cameraMode = this.camera.getMode();
 
     const gameStore = useGameStore.getState();
-    gameStore.setHud({
-      aircraft: local.state,
-      maxHealth: mods.maxHealth,
-      level: local.progression.level,
-      killsInLevel: local.progression.killsInLevel,
-      killsRequired: local.progression.killsRequired,
-      empUnlocked: mods.empUnlocked,
-      empCooldown: local.cooldowns.emp,
-      repairUnlocked: mods.repairUnlocked,
-      repairCooldown: local.cooldowns.repair,
-      activeBuffs: local.progression.activeBuffs,
-      cameraMode,
-      quality: this.renderer.quality,
-      seed: this.world.seed,
-      mouseSteer: this.deps.input.isMouseSteerEnabled(),
-      weather: this.world.weather,
-      muted: this.sound.isMuted(),
-      score: local.score,
-      bestScore: this.settings.bestScore,
-      ejectionPhase: local.ejection.getPhase(),
-      lockProgress,
-      incoming: local.incoming ?? EMPTY_INCOMING_STATUS,
-      evadeFeedback: this.evadeFeedback,
-      evadeReady,
-      pvp: this.sim.mode.kind === 'pvp'
-        ? {
-            localPlayerId: this.localId,
-            elapsed: this.sim.matchElapsed,
-            limit: this.sim.mode.pvpRules?.limit ?? 'kills',
-            timeLimitSeconds: this.sim.mode.pvpRules?.timeLimitSeconds ?? 300,
-            killLimit: this.sim.mode.pvpRules?.killLimit ?? 10,
-            result: this.sim.matchResult,
-            players: [...this.sim.players.values()].map((p) => ({
-              id: p.id,
-              name: p.name,
-              team: p.team,
-              kills: p.score,
-              deaths: p.deaths,
-              phase: p.phase,
-              respawnTimer: p.respawnTimer,
-              invulnerabilityTimer: p.invulnerabilityTimer,
-            })),
-          }
-        : null,
-      hitMarker: this.hitMarkerTimer > 0,
-      damageDirectionDegrees: this.damageDirectionTimer > 0 ? this.damageDirectionDegrees : null,
-      networkQuality: this.deps.getNetworkQuality?.() ?? null,
-      debugEnabled: this.deps.debugEnabled ?? import.meta.env.DEV,
-    });
+    const nowMs = performance.now();
+    const ejectionPhase = local.ejection.getPhase();
+    const incoming = local.incoming ?? EMPTY_INCOMING_STATUS;
+    const hitMarker = this.hitMarkerTimer > 0;
+    const damageVisible = this.damageDirectionTimer > 0;
+    const lockedReady = lockProgress >= 1;
+    const hudKey = `${cameraMode}|${this.renderer.quality}|${this.world.weather}|${this.sound.isMuted()}|${ejectionPhase}|${hitMarker}|${damageVisible}|${this.evadeFeedback}|${evadeReady}|${incoming.inEvadeWindow}|${incoming.count}|${local.score}|${local.progression.level}|${local.progression.killsInLevel}|${this.sim.matchResult ? 1 : 0}|${lockedReady}|${local.weapons.cannonOverheated}`;
 
-    gameStore.setMobileState({
-      empUnlocked: mods.empUnlocked,
-      empCooldown: local.cooldowns.emp,
-      repairUnlocked: mods.repairUnlocked,
-      repairCooldown: local.cooldowns.repair,
-      evadeReady,
-      inEvadeWindow: (local.incoming ?? EMPTY_INCOMING_STATUS).inEvadeWindow,
-      ejectionPhase: local.ejection.getPhase(),
-    });
+    if (hudKey !== this.lastHudKey || nowMs - this.lastHudPushMs >= 50) {
+      this.lastHudKey = hudKey;
+      this.lastHudPushMs = nowMs;
 
-    if (gameStore.debugVisible) {
-      gameStore.setDebugSnapshot({
-        loop: this.getLoopStats(),
-        profiler: this.pipeline.getProfilerSnapshot(),
+      gameStore.setHud({
+        aircraft: local.state,
+        maxHealth: mods.maxHealth,
+        level: local.progression.level,
+        killsInLevel: local.progression.killsInLevel,
+        killsRequired: local.progression.killsRequired,
+        empUnlocked: mods.empUnlocked,
+        empCooldown: local.cooldowns.emp,
+        repairUnlocked: mods.repairUnlocked,
+        repairCooldown: local.cooldowns.repair,
+        activeBuffs: local.progression.activeBuffs,
         cameraMode,
         quality: this.renderer.quality,
-        internalWidth: this.renderer.internalWidth,
-        internalHeight: this.renderer.internalHeight,
-        aircraft: local.state,
-        visibleObjects: this.pipeline.getVisibleObjectsCount(),
-        activeChunks: this.world.getActiveChunkCount(),
-        enemiesAlive: this.sim.enemies.getAliveCount(),
         seed: this.world.seed,
-        showGrid: this.showGrid,
-        showSliceDebug: this.showSliceDebug,
-        net: this.deps.getNetStatus?.() ?? undefined,
+        mouseSteer: this.deps.input.isMouseSteerEnabled(),
+        weather: this.world.weather,
+        muted: this.sound.isMuted(),
+        score: local.score,
+        bestScore: this.settings.bestScore,
+        ejectionPhase,
+        lockProgress,
+        missileCooldown: local.weapons.missileCooldown,
+        cannonEnergy: local.weapons.cannonEnergy,
+        cannonOverheated: local.weapons.cannonOverheated,
+        incoming,
+        evadeFeedback: this.evadeFeedback,
+        evadeReady,
+        pvp: this.sim.mode.kind === 'pvp'
+          ? {
+              localPlayerId: this.localId,
+              elapsed: this.sim.matchElapsed,
+              limit: this.sim.mode.pvpRules?.limit ?? 'kills',
+              timeLimitSeconds: this.sim.mode.pvpRules?.timeLimitSeconds ?? 300,
+              killLimit: this.sim.mode.pvpRules?.killLimit ?? 10,
+              result: this.sim.matchResult,
+              players: [...this.sim.players.values()].map((p) => ({
+                id: p.id,
+                name: p.name,
+                team: p.team,
+                kills: p.score,
+                deaths: p.deaths,
+                phase: p.phase,
+                respawnTimer: p.respawnTimer,
+                invulnerabilityTimer: p.invulnerabilityTimer,
+              })),
+            }
+          : null,
+        hitMarker,
+        damageDirectionDegrees: damageVisible ? this.damageDirectionDegrees : null,
+        networkQuality: this.deps.getNetworkQuality?.() ?? null,
+        debugEnabled: this.deps.debugEnabled ?? import.meta.env.DEV,
       });
+
+      gameStore.setMobileState({
+        empUnlocked: mods.empUnlocked,
+        empCooldown: local.cooldowns.emp,
+        repairUnlocked: mods.repairUnlocked,
+        repairCooldown: local.cooldowns.repair,
+        evadeReady,
+        inEvadeWindow: incoming.inEvadeWindow,
+        ejectionPhase,
+      });
+
+      if (gameStore.debugVisible) {
+        gameStore.setDebugSnapshot({
+          loop: this.getLoopStats(),
+          profiler: this.pipeline.getProfilerSnapshot(),
+          cameraMode,
+          quality: this.renderer.quality,
+          internalWidth: this.renderer.internalWidth,
+          internalHeight: this.renderer.internalHeight,
+          aircraft: local.state,
+          visibleObjects: this.pipeline.getVisibleObjectsCount(),
+          activeChunks: this.world.getActiveChunkCount(),
+          enemiesAlive: this.sim.enemies.getAliveCount(),
+          seed: this.world.seed,
+          showGrid: this.showGrid,
+          showSliceDebug: this.showSliceDebug,
+          net: this.deps.getNetStatus?.() ?? undefined,
+        });
+      }
     }
 
     let lockTargetPosition: Vector3 | null = null;

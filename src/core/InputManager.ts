@@ -1,5 +1,6 @@
 export type VirtualButtonAction =
   | 'fire'
+  | 'missile'
   | 'boost'
   | 'brake'
   | 'evade'

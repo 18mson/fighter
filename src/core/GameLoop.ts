@@ -71,7 +71,13 @@ export class GameLoop {
     this.lastTimestamp = timestamp;
     this.lastFrameTimeMs = rawDeltaSec * 1000;
 
-    const clampedDelta = Math.min(Math.max(rawDeltaSec, 0), this.maxDelta);
+    let clampedDelta = Math.min(Math.max(rawDeltaSec, 0), this.maxDelta);
+    // Snap near-exact 60Hz / 120Hz frame intervals to prevent accumulator beat jitter
+    if (Math.abs(clampedDelta - this.fixedDt) < 0.0015) {
+      clampedDelta = this.fixedDt;
+    } else if (Math.abs(clampedDelta - this.fixedDt * 0.5) < 0.001) {
+      clampedDelta = this.fixedDt * 0.5;
+    }
     this.accumulator += clampedDelta;
 
     const updateStart = performance.now();

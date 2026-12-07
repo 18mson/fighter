@@ -9,8 +9,10 @@ import { World } from '../world/World';
 import { GameLoop } from './GameLoop';
 import { InputManager } from './InputManager';
 import { OfflineDriver, type MatchDriver } from './MatchDriver';
+import { PracticeDirector } from './PracticeDirector';
 import { readLocalIntent } from './LocalInputSource';
 import { parseQueryHarness, type QueryHarnessParams } from './QueryHarness';
+import { usePracticeStore } from '../store/practiceStore';
 
 export interface GameOptions {
   mode?: GameMode;
@@ -19,6 +21,8 @@ export interface GameOptions {
   localPlayerName?: string;
   /** Builds the match driver once the world exists (used for online play). */
   driverFactory?: (terrain: World) => MatchDriver;
+  /** Runs guided step-by-step Practice tutorial mode. */
+  practice?: boolean;
 }
 
 /**
@@ -35,6 +39,7 @@ export class Game {
   private readonly presenter: Presenter;
   private readonly world: World;
   private readonly frozen: boolean;
+  private readonly practiceDirector: PracticeDirector | null = null;
 
   constructor(
     canvas: HTMLCanvasElement,
@@ -65,10 +70,18 @@ export class Game {
         conditions: net.conditions,
       });
     } else {
+      const mode = options.practice
+        ? {
+            ...GAME_MODES.single,
+            progressionEnabled: false,
+            enemyScaling: { base: 0, perExtraPlayer: 0, max: 0 },
+          }
+        : options.mode ?? GAME_MODES.single;
       const sim = new Simulation({
         seed,
-        mode: options.mode ?? GAME_MODES.single,
+        mode,
         terrain: this.world,
+        enemyCount: options.practice ? 0 : undefined,
       });
       const offlineLocal = sim.addPlayer(options.localPlayerName ?? 'Pilot');
       applyHarnessPose(harness, offlineLocal.state);
@@ -108,6 +121,10 @@ export class Game {
 
     if (harness.eject && this.driver.kind === 'offline') this.replayEjection(harness);
 
+    if (options.practice) {
+      this.practiceDirector = new PracticeDirector(this.sim, this.localPlayerId);
+    }
+
     this.input.attach(canvas);
   }
 
@@ -127,10 +144,42 @@ export class Game {
     this.loop.stop();
     this.presenter.destroy();
     this.driver.dispose?.();
+    if (this.practiceDirector) {
+      usePracticeStore.getState().stopPractice();
+    }
   }
 
   /** One fixed simulation tick. */
   private update(dt: number): void {
+    if (this.practiceDirector) {
+      const practice = usePracticeStore.getState();
+      if (practice.active) {
+        this.practiceDirector.syncForCurrentStep(this.presenter.camera.getMode());
+        if (practice.phase === 'intro') {
+          if (this.input.wasJustPressed('Enter')) practice.beginStep();
+          else if (this.input.wasJustPressed('Tab')) practice.skipStep();
+          this.input.endFrame();
+          return;
+        }
+        if (practice.phase === 'finished') {
+          this.input.endFrame();
+          return;
+        }
+        if (this.input.wasJustPressed('Tab')) {
+          practice.skipStep();
+          this.practiceDirector.syncForCurrentStep(this.presenter.camera.getMode());
+          this.input.endFrame();
+          return;
+        }
+        if (practice.stepCompleted && this.input.wasJustPressed('Enter')) {
+          practice.nextStep();
+          this.practiceDirector.syncForCurrentStep(this.presenter.camera.getMode());
+          this.input.endFrame();
+          return;
+        }
+      }
+    }
+
     if (this.presenter.isBuffModalOpen()) {
       if (this.input.wasJustPressed('Digit1')) this.presenter.pickBuffIndex(0);
       else if (this.input.wasJustPressed('Digit2')) this.presenter.pickBuffIndex(1);
@@ -145,8 +194,10 @@ export class Game {
     this.presenter.handleUiKeys(this.input);
 
     if (!this.frozen) {
-      const events = this.driver.step(dt, readLocalIntent(this.input));
+      const intent = readLocalIntent(this.input);
+      const events = this.driver.step(dt, intent);
       this.presenter.onSimStep(dt, events);
+      this.practiceDirector?.onTick(dt, intent, events, this.presenter.camera.getMode());
     }
 
     this.input.endFrame();

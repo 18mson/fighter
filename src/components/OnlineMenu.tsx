@@ -4,10 +4,10 @@ import type { PvpRules } from '../sim/GameMode';
 import { drawPilot, SUITS } from '../ui/menu/avatar';
 import { STAGE_H, STAGE_W } from '../ui/menu/layout';
 import { MENU_CSS } from '../ui/menu/menuStyle';
-import { HoloPanel, JetIcon } from './ui';
 
 export interface OnlineMenuHandlers {
   offline(): void;
+  practice(): void;
   host(kind: 'coop' | 'pvp', name: string, pvpRules?: PvpRules): void;
   join(code: string, name: string): void;
 }
@@ -61,6 +61,20 @@ function blip(freq = 660, dur = 0.05): void {
   }
 }
 
+const TinyJet: React.FC<{ flip?: boolean; className?: string }> = ({ flip = false, className = '' }) => (
+  <svg
+    className={`w-5 h-3.5 shrink-0 ${flip ? '-scale-x-100' : ''} ${className}`}
+    viewBox="0 0 34 20"
+    fill="currentColor"
+    shapeRendering="crispEdges"
+  >
+    <path
+      d="M1 10h8l5-8h3l-2 8h4l6-3h3l-3 5 3 5h-3l-6-3h-4l2 8h-3l-5-8H1z"
+      transform="scale(1 .86) translate(0 .8)"
+    />
+  </svg>
+);
+
 export const OnlineMenu: React.FC<OnlineMenuProps> = ({ handlers, error = '', lobby, lobbyNote = '' }) => {
   const reduced = useMemo(
     () => typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches,
@@ -94,6 +108,7 @@ export const OnlineMenu: React.FC<OnlineMenuProps> = ({ handlers, error = '', lo
   const stageRef = useRef<HTMLDivElement>(null);
   const bgRef = useRef<HTMLDivElement>(null);
   const avatarCanvasRef = useRef<HTMLCanvasElement>(null);
+  const mobileAvatarCanvasRef = useRef<HTMLCanvasElement>(null);
 
   const stoppedRef = useRef(false);
   const leaveTimerRef = useRef<number | undefined>(undefined);
@@ -114,9 +129,10 @@ export const OnlineMenu: React.FC<OnlineMenuProps> = ({ handlers, error = '', lo
   }, [error, lobbyNote]);
 
   useEffect(() => {
-    if (avatarCanvasRef.current && SUITS[suit]) {
-      drawPilot(avatarCanvasRef.current, SUITS[suit]!);
-    }
+    const suitSpec = SUITS[suit];
+    if (!suitSpec) return;
+    if (avatarCanvasRef.current) drawPilot(avatarCanvasRef.current, suitSpec);
+    if (mobileAvatarCanvasRef.current) drawPilot(mobileAvatarCanvasRef.current, suitSpec);
   }, [suit]);
 
   const pilotName = useCallback((): string => name.trim() || 'Pilot', [name]);
@@ -182,9 +198,10 @@ export const OnlineMenu: React.FC<OnlineMenuProps> = ({ handlers, error = '', lo
       const t = e.target as HTMLElement | null;
       if (
         t &&
-        t.tagName === 'INPUT' &&
-        (t as HTMLInputElement).type !== 'range' &&
-        (t as HTMLInputElement).type !== 'checkbox'
+        (t.tagName === 'SELECT' ||
+          (t.tagName === 'INPUT' &&
+            (t as HTMLInputElement).type !== 'range' &&
+            (t as HTMLInputElement).type !== 'checkbox'))
       ) {
         return;
       }
@@ -215,7 +232,7 @@ export const OnlineMenu: React.FC<OnlineMenuProps> = ({ handlers, error = '', lo
       if (list.length === 0) {
         setHasRoomNote(true);
         setRoomNoteErr(false);
-        setRoomNote('No open rooms. Host one!');
+        setRoomNote('No open rooms.');
       } else {
         setHasRoomNote(false);
       }
@@ -223,7 +240,7 @@ export const OnlineMenu: React.FC<OnlineMenuProps> = ({ handlers, error = '', lo
       setRooms([]);
       setHasRoomNote(true);
       setRoomNoteErr(true);
-      setRoomNote(`Lobby unavailable: ${e instanceof Error ? e.message : String(e)}`);
+      setRoomNote(`Lobby offline`);
     }
   }, [lobby]);
 
@@ -232,7 +249,7 @@ export const OnlineMenu: React.FC<OnlineMenuProps> = ({ handlers, error = '', lo
       setRooms([]);
       setHasRoomNote(true);
       setRoomNoteErr(false);
-      setRoomNote('Room list offline. Use a code.');
+      setRoomNote('Use room code');
       return;
     }
     setHasRoomNote(true);
@@ -268,7 +285,7 @@ export const OnlineMenu: React.FC<OnlineMenuProps> = ({ handlers, error = '', lo
       if (reduced || !bgRef.current) return;
       const nx = (e.clientX / window.innerWidth - 0.5) * 2;
       const ny = (e.clientY / window.innerHeight - 0.5) * 2;
-      bgRef.current.style.transform = `scale(1.03) translate(${(-nx * 8).toFixed(1)}px, ${(-ny * 5).toFixed(1)}px)`;
+      bgRef.current.style.transform = `scale(1.03) translate(${(-nx * 7).toFixed(1)}px, ${(-ny * 4).toFixed(1)}px)`;
     };
 
     window.addEventListener('resize', layout);
@@ -280,14 +297,24 @@ export const OnlineMenu: React.FC<OnlineMenuProps> = ({ handlers, error = '', lo
     };
   }, [reduced]);
 
-  const rangeMax = (limit === 'kills' ? KILLS.length : TIMES_MIN.length) - 1;
-  const rangeVal = limit === 'kills' ? killIdx : timeIdx;
+  const cycleKillLimit = (): void => {
+    setLimit('kills');
+    setKillIdx((i) => (i + 1) % KILLS.length);
+    blip(540);
+  };
+
+  const cycleTimeLimit = (): void => {
+    setLimit('time');
+    setTimeIdx((i) => (i + 1) % TIMES_MIN.length);
+    blip(620);
+  };
 
   return (
     <div
       ref={overlayRef}
-      className={`fm-overlay fixed inset-0 z-50 overflow-hidden text-[#d9fff8] font-bold bg-[#140e0c] select-none transition-opacity duration-360${leaving ? ' fm-leaving' : ''
-        }`}
+      className={`fm-overlay fixed inset-0 z-50 overflow-hidden text-[#d9fff8] font-bold bg-[#140e0c] select-none transition-opacity duration-360${
+        leaving ? ' fm-leaving' : ''
+      }`}
     >
       {/* Carrier sunset backdrop */}
       <div
@@ -301,24 +328,30 @@ export const OnlineMenu: React.FC<OnlineMenuProps> = ({ handlers, error = '', lo
       />
       <div
         aria-hidden="true"
-        className="absolute inset-0 bg-[radial-gradient(ellipse_at_50%_42%,transparent_38%,rgba(10,8,12,0.55)_100%)] pointer-events-none"
+        className="absolute inset-0 bg-[radial-gradient(ellipse_at_50%_40%,transparent_42%,rgba(10,6,8,0.52)_100%)] pointer-events-none"
       />
 
-      {/* Scaled 16:9 Stage matching the carrier deck layout */}
+      {/* Scaled 16:9 Stage (Desktop / Tablet Landscape) */}
       <div
         ref={stageRef}
-        className="fm-stage absolute left-0 top-0 w-343 h-196 origin-top-left transition-transform duration-360 ease-[cubic-bezier(.5,0,.8,.4)]"
+        className="fm-stage hidden md:block absolute left-0 top-0 w-343 h-196 origin-top-left transition-transform duration-360 ease-[cubic-bezier(.5,0,.8,.4)]"
       >
-        {/* Left Floating Hologram: Host Mode */}
-        <div
-          className="absolute left-33.75 top-14 w-90 h-46"
-          style={{ transform: 'perspective(900px) rotateY(15deg) rotateX(-4deg) rotateZ(1.5deg)' }}
-        >
-          <HoloPanel className="rounded-md px-5 py-3 flex flex-col justify-between">
-            <div className="text-center text-[19px] tracking-[0.06em] text-[#b4fff0] [text-shadow:0_0_8px_rgba(100,255,230,0.75)]">
-              Host Match
+        {/* Left Floating Glass Hologram + Projection Beam */}
+        <div className="absolute left-36 top-12 w-98">
+          {/* Hologram light-cone projection underneath */}
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute left-1/2 -bottom-14 -translate-x-1/2 w-64 h-16 bg-[radial-gradient(ellipse_at_50%_0%,rgba(120,245,255,0.28),transparent_72%)] blur-xs"
+          />
+          <div
+            className="relative w-full h-44 rounded-md border-2 border-[#b8f7ff]/75 bg-[linear-gradient(155deg,rgba(150,225,245,0.22),rgba(70,150,180,0.16))] backdrop-blur-[2px] shadow-[0_0_22px_rgba(110,235,255,0.35),inset_0_0_20px_rgba(200,250,255,0.18)] px-3.5 py-3 flex flex-col justify-between"
+            style={{ transform: 'perspective(850px) rotateY(14deg) rotateX(-3deg) rotateZ(1.5deg)' }}
+          >
+            <div className="text-center text-[19px] tracking-wider text-[#f0ffff] [text-shadow:0_0_8px_rgba(140,245,255,0.85)]">
+              Press Start 2P
             </div>
-            <div className="flex flex-col gap-2.5 my-auto">
+
+            <div className="flex flex-col items-center gap-2 my-auto">
               <button
                 type="button"
                 id="fm-host-coop"
@@ -326,12 +359,19 @@ export const OnlineMenu: React.FC<OnlineMenuProps> = ({ handlers, error = '', lo
                   blip();
                   leave(() => handlers.host('coop', pilotName()));
                 }}
-                className="relative flex items-center justify-center w-full h-11.5 px-8 rounded-sm border border-[#9bfff0]/70 bg-[#0d4f52]/55 hover:bg-[#147478]/75 hover:border-[#d4fff8] text-[22px] tracking-[0.08em] text-[#e6fffb] [text-shadow:0_0_10px_rgba(100,255,230,0.85)] cursor-pointer transition active:translate-y-0.5"
+                className="w-full min-h-11 px-2.5 rounded-sm border border-[#c6faff]/80 bg-[#7be8ff]/12 hover:bg-[#9ef0ff]/28 hover:border-white flex items-center justify-center gap-1.5 text-[19px] tracking-wider whitespace-nowrap text-[#f2ffff] [text-shadow:0_0_10px_rgba(130,245,255,0.9)] cursor-pointer transition active:translate-y-0.5"
               >
-                <JetIcon side="l" />
+                <span className="flex items-center gap-0.5 shrink-0 text-[#c8f9ff]">
+                  <TinyJet className="w-4 h-3" />
+                  <TinyJet className="w-3 h-2.5 opacity-80" />
+                </span>
                 <span>[ COOP SORTIE ]</span>
-                <JetIcon side="r" />
+                <span className="flex items-center gap-0.5 shrink-0 text-[#c8f9ff]">
+                  <TinyJet flip className="w-3 h-2.5 opacity-80" />
+                  <TinyJet flip className="w-4 h-3" />
+                </span>
               </button>
+
               <button
                 type="button"
                 id="fm-host-pvp"
@@ -340,111 +380,25 @@ export const OnlineMenu: React.FC<OnlineMenuProps> = ({ handlers, error = '', lo
                   const r = rules();
                   leave(() => handlers.host('pvp', pilotName(), r));
                 }}
-                className="relative flex items-center justify-center w-full h-11.5 px-8 rounded-sm border border-[#9bfff0]/70 bg-[#0d4f52]/55 hover:bg-[#147478]/75 hover:border-[#d4fff8] text-[22px] tracking-[0.08em] text-[#e6fffb] [text-shadow:0_0_10px_rgba(100,255,230,0.85)] cursor-pointer transition active:translate-y-0.5"
+                className="w-full min-h-11 px-3 rounded-sm border border-transparent hover:border-[#c6faff]/70 hover:bg-[#8beeff]/18 flex items-center justify-center text-[20px] tracking-wider whitespace-nowrap text-[#e8ffff] [text-shadow:0_0_10px_rgba(130,245,255,0.85)] cursor-pointer transition active:translate-y-0.5"
               >
                 <span>[ PVP ARENA ]</span>
               </button>
             </div>
-          </HoloPanel>
+          </div>
         </div>
 
-        {/* Right Floating Hologram: Match Settings Panel */}
-        <div
-          className="absolute right-33.75 top-16 w-88.75 h-46"
-          style={{ transform: 'perspective(900px) rotateY(-15deg) rotateX(-4deg) rotateZ(-1.5deg)' }}
-        >
-          <HoloPanel
-            className="rounded-md px-4 py-2.5 flex flex-col justify-between text-sm"
-            role="group"
-            aria-label="PvP match settings"
-          >
-            <div className="text-center text-[17px] tracking-wider text-[#b4fff0] [text-shadow:0_0_8px_rgba(100,255,230,0.75)]">
-              Match Settings Panel
-            </div>
-
-            <div className="flex items-center justify-between">
-              <span className="tracking-[0.06em] text-[#bafff4]">TEAM MODE</span>
-              <input
-                className="fm-switch"
-                id="fm-teams"
-                type="checkbox"
-                aria-label="Team mode"
-                checked={teams}
-                onChange={(e) => {
-                  const checked = e.target.checked;
-                  setTeams(checked);
-                  blip(checked ? 700 : 450);
-                }}
-              />
-            </div>
-
-            <div className="flex items-center justify-between gap-2">
-              <span className="tracking-[0.06em] text-[#bafff4] whitespace-nowrap">END CONDITION</span>
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setLimit('kills');
-                    blip(480);
-                  }}
-                  className={`px-2 py-0.5 rounded border text-[13px] cursor-pointer transition ${limit === 'kills'
-                    ? 'border-[#9bfff0] bg-[#147478]/70 text-white [text-shadow:0_0_8px_#5fffe6]'
-                    : 'border-[#5fb8ad]/40 bg-[#082c30]/60 text-[#7fcfc4]'
-                    }`}
-                >
-                  Kill Limit
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setLimit('time');
-                    blip(600);
-                  }}
-                  className={`px-2 py-0.5 rounded border text-[13px] cursor-pointer transition ${limit === 'time'
-                    ? 'border-[#9bfff0] bg-[#147478]/70 text-white [text-shadow:0_0_8px_#5fffe6]'
-                    : 'border-[#5fb8ad]/40 bg-[#082c30]/60 text-[#7fcfc4]'
-                    }`}
-                >
-                  Time Limit
-                </button>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-[auto_1fr_auto] items-center gap-2">
-              <span className="tracking-[0.06em] text-[#bafff4]">LIMIT VALUE</span>
-              <input
-                className="fm-range"
-                id="fm-range"
-                type="range"
-                min={0}
-                max={rangeMax}
-                step={1}
-                aria-label="Limit value"
-                value={rangeVal}
-                onChange={(e) => {
-                  const v = Number(e.target.value);
-                  if (limit === 'kills') setKillIdx(v);
-                  else setTimeIdx(v);
-                }}
-              />
-              <span className="text-sm text-white [text-shadow:0_0_8px_#5fffe6] whitespace-nowrap">
-                {limit === 'kills' ? `${KILLS[killIdx]} Kills` : `${TIMES_MIN[timeIdx]} Min`}
+        {/* Center Distant Horizon Hologram (Open Rooms) */}
+        <div className="absolute left-1/2 top-33 -translate-x-1/2 w-56">
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute left-1/2 -bottom-6 -translate-x-1/2 w-36 h-8 bg-[radial-gradient(ellipse_at_50%_0%,rgba(255,220,170,0.35),transparent_72%)] blur-xs"
+          />
+          <div className="rounded-sm border border-[#d4f6ff]/70 bg-[linear-gradient(180deg,rgba(255,240,220,0.22),rgba(120,195,215,0.18))] backdrop-blur-[1px] shadow-[0_0_14px_rgba(255,225,180,0.35)] px-2 py-1.5 flex flex-col gap-1 text-[10px]">
+            <div className="flex items-center justify-between gap-1 border-b border-white/25 pb-0.5">
+              <span className="tracking-wider text-[#fff8ee] [text-shadow:0_0_6px_rgba(255,240,200,0.8)]">
+                OPEN ROOMS
               </span>
-            </div>
-
-            <div className="text-xs leading-tight text-[#a4efe3]">
-              {limit === 'kills'
-                ? `First pilot to ${KILLS[killIdx]} kills ends the match.`
-                : `The match ends after ${TIMES_MIN[timeIdx]} minutes.`}
-            </div>
-          </HoloPanel>
-        </div>
-
-        {/* Center Horizon Hologram: Open Rooms */}
-        <div className="absolute left-1/2 top-62 -translate-x-1/2 w-77.5 h-29.5">
-          <HoloPanel className="rounded-[5px] px-2.5 py-2 flex flex-col gap-1.5 text-xs">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[13px] tracking-wider text-[#c8fff6]">Open Rooms (Global)</span>
               <button
                 type="button"
                 disabled={!lobby}
@@ -455,25 +409,26 @@ export const OnlineMenu: React.FC<OnlineMenuProps> = ({ handlers, error = '', lo
                   setRoomNote('Scanning…');
                   void refreshRooms();
                 }}
-                className="px-2 py-0.5 rounded border border-[#9bfff0]/80 bg-[#0d5a58]/80 hover:brightness-125 text-[11px] text-[#eafffb] cursor-pointer disabled:opacity-45 disabled:cursor-default"
+                className="px-1.5 py-px rounded-xs border border-white/50 bg-black/25 hover:bg-white/20 text-[9px] text-white cursor-pointer disabled:opacity-45"
               >
-                REFRESH
+                SYNC
               </button>
             </div>
-            <div className="fm-roomlist flex-1 overflow-auto flex flex-col gap-1">
+            <div className="fm-roomlist max-h-14 overflow-auto flex flex-col gap-0.5">
               {hasRoomNote ? (
-                <div className={`text-xs ${roomNoteErr ? 'text-[#ffb1a5]' : 'text-[#8fe0d4]'}`}>{roomNote}</div>
+                <div className={`text-[10px] text-center ${roomNoteErr ? 'text-[#ffd0c7]' : 'text-[#f2ffff]'}`}>
+                  {roomNote}
+                </div>
               ) : (
                 rooms.map((r) => {
                   const full = r.playerCount >= r.maxPlayers;
                   return (
                     <div
                       key={r.code}
-                      className="flex items-center justify-between gap-1 px-1.5 py-0.5 bg-[#021a1e]/75 border border-[#8cfff0]/35 text-[11px] whitespace-nowrap"
+                      className="flex items-center justify-between gap-1 px-1 py-px bg-black/35 border border-white/25 text-[10px] whitespace-nowrap"
                     >
-                      <span className="min-w-0 overflow-hidden text-ellipsis">
-                        <b className="text-[#ffe58a]">{r.code}</b> {r.hostName.slice(0, 6)}{' '}
-                        {r.mode === 'pvp' ? 'PVP' : 'COOP'} {r.playerCount}/{r.maxPlayers}
+                      <span className="min-w-0 truncate">
+                        <b className="text-[#ffe58a]">{r.code}</b> {r.mode.toUpperCase()} {r.playerCount}/{r.maxPlayers}
                       </span>
                       <button
                         type="button"
@@ -482,7 +437,7 @@ export const OnlineMenu: React.FC<OnlineMenuProps> = ({ handlers, error = '', lo
                           blip();
                           leave(() => handlers.join(r.code, pilotName()));
                         }}
-                        className="flex-none px-1.5 h-4 border border-[#9bfff0] bg-[#0d5a58] text-[#eafffb] text-[11px] cursor-pointer disabled:opacity-40"
+                        className="px-1 bg-[#0d5a58] border border-[#9bfff0] text-white text-[9px] cursor-pointer disabled:opacity-40"
                       >
                         {full ? 'Full' : 'Join'}
                       </button>
@@ -491,142 +446,520 @@ export const OnlineMenu: React.FC<OnlineMenuProps> = ({ handlers, error = '', lo
                 })
               )}
             </div>
-          </HoloPanel>
+          </div>
         </div>
 
-        {/* Right Deck Console: Offline Training */}
+        {/* Right Floating Glass Hologram: Match Settings Panel + Projection Beam */}
+        <div className="absolute right-40 top-14 w-86">
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute left-1/2 -bottom-14 -translate-x-1/2 w-56 h-16 bg-[radial-gradient(ellipse_at_50%_0%,rgba(120,245,255,0.28),transparent_72%)] blur-xs"
+          />
+          <div
+            className="relative w-full h-43 rounded-md border-2 border-[#b8f7ff]/75 bg-[linear-gradient(155deg,rgba(150,225,245,0.2),rgba(70,150,180,0.14))] backdrop-blur-[2px] shadow-[0_0_22px_rgba(110,235,255,0.35),inset_0_0_20px_rgba(200,250,255,0.18)] px-4 py-2.5 flex flex-col justify-between text-xs"
+            style={{ transform: 'perspective(850px) rotateY(-14deg) rotateX(-3deg) rotateZ(-1.5deg)' }}
+            role="group"
+            aria-label="PvP match settings"
+          >
+            <div className="text-center text-[17px] tracking-wider text-[#f0ffff] [text-shadow:0_0_8px_rgba(140,245,255,0.85)]">
+              Match Settings Panel
+            </div>
+
+            <div className="grid grid-cols-[108px_1fr] items-center gap-y-2 gap-x-2">
+              <span className="tracking-wider text-[#e8ffff] [text-shadow:0_0_6px_rgba(140,245,255,0.7)]">
+                TEAM MODE
+              </span>
+              <div className="flex items-center">
+                <input
+                  className="fm-switch"
+                  id="fm-teams"
+                  type="checkbox"
+                  aria-label="Team mode"
+                  checked={teams}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setTeams(checked);
+                    blip(checked ? 700 : 450);
+                  }}
+                />
+              </div>
+
+              <span className="tracking-wider text-[#e8ffff] [text-shadow:0_0_6px_rgba(140,245,255,0.7)]">
+                END CONDITION
+              </span>
+              <select
+                aria-label="End condition"
+                value={limit}
+                onChange={(e) => {
+                  const val = e.target.value === 'time' ? 'time' : 'kills';
+                  setLimit(val);
+                  blip(val === 'kills' ? 480 : 600);
+                }}
+                className="w-full h-6 px-2 rounded-xs border border-[#c6faff]/75 bg-[#092730]/65 text-[#f2ffff] font-[inherit] text-[13px] outline-none cursor-pointer"
+              >
+                <option value="kills" className="bg-[#092730] text-white">
+                  Kill Limit
+                </option>
+                <option value="time" className="bg-[#092730] text-white">
+                  Time Limit
+                </option>
+              </select>
+
+              <span className="tracking-wider text-[#e8ffff] [text-shadow:0_0_6px_rgba(140,245,255,0.7)]">
+                LIMIT VALUE
+              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={cycleKillLimit}
+                  title="Click to cycle kill limit"
+                  className={`flex-1 h-6 px-2 rounded-xs border text-left text-[13px] cursor-pointer transition ${
+                    limit === 'kills'
+                      ? 'border-[#d6fbff] bg-[#145566]/75 text-white [text-shadow:0_0_8px_#7ef7ff]'
+                      : 'border-[#9adce8]/45 bg-[#092730]/50 text-[#a5dbe6]'
+                  }`}
+                >
+                  {KILLS[killIdx]}
+                </button>
+                <span className="text-[#c8f7ff]">-</span>
+                <button
+                  type="button"
+                  onClick={cycleTimeLimit}
+                  title="Click to cycle time limit"
+                  className={`flex-1 h-6 px-2 rounded-xs border text-left text-[13px] cursor-pointer transition ${
+                    limit === 'time'
+                      ? 'border-[#d6fbff] bg-[#145566]/75 text-white [text-shadow:0_0_8px_#7ef7ff]'
+                      : 'border-[#9adce8]/45 bg-[#092730]/50 text-[#a5dbe6]'
+                  }`}
+                >
+                  {TIMES_MIN[timeIdx]} Min
+                </button>
+              </div>
+            </div>
+
+            <div className="text-center text-[11px] text-[#e0fbff]/90 [text-shadow:0_0_6px_rgba(120,240,255,0.6)]">
+              {limit === 'kills'
+                ? `First pilot to ${KILLS[killIdx]} kills ends the match.`
+                : `The match ends after ${TIMES_MIN[timeIdx]} minutes.`}
+            </div>
+          </div>
+        </div>
+
+        {/* Right Deck 3D Armored Kiosk: TRAINING DECK (OFFLINE) & PRACTICE MODE */}
         <div
-          className="absolute right-6.5 top-78 w-65.5 h-16"
-          style={{ transform: 'perspective(800px) rotateY(-18deg) rotateX(6deg) rotateZ(2deg)' }}
+          className="absolute right-4 top-62 w-72"
+          style={{ transform: 'perspective(760px) rotateY(-18deg) rotateX(8deg) rotateZ(4deg)' }}
         >
+          {/* Cast shadow on carrier deck */}
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute -bottom-4 left-2 right-2 h-6 bg-black/65 blur-xs rounded-full"
+          />
+          <div className="relative w-full">
+            {/* Top angled monitor housing */}
+            <div className="rounded-t-md border-2 border-t-[#5c5a56] border-x-[#383633] border-b-[#1c1b19] bg-linear-to-b from-[#343432] to-[#1e1e1d] p-2 shadow-[0_8px_16px_rgba(0,0,0,0.7)] flex flex-col gap-1.5">
+              <button
+                type="button"
+                id="fm-offline"
+                onClick={() => {
+                  blip();
+                  leave(() => handlers.offline());
+                }}
+                className="w-full min-h-10 px-2 rounded-xs border border-[#72f5e8] bg-linear-to-b from-[#0f454c] to-[#07262b] shadow-[inset_0_0_14px_rgba(90,255,235,0.35),0_0_14px_rgba(80,255,230,0.35)] flex items-center justify-center hover:brightness-125 active:translate-y-0.5 cursor-pointer transition focus-visible:outline-3 focus-visible:outline-[#fff7b0]"
+              >
+                <span className="text-sm tracking-wider whitespace-nowrap text-[#b6fff8] [text-shadow:0_0_8px_rgba(100,255,235,0.9)]">
+                  [ TRAINING DECK (OFFLINE) ]
+                </span>
+              </button>
+              <button
+                type="button"
+                id="fm-practice"
+                onClick={() => {
+                  blip(720);
+                  leave(() => handlers.practice());
+                }}
+                className="w-full min-h-9 px-2 rounded-xs border border-[#fbbf24]/80 bg-linear-to-b from-[#3b2f10] to-[#1f1807] shadow-[inset_0_0_12px_rgba(251,191,36,0.28)] flex items-center justify-center hover:brightness-125 active:translate-y-0.5 cursor-pointer transition focus-visible:outline-3 focus-visible:outline-[#fff7b0]"
+              >
+                <span className="text-xs tracking-wider whitespace-nowrap text-[#fde68a] [text-shadow:0_0_8px_rgba(251,191,36,0.75)]">
+                  [ PRACTICE MODE ]
+                </span>
+              </button>
+              {/* Hardware status LEDs */}
+              <div className="mt-0.5 px-1 flex items-center justify-between">
+                <div className="flex items-center gap-1.5">
+                  <span className="w-1.5 h-1.5 rounded-full bg-red-500 shadow-[0_0_5px_#ef4444]" />
+                  <span className="w-1.5 h-1.5 rounded-full bg-amber-400 shadow-[0_0_5px_#fbbf24]" />
+                  <span className="w-1.5 h-1.5 rounded-full bg-teal-300 shadow-[0_0_5px_#5eead4]" />
+                </div>
+                <span className="w-10 h-1 rounded-full bg-[#111211] border border-white/10" />
+              </div>
+            </div>
+            {/* Armored pedestal base */}
+            <div className="mx-2 h-10 border-x-2 border-b-2 border-[#2a2927] bg-linear-to-b from-[#252422] to-[#161514] flex items-center justify-around px-3">
+              <span className="w-12 h-5 rounded-xs bg-[#1b1a19] border border-[#3a3835]/60" />
+              <span className="w-12 h-5 rounded-xs bg-[#1b1a19] border border-[#3a3835]/60" />
+            </div>
+          </div>
+        </div>
+
+        {/* Left & Right Lower Cockpit Dashboard Side Rails */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute left-0 bottom-0 w-72 h-36 border-t-4 border-[#3c3834] bg-linear-to-b from-[#292624] to-[#151312] shadow-[inset_0_2px_0_rgba(255,255,255,0.08)]"
+        />
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute right-0 bottom-0 w-72 h-36 border-t-4 border-[#3c3834] bg-linear-to-b from-[#292624] to-[#151312] shadow-[inset_0_2px_0_rgba(255,255,255,0.08)]"
+        />
+
+        {/* Foreground Bottom-Center Angled Console */}
+        <div
+          className="absolute left-1/2 -bottom-2 -translate-x-1/2 w-196 h-74"
+          style={{ transform: 'perspective(780px) rotateX(10deg)', transformOrigin: '50% 100%' }}
+        >
+          <div className="w-full h-full rounded-t-xl border-4 border-t-[#63605b] border-x-[#3e3b37] border-b-[#191817] bg-linear-to-b from-[#3b3936] via-[#2a2927] to-[#1c1b1a] shadow-[0_-8px_30px_rgba(0,0,0,0.85),inset_0_2px_0_rgba(255,255,255,0.14)] px-4 pt-3 pb-2 flex flex-col gap-2">
+            {/* Unified Recessed CRT Screen */}
+            <div className="flex-1 rounded-md border-4 border-t-[#141717] border-x-[#1c2020] border-b-[#2c3131] bg-linear-to-b from-[#081b1e] to-[#051114] shadow-[inset_0_0_26px_rgba(40,220,210,0.16)] px-4 py-2.5 flex flex-col gap-2.5 min-h-0">
+              {/* Top Console Title */}
+              <div className="text-center text-[29px] leading-none tracking-[0.09em] text-[#7df9ef] [text-shadow:0_0_12px_rgba(100,255,235,0.85)]">
+                FIGHTER: MULTIPLAYER OPERATIONS
+              </div>
+
+              {/* Lower Split: Pilot Box (Left) + Join with Code (Right) */}
+              <div className="flex-1 grid grid-cols-[1.06fr_1fr] gap-4 min-h-0 items-center">
+                {/* Left: Recessed Pilot Screen Frame */}
+                <div className="fm-screen h-full rounded-sm border-3 border-[#1c3234] p-2.5 flex items-center gap-3">
+                  <button
+                    type="button"
+                    className="fm-avatar w-29 h-29 shrink-0 rounded-xs border-2 border-[#2a6f6c] bg-[#04181c]/90 p-0.5 cursor-pointer hover:border-[#9bfff0]"
+                    id="fm-avatar"
+                    aria-label="Change flight suit"
+                    title="Click to change flight suit"
+                    onClick={() => {
+                      const next = (suit + 1) % SUITS.length;
+                      setSuit(next);
+                      storage.set(SUIT_KEY, String(next));
+                      blip(520);
+                    }}
+                  >
+                    <canvas ref={avatarCanvasRef} width={64} height={64} className="w-full h-full block" />
+                  </button>
+                  <div className="flex-1 flex flex-col gap-1.5 min-w-0 z-10">
+                    <label className="flex items-center h-9 px-2.5 bg-[#031619]/95 border-2 border-[#4dc8bf] text-[#e9fffb] focus-within:border-[#c8fff6] focus-within:shadow-[0_0_10px_rgba(120,255,235,0.65)]">
+                      <input
+                        id="fm-name"
+                        maxLength={16}
+                        autoComplete="nickname"
+                        aria-label="Pilot callsign"
+                        className="w-full bg-transparent border-0 outline-none text-[#e9fffb] font-[inherit] text-[19px] tracking-wider caret-[#9bfff0]"
+                        value={name}
+                        onChange={(e) => {
+                          setName(e.target.value);
+                          storage.set(NAME_KEY, e.target.value);
+                        }}
+                      />
+                    </label>
+                    {statusText && (
+                      <div
+                        className={`text-[11px] leading-tight truncate ${
+                          statusErr ? 'text-[#ffb1a5]' : 'text-[#8fe0d4]'
+                        }`}
+                        role="status"
+                        aria-live="polite"
+                      >
+                        {statusText}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Right: Join with Code + Keypad + LCD + 3D ENTER / JOIN */}
+                <div className="h-full flex flex-col gap-1.5 min-h-0">
+                  <div className="text-center text-[17px] tracking-wider text-[#b4fff6] [text-shadow:0_0_8px_rgba(100,255,235,0.7)] leading-none">
+                    Join with Code
+                  </div>
+                  <div className="flex-1 grid grid-cols-[124px_1fr] gap-2.5 min-h-0">
+                    {/* Keypad */}
+                    <div className="grid grid-cols-3 auto-rows-fr gap-1">
+                      {KEYS.map((k) => (
+                        <button
+                          key={k}
+                          type="button"
+                          className={`appearance-none font-[inherit] text-base text-[#f0e9d8] cursor-pointer border border-t-[#7b7160] border-x-[#3e3830] border-b-[#24201c] bg-linear-to-b from-[#4d463c] to-[#342f28] [text-shadow:0_1px_0_#1a1714] p-0 hover:brightness-125 active:translate-y-0.5 active:shadow-none focus-visible:outline-2 focus-visible:outline-[#fff7b0] ${
+                            downKey === k ? 'translate-y-0.5 shadow-none' : 'shadow-[0_2px_0_#191613]'
+                          }`}
+                          aria-label={k === '⌫' ? 'Backspace' : k === 'CLR' ? 'Clear' : k}
+                          onClick={() => pressKey(k)}
+                        >
+                          {k}
+                        </button>
+                      ))}
+                    </div>
+
+                    {/* LCD Input + 3D Volumetric ENTER / JOIN */}
+                    <div className="flex flex-col gap-2 min-h-0">
+                      <div
+                        className={`fm-lcd h-8.5 flex items-center px-2.5 border-2 border-[#4dc8bf] bg-[#04181c]/95 shadow-[inset_0_0_14px_rgba(60,255,225,0.2)] [text-shadow:0_0_8px_rgba(100,255,230,0.65)] text-base tracking-wider whitespace-nowrap overflow-hidden ${
+                          code ? 'text-[#c2fff6]' : 'text-[#5cb5aa]'
+                        }${codeBad ? ' bad' : ''}`}
+                        role="status"
+                        aria-live="polite"
+                      >
+                        {!code ? (
+                          '______'
+                        ) : (
+                          <>
+                            {code.padEnd(Math.max(6, code.length), '_').split('').join(' ')}
+                            <span className="cur" />
+                          </>
+                        )}
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={submitJoin}
+                        className="group appearance-none relative flex-1 w-full p-0 bg-transparent border-0 cursor-pointer focus-visible:outline-3 focus-visible:outline-[#fff7b0] focus-visible:outline-offset-2"
+                      >
+                        <span
+                          aria-hidden="true"
+                          className="absolute inset-x-0 -bottom-0.5 top-2 rounded-xs bg-[#211c18] border border-[#52493f] shadow-[0_6px_12px_rgba(0,0,0,0.8)]"
+                        />
+                        <span className="relative flex flex-col items-center justify-center w-full h-full -translate-y-1.5 rounded-xs font-[inherit] text-[20px] leading-[1.05] tracking-[0.06em] text-[#f5efe0] [text-shadow:0_2px_0_#1e1a15] border-2 border-t-[#8c7f6c] border-r-[#443d34] border-b-[#29241f] border-l-[#6e6354] bg-linear-to-b from-[#5e5446] to-[#433b31] shadow-[0_8px_0_#201c17,0_10px_8px_rgba(0,0,0,0.7),inset_0_2px_0_rgba(255,255,255,0.18)] transition-[transform,filter,box-shadow] duration-75 group-hover:brightness-115 group-active:-translate-y-0.5 group-active:shadow-[0_3px_0_#201c17,0_5px_5px_rgba(0,0,0,0.65),inset_0_2px_0_rgba(255,255,255,0.12)]">
+                          <span>ENTER /</span>
+                          <span>JOIN</span>
+                        </span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Bottom Hardware Control Lip (decorative tactile switches) */}
+            <div
+              aria-hidden="true"
+              className="h-5 px-6 flex items-center justify-between border-t border-[#4b4844]/60 pt-1"
+            >
+              <div className="flex items-center gap-2">
+                <span className="w-5 h-3 rounded-xs bg-[#7a2320] border border-[#b0433e] shadow-[0_2px_0_#191615]" />
+                <span className="w-5 h-3 rounded-xs bg-[#3a3836] border border-[#575450] shadow-[0_2px_0_#191615]" />
+                <span className="w-5 h-3 rounded-xs bg-[#3a3836] border border-[#575450] shadow-[0_2px_0_#191615]" />
+              </div>
+              <div className="w-44 h-3 rounded-xs bg-[#1d1c1b] border border-[#3d3a37]" />
+              <div className="flex items-center gap-2">
+                <span className="w-5 h-3 rounded-xs bg-[#3a3836] border border-[#575450] shadow-[0_2px_0_#191615]" />
+                <span className="w-5 h-3 rounded-xs bg-[#852623] border border-[#b84642] shadow-[0_2px_0_#191615]" />
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Mobile Reflow Layout (<768px): vertically stacked, zero horizontal overflow, >=44px tap targets */}
+      <div className="relative z-10 flex md:hidden flex-col gap-3 w-full h-full overflow-y-auto overflow-x-hidden px-3 py-4 pb-8 touch-pan-y">
+        <div className="rounded-md border-2 border-[#7df9ef]/70 bg-[#081b1e]/85 backdrop-blur-xs px-3 py-2.5 text-center shadow-lg">
+          <div className="text-lg tracking-wider text-[#7df9ef] [text-shadow:0_0_10px_rgba(100,255,235,0.85)]">
+            FIGHTER: OPS DECK
+          </div>
+        </div>
+
+        {/* Pilot Profile Card */}
+        <div className="rounded-md border-2 border-[#2a6f6c] bg-[#06181c]/88 p-3 flex items-center gap-3">
           <button
             type="button"
-            id="fm-offline"
+            className="fm-avatar w-16 h-16 shrink-0 rounded-xs border-2 border-[#2a6f6c] bg-[#04181c]/90 p-0.5 cursor-pointer"
+            aria-label="Change flight suit"
+            onClick={() => {
+              const next = (suit + 1) % SUITS.length;
+              setSuit(next);
+              storage.set(SUIT_KEY, String(next));
+              blip(520);
+            }}
+          >
+            <canvas ref={mobileAvatarCanvasRef} width={64} height={64} className="w-full h-full block" />
+          </button>
+          <div className="flex-1 min-w-0 flex flex-col gap-1">
+            <span className="text-[11px] tracking-wider text-[#8fe8dc]">PILOT CALLSIGN</span>
+            <input
+              maxLength={16}
+              autoComplete="nickname"
+              aria-label="Pilot callsign"
+              className="w-full min-h-11 px-2.5 bg-[#031619]/95 border-2 border-[#4dc8bf] text-[#e9fffb] font-[inherit] text-base outline-none"
+              value={name}
+              onChange={(e) => {
+                setName(e.target.value);
+                storage.set(NAME_KEY, e.target.value);
+              }}
+            />
+          </div>
+        </div>
+
+        {/* Primary Play Actions */}
+        <div className="rounded-md border-2 border-[#b8f7ff]/70 bg-[#0b3844]/75 backdrop-blur-xs p-3 flex flex-col gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              blip();
+              leave(() => handlers.host('coop', pilotName()));
+            }}
+            className="w-full min-h-11 px-3 rounded-sm border border-[#c6faff]/80 bg-[#7be8ff]/15 active:translate-y-0.5 flex items-center justify-center gap-2 text-base tracking-wider whitespace-nowrap text-[#f2ffff]"
+          >
+            <TinyJet className="w-4 h-3" />
+            <span>[ COOP SORTIE ]</span>
+            <TinyJet flip className="w-4 h-3" />
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              blip();
+              const r = rules();
+              leave(() => handlers.host('pvp', pilotName(), r));
+            }}
+            className="w-full min-h-11 px-3 rounded-sm border border-[#c6faff]/50 bg-[#7be8ff]/10 active:translate-y-0.5 flex items-center justify-center text-base tracking-wider whitespace-nowrap text-[#e8ffff]"
+          >
+            <span>[ PVP ARENA ]</span>
+          </button>
+          <button
+            type="button"
             onClick={() => {
               blip();
               leave(() => handlers.offline());
             }}
-            className="w-full h-full rounded-[5px] border-2 border-[#7ef7e4] bg-linear-170 from-[#0c4448]/88 to-[#062226]/92 shadow-[0_0_16px_rgba(80,255,226,0.45),0_8px_14px_rgba(0,0,0,0.65)] hover:brightness-120 active:translate-y-0.5 text-[18px] tracking-[0.06em] text-[#c8fff6] [text-shadow:0_0_8px_rgba(100,255,230,0.8)] cursor-pointer transition"
+            className="w-full min-h-11 px-3 rounded-sm border-2 border-[#72f5e8] bg-[#0a363c]/90 active:translate-y-0.5 flex items-center justify-center text-sm tracking-wider whitespace-nowrap text-[#b6fff8]"
           >
-            [ TRAINING DECK (OFFLINE) ]
+            <span>[ TRAINING DECK (OFFLINE) ]</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              blip(720);
+              leave(() => handlers.practice());
+            }}
+            className="w-full min-h-11 px-3 rounded-sm border-2 border-[#fbbf24]/80 bg-[#2b220b]/90 active:translate-y-0.5 flex items-center justify-center text-sm tracking-wider whitespace-nowrap text-[#fde68a]"
+          >
+            <span>[ PRACTICE MODE ]</span>
           </button>
         </div>
 
-        {/* Foreground Bottom-Center Flight Deck Console */}
-        <div className="absolute left-1/2 bottom-5.5 -translate-x-1/2 w-185 h-63 rounded-t-[14px] rounded-b-md border-4 border-t-[#696864] border-x-[#42423f] border-b-[#222220] bg-linear-to-b from-[#3b3c39] to-[#252624] shadow-[0_-4px_24px_rgba(0,0,0,0.75),inset_0_2px_0_rgba(255,255,255,0.16)] p-3 flex flex-col gap-2.5">
-          {/* Top CRT Banner */}
-          <div className="h-11.5 rounded border-2 border-[#163638] bg-linear-to-b from-[#0b2b2f] to-[#06191d] shadow-[inset_0_0_18px_rgba(80,255,226,0.22)] flex items-center justify-center">
-            <span className="text-[28px] tracking-[0.08em] text-[#8efdf0] [text-shadow:0_0_12px_rgba(100,255,230,0.8)]">
-              FIGHTER: MULTIPLAYER OPERATIONS
-            </span>
+        {/* Join with Code */}
+        <div className="rounded-md border-2 border-[#2a6f6c] bg-[#06181c]/88 p-3 flex flex-col gap-2">
+          <div className="text-sm tracking-wider text-[#b4fff6]">Join with Code</div>
+          <div className="flex gap-2">
+            <input
+              type="text"
+              maxLength={MAX_CODE}
+              placeholder="Enter Code"
+              aria-label="Room code"
+              value={code}
+              onChange={(e) => {
+                setCodeBad(false);
+                setCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''));
+              }}
+              className={`flex-1 min-w-0 min-h-11 px-3 border-2 bg-[#04181c]/95 font-[inherit] text-base tracking-widest uppercase outline-none ${
+                codeBad ? 'border-[#ff8e7e] text-[#ffb1a5]' : 'border-[#4dc8bf] text-[#c2fff6]'
+              }`}
+            />
+            <button
+              type="button"
+              onClick={submitJoin}
+              className="min-h-11 px-4 rounded-xs border-2 border-t-[#8c7f6c] border-r-[#443d34] border-b-[#29241f] border-l-[#6e6354] bg-linear-to-b from-[#5e5446] to-[#433b31] text-sm tracking-wider text-[#f5efe0] whitespace-nowrap"
+            >
+              JOIN
+            </button>
           </div>
+          {statusText && (
+            <div className={`text-xs ${statusErr ? 'text-[#ffb1a5]' : 'text-[#8fe0d4]'}`}>
+              {statusText}
+            </div>
+          )}
+        </div>
 
-          {/* Lower Console Split: Pilot Profile (Left) + Join with Code (Right) */}
-          <div className="flex-1 grid grid-cols-[1.08fr_1fr] gap-3 min-h-0">
-            {/* Left: Pilot Avatar + Callsign */}
-            <div className="fm-screen rounded-lg p-2.5 flex items-center gap-3">
+        {/* Match Settings & Open Rooms */}
+        <div className="rounded-md border-2 border-[#b8f7ff]/60 bg-[#0b3844]/70 p-3 flex flex-col gap-2.5 text-xs">
+          <div className="flex items-center justify-between">
+            <span className="text-[#e8ffff] tracking-wider">TEAM MODE</span>
+            <input
+              className="fm-switch"
+              type="checkbox"
+              aria-label="Team mode"
+              checked={teams}
+              onChange={(e) => {
+                const checked = e.target.checked;
+                setTeams(checked);
+                blip(checked ? 700 : 450);
+              }}
+            />
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[#e8ffff] tracking-wider">END CONDITION</span>
+            <div className="flex gap-1.5">
               <button
                 type="button"
-                className="fm-avatar w-28 h-28 shrink-0 rounded border-2 border-[#2a7d78] bg-[#041b20]/85 p-1 cursor-pointer hover:border-[#9bfff0]"
-                id="fm-avatar"
-                aria-label="Change flight suit"
-                title="Click to change flight suit"
-                onClick={() => {
-                  const next = (suit + 1) % SUITS.length;
-                  setSuit(next);
-                  storage.set(SUIT_KEY, String(next));
-                  blip(520);
-                }}
+                onClick={cycleKillLimit}
+                className={`min-h-9 px-2.5 rounded-xs border ${
+                  limit === 'kills' ? 'border-[#d6fbff] bg-[#145566]/80 text-white' : 'border-[#9adce8]/45 text-[#a5dbe6]'
+                }`}
               >
-                <canvas ref={avatarCanvasRef} width={64} height={64} className="w-full h-full block" />
+                {KILLS[killIdx]} Kills
               </button>
-              <div className="flex-1 flex flex-col gap-2 min-w-0 z-10">
-                <span className="text-[13px] tracking-[0.06em] text-[#8fe8dc]">PILOT CALLSIGN</span>
-                <label className="flex items-center h-9 px-2.5 bg-[#02181c]/95 border-2 border-[#2e8f89] text-[#e9fffb] focus-within:border-[#c8fff6] focus-within:shadow-[0_0_8px_rgba(120,255,235,0.6)]">
-                  <input
-                    id="fm-name"
-                    maxLength={16}
-                    autoComplete="nickname"
-                    aria-label="Pilot callsign"
-                    className="w-full bg-transparent border-0 outline-none text-[#e9fffb] font-[inherit] text-[18px] caret-[#9bfff0]"
-                    value={name}
-                    onChange={(e) => {
-                      setName(e.target.value);
-                      storage.set(NAME_KEY, e.target.value);
-                    }}
-                  />
-                </label>
-                {statusText && (
-                  <div
-                    className={`text-xs leading-tight truncate ${statusErr ? 'text-[#ffb1a5]' : 'text-[#8fe0d4]'
-                      }`}
-                    role="status"
-                    aria-live="polite"
-                  >
-                    {statusText}
-                  </div>
-                )}
-              </div>
-            </div>
-
-            {/* Right: Join with Code + Keypad + 3D ENTER */}
-            <div className="rounded-lg border-2 border-[#1b2c2c] bg-[#121c1d]/90 p-2 flex flex-col gap-1.5 min-h-0">
-              <div className="text-center text-[15px] tracking-[0.06em] text-[#a6fff0] leading-none">
-                Join with Code
-              </div>
-              <div className="flex-1 grid grid-cols-[126px_1fr] gap-2 min-h-0">
-                {/* Keypad */}
-                <div className="grid grid-cols-3 auto-rows-fr gap-1">
-                  {KEYS.map((k) => (
-                    <button
-                      key={k}
-                      type="button"
-                      className={`appearance-none font-[inherit] text-base text-[#e8efd8] cursor-pointer border-2 border-t-[#a3ac90] border-r-[#3a4034] border-b-[#3a4034] border-l-[#a3ac90] bg-linear-to-b from-[#68725c] to-[#515a47] [text-shadow:0_1px_0_#1f241c] p-0 hover:brightness-120 active:translate-y-0.5 active:shadow-none focus-visible:outline-2 focus-visible:outline-[#fff7b0] ${downKey === k ? 'translate-y-0.5 shadow-none' : 'shadow-[0_2px_0_#1c201a]'
-                        }`}
-                      aria-label={k === '⌫' ? 'Backspace' : k === 'CLR' ? 'Clear' : k}
-                      onClick={() => pressKey(k)}
-                    >
-                      {k}
-                    </button>
-                  ))}
-                </div>
-
-                {/* LCD Code Display + 3D Volumetric ENTER / JOIN */}
-                <div className="flex flex-col gap-2 min-h-0">
-                  <div
-                    className={`fm-lcd h-9 flex items-center px-2.5 border-2 border-[#1c3837] bg-linear-to-b from-[#0c2b30] to-[#06171b] shadow-[inset_0_0_16px_rgba(60,255,225,0.22)] [text-shadow:0_0_8px_rgba(100,255,230,0.6)] text-base tracking-wider whitespace-nowrap overflow-hidden ${code ? 'text-[#a8fff0]' : 'text-[#6ac9bd]'
-                      }${codeBad ? ' bad' : ''}`}
-                    role="status"
-                    aria-live="polite"
-                  >
-                    {!code ? (
-                      'Enter Code'
-                    ) : (
-                      <>
-                        {code.padEnd(Math.max(6, code.length), '_').split('').join(' ')}
-                        <span className="cur" />
-                      </>
-                    )}
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={submitJoin}
-                    className="group appearance-none relative flex-1 w-full p-0 bg-transparent border-0 cursor-pointer focus-visible:outline-3 focus-visible:outline-[#fff7b0] focus-visible:outline-offset-2"
-                  >
-                    <span
-                      aria-hidden="true"
-                      className="absolute inset-x-0 -bottom-0.5 top-2 rounded-md bg-[#2a2421] border-2 border-t-[#6f7468] border-r-[#3a3632] border-b-[#191513] border-l-[#5a5e54] shadow-[0_6px_12px_rgba(0,0,0,0.75)]"
-                    />
-                    <span className="relative flex flex-col items-center justify-center w-full h-full -translate-y-2 rounded-[5px] font-[inherit] text-[20px] leading-[1.05] tracking-[0.06em] text-[#f3f7ea] [text-shadow:0_2px_0_#191d16] border-2 border-t-[#96a084] border-r-[#3a4033] border-b-[#232820] border-l-[#6f7861] bg-linear-to-b from-[#59624e] to-[#424a3a] shadow-[0_10px_0_#191d16,0_12px_8px_rgba(0,0,0,0.65),inset_0_2px_0_rgba(255,255,255,0.2)] transition-[transform,filter,box-shadow] duration-75 group-hover:brightness-[1.14] group-active:-translate-y-0.5 group-active:shadow-[0_4px_0_#191d16,0_6px_5px_rgba(0,0,0,0.6),inset_0_2px_0_rgba(255,255,255,0.14)]">
-                      <span>ENTER /</span>
-                      <span>JOIN</span>
-                    </span>
-                  </button>
-                </div>
-              </div>
+              <button
+                type="button"
+                onClick={cycleTimeLimit}
+                className={`min-h-9 px-2.5 rounded-xs border ${
+                  limit === 'time' ? 'border-[#d6fbff] bg-[#145566]/80 text-white' : 'border-[#9adce8]/45 text-[#a5dbe6]'
+                }`}
+              >
+                {TIMES_MIN[timeIdx]} Min
+              </button>
             </div>
           </div>
+          <div className="border-t border-white/15 pt-2 flex items-center justify-between">
+            <span className="text-[#c8fff6] tracking-wider">OPEN ROOMS</span>
+            <button
+              type="button"
+              disabled={!lobby}
+              onClick={() => {
+                blip(560);
+                setHasRoomNote(true);
+                setRoomNoteErr(false);
+                setRoomNote('Scanning…');
+                void refreshRooms();
+              }}
+              className="min-h-8 px-2.5 rounded-xs border border-white/40 bg-black/30 text-white disabled:opacity-45"
+            >
+              SYNC
+            </button>
+          </div>
+          {hasRoomNote ? (
+            <div className={roomNoteErr ? 'text-[#ffd0c7]' : 'text-[#8fe0d4]'}>{roomNote}</div>
+          ) : (
+            <div className="flex flex-col gap-1.5">
+              {rooms.map((r) => {
+                const full = r.playerCount >= r.maxPlayers;
+                return (
+                  <div
+                    key={r.code}
+                    className="flex items-center justify-between gap-2 px-2 py-1.5 bg-black/35 border border-white/20"
+                  >
+                    <span className="truncate">
+                      <b className="text-[#ffe58a]">{r.code}</b> {r.hostName.slice(0, 8)} · {r.mode.toUpperCase()} {r.playerCount}/{r.maxPlayers}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={full}
+                      onClick={() => {
+                        blip();
+                        leave(() => handlers.join(r.code, pilotName()));
+                      }}
+                      className="min-h-8 px-2.5 bg-[#0d5a58] border border-[#9bfff0] text-white disabled:opacity-40"
+                    >
+                      {full ? 'Full' : 'Join'}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       </div>
 

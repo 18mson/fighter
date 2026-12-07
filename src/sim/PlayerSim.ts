@@ -10,6 +10,8 @@ export type PlayerPhase = 'alive' | 'ejecting' | 'respawning';
 
 export interface PlayerWeapons {
   cannonCooldown: number;
+  cannonEnergy: number;
+  cannonOverheated: boolean;
   missileCooldown: number;
   rearMissileCooldown: number;
   lockTargetId: EntityId;
@@ -34,6 +36,8 @@ export class PlayerSim {
 
   readonly weapons: PlayerWeapons = {
     cannonCooldown: 0,
+    cannonEnergy: 1,
+    cannonOverheated: false,
     missileCooldown: 0,
     rearMissileCooldown: 0,
     lockTargetId: -1,

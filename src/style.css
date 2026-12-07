@@ -310,10 +310,6 @@
   white-space: pre;
 }
 
-.hidden {
-  display: none !important;
-}
-
 #buff-overlay {
   position: absolute;
   inset: 0;

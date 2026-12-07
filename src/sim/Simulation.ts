@@ -26,7 +26,11 @@ export interface SimulationOptions {
 }
 
 const ENEMY_CANNON_HIT_RADIUS_SQ = 28 * 28;
+const ENEMY_CANNON_DAMAGE = 34;
 const PLAYER_CANNON_HIT_RADIUS_SQ = 20 * 20;
+const CANNON_ENERGY_COST = 0.085;
+const CANNON_RECHARGE_RATE = 0.34;
+const CANNON_OVERHEAT_RECHARGE_RATE = 0.28;
 
 /**
  * The authoritative game simulation. No canvas, no audio, no HUD, no Math.random.
@@ -54,6 +58,7 @@ export class Simulation {
   private events: SimEvent[] = [];
   private nextPlayerId = 1;
   private matchStarted = false;
+  enemiesCanFire = true;
 
   constructor(opts: SimulationOptions) {
     this.seed = opts.seed >>> 0;
@@ -140,6 +145,8 @@ export class Simulation {
     player.cooldowns.emp = 0;
     player.cooldowns.repair = 0;
     player.weapons.cannonCooldown = 0.5;
+    player.weapons.cannonEnergy = 1;
+    player.weapons.cannonOverheated = false;
     player.weapons.missileCooldown = 1.5;
     player.weapons.rearMissileCooldown = 0.5;
     player.resetLock();
@@ -253,7 +260,7 @@ export class Simulation {
     if (this.mode.enemiesEnabled) {
       const targets: EnemyTarget[] = [];
       for (const p of this.players.values()) {
-        targets.push({ id: p.id, position: p.state.position, active: p.phase === 'alive' });
+        targets.push({ id: p.id, position: p.state.position, active: p.phase === 'alive' && this.enemiesCanFire });
       }
       this.enemies.update(dt, targets, this.missiles, this.events);
       this.resolveCannonHitsOnEnemies();
@@ -345,10 +352,24 @@ export class Simulation {
     const state = p.state;
     const owner = { ownerId: p.id, ownerTeam: p.team };
 
-    if (intent.fireCannon && w.cannonCooldown <= 0) {
+    // Laser / cannon firing with energy pool + 100% overheat lockout
+    if (w.cannonOverheated) {
+      w.cannonEnergy = Math.min(1, w.cannonEnergy + CANNON_OVERHEAT_RECHARGE_RATE * dt);
+      if (w.cannonEnergy >= 1) {
+        w.cannonEnergy = 1;
+        w.cannonOverheated = false;
+      }
+    } else if (intent.fireCannon && w.cannonCooldown <= 0 && w.cannonEnergy > 0) {
       w.cannonCooldown = CANNON_COOLDOWN * mods.cannonCooldownMul;
+      w.cannonEnergy = Math.max(0, w.cannonEnergy - CANNON_ENERGY_COST);
+      if (w.cannonEnergy <= 0.001) {
+        w.cannonEnergy = 0;
+        w.cannonOverheated = true;
+      }
       this.projectiles.fire(state, mods.spreadShot, p.id, p.team);
       this.events.push({ type: 'cannonFired', ownerId: p.id });
+    } else if (!intent.fireCannon) {
+      w.cannonEnergy = Math.min(1, w.cannonEnergy + CANNON_RECHARGE_RATE * dt);
     }
 
     // Active tactical skill: EMP Flare detonates every missile homing on this player
@@ -390,10 +411,10 @@ export class Simulation {
       this.events.push({ type: 'evade', playerId: p.id, result });
     }
 
-    this.stepLockOn(p, dt);
+    this.stepLockOn(p, intent, dt);
   }
 
-  private stepLockOn(p: PlayerSim, dt: number): void {
+  private stepLockOn(p: PlayerSim, intent: InputIntent, dt: number): void {
     const w = p.weapons;
     const mods = p.progression.modifiers;
     if (w.missileCooldown > 0) {
@@ -409,8 +430,8 @@ export class Simulation {
     );
     const lockDuration = 1.0 * mods.lockTimeMul;
     if (candidate && candidate.id === w.lockTargetId && candidate.kind === w.lockTargetKind) {
-      w.lockTimer += dt;
-      if (w.lockTimer >= lockDuration) {
+      w.lockTimer = Math.min(lockDuration, w.lockTimer + dt);
+      if (w.lockTimer >= lockDuration && intent.fireMissile) {
         this.missiles.launchPlayerMissile(
           p.state.position,
           p.state.yaw,
@@ -426,12 +447,12 @@ export class Simulation {
           position: { ...p.state.position },
         });
         p.resetLock();
-        w.missileCooldown = 2.4 * mods.missileCooldownMul;
+        w.missileCooldown = 2.8 * mods.missileCooldownMul;
       }
     } else if (candidate) {
       w.lockTargetId = candidate.id;
       w.lockTargetKind = candidate.kind;
-      w.lockTimer = dt;
+      w.lockTimer = Math.min(lockDuration, dt);
     } else {
       p.resetLock();
     }
@@ -467,9 +488,13 @@ export class Simulation {
         const dz = b.position.z - e.position.z;
         if (dx * dx + dy * dy + dz * dz <= ENEMY_CANNON_HIT_RADIUS_SQ) {
           b.active = false;
-          this.onEnemyKilled({ ...e.position }, e.id, b.ownerId);
-          this.enemies.destroyEnemy(e.id);
-          break;
+          const destroyed = this.enemies.damageEnemy(e.id, ENEMY_CANNON_DAMAGE);
+          if (destroyed) {
+            this.onEnemyKilled({ ...e.position }, e.id, b.ownerId);
+            break;
+          } else {
+            this.events.push({ type: 'spark', position: { ...b.position }, count: 6 });
+          }
         }
       }
     }
@@ -582,6 +607,8 @@ export class Simulation {
       byAttacker: attackerId,
     });
 
+    p.weapons.cannonEnergy = 1;
+    p.weapons.cannonOverheated = false;
     p.ejection.start(state.position, state.yaw);
     this.events.push({
       type: 'ejectionStarted',
@@ -682,6 +709,46 @@ export class Simulation {
     }
     const level = this.mode.enemyLevelRule === 'average' ? Math.max(1, Math.round(sum / this.players.size)) : max;
     this.enemies.setLevelScale(level);
+  }
+
+  /** Configures enemy count and firing permission for guided Practice steps. */
+  configurePracticeEnemies(count: number, canFire: boolean, nearPos: Vector3, playerId: PlayerId): void {
+    this.enemiesCanFire = canFire;
+    if (count <= 0) {
+      this.enemies.clearAllEnemies();
+      this.missiles.clearAllIncomingEnemyMissiles(playerId);
+      return;
+    }
+    this.enemies.setTargetCount(count, nearPos);
+    if (!canFire) {
+      this.missiles.clearAllIncomingEnemyMissiles(playerId);
+    }
+  }
+
+  /** Launches a practice incoming missile toward the player when practicing Barrel Roll Evade. */
+  triggerPracticeIncomingMissile(playerId: PlayerId): void {
+    const p = this.players.get(playerId);
+    if (!p || p.phase !== 'alive') return;
+    if (this.missiles.getActiveEnemyMissileCount(playerId) > 0) return;
+
+    const enemies = this.enemies.getEnemies();
+    const shooter = enemies.find((e) => e.alive);
+    const sinY = Math.sin(p.state.yaw);
+    const cosY = Math.cos(p.state.yaw);
+    const origin = shooter
+      ? { ...shooter.position }
+      : {
+          x: p.state.position.x - sinY * 520,
+          y: p.state.position.y - cosY * 520,
+          z: p.state.position.z + 15,
+        };
+    this.missiles.launchEnemyTwinSalvo(origin, p.state.position, playerId);
+    this.events.push({
+      type: 'missileLaunched',
+      ownerId: NO_ID,
+      enemy: true,
+      position: origin,
+    });
   }
 
   // ───────────────────────────── snapshots ─────────────────────────────

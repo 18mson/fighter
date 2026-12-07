@@ -31,6 +31,9 @@ export interface HudState {
   bestScore: number;
   ejectionPhase: EjectionPhase;
   lockProgress: number;
+  missileCooldown: number;
+  cannonEnergy: number;
+  cannonOverheated: boolean;
   incoming: IncomingMissileStatus;
   evadeFeedback: EvadeFeedback;
   evadeReady: boolean;

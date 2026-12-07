@@ -43,6 +43,9 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({ onAction }) => {
     score,
     ejectionPhase,
     lockProgress,
+    missileCooldown,
+    cannonEnergy,
+    cannonOverheated,
     incoming,
     evadeFeedback,
     evadeReady,
@@ -65,6 +68,11 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({ onAction }) => {
 
   const bstSegsTotal = 6;
   const bstFilled = Math.round(Math.max(0, Math.min(1, aircraft.boost)) * bstSegsTotal);
+
+  const lsrSegsTotal = 6;
+  const lsrFilled = Math.round(Math.max(0, Math.min(1, cannonEnergy)) * lsrSegsTotal);
+  const lsrPct = Math.round(Math.max(0, Math.min(1, cannonEnergy)) * 100);
+  const lsrClass = cannonOverheated ? 'crit' : cannonEnergy <= 0.3 ? 'warn' : 'on';
 
   const isCockpit = cameraMode === 'cockpit' && ejectionPhase === 'idle';
 
@@ -124,6 +132,12 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({ onAction }) => {
       missileBanner = (
         <div className="absolute top-[24%] left-1/2 -translate-x-1/2 -translate-y-1/2 whitespace-nowrap font-bold tracking-widest px-3.5 py-1.5 bg-amber-950/90 border border-amber-400 text-amber-200 text-[11px]">
           MISSILE INBOUND ({incoming.count}) // ~{dist}M
+        </div>
+      );
+    } else if (lockProgress >= 1) {
+      missileBanner = (
+        <div className="absolute top-[24%] left-1/2 -translate-x-1/2 -translate-y-1/2 whitespace-nowrap font-bold tracking-[0.12em] px-4 py-1.5 bg-emerald-950/90 border-2 border-emerald-400 text-emerald-200 text-xs">
+          TARGET LOCKED! PRESS [F] TO LAUNCH
         </div>
       );
     } else if (lockProgress > 0.05) {
@@ -228,6 +242,21 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({ onAction }) => {
                 ))}
               </span>
             </span>
+            <span>
+              <span className="hud-label">{cannonOverheated ? 'OVERHEAT' : 'LSR'}</span>{' '}
+              <span className="hud-segs">
+                {Array.from({ length: lsrSegsTotal }, (_, i) => (
+                  <span key={i} className={`hud-seg ${i < lsrFilled ? lsrClass : ''}`} />
+                ))}
+              </span>
+              {cannonOverheated && <span className="hud-value text-red-400 ml-1">{lsrPct}%</span>}
+            </span>
+            <span>
+              <span className="hud-label">[F] MSL</span>{' '}
+              <span className={`hud-value${lockProgress >= 1 ? ' hud-accent' : ''}`}>
+                {missileCooldown > 0 ? `${Math.ceil(missileCooldown)}s` : lockProgress >= 1 ? 'LOCK' : 'RDY'}
+              </span>
+            </span>
             {(empUnlocked || repairUnlocked) && (
               <span>
                 {empUnlocked && (
@@ -253,9 +282,9 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({ onAction }) => {
           </div>
 
           <div className="hud-corner hud-bottom-right">
-            <span className="hud-label">WASD</span> FLY &nbsp; <span className="hud-label">SPC</span> FIRE &nbsp;{' '}
-            <span className="hud-label">Z</span> REAR &nbsp; <span className="hud-label">X</span> EVADE &nbsp;{' '}
-            <span className="hud-label">C/T/P</span>
+            <span className="hud-label">WASD</span> FLY &nbsp; <span className="hud-label">SPC</span> LASER &nbsp;{' '}
+            <span className="hud-label">F</span> MSL &nbsp; <span className="hud-label">Z</span> REAR &nbsp;{' '}
+            <span className="hud-label">X</span> EVADE &nbsp; <span className="hud-label">C/T/P</span>
             {debugEnabled ? ' / F1 INTEL' : ''}
           </div>
         </>

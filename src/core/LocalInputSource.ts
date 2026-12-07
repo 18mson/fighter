@@ -32,9 +32,12 @@ export function readLocalIntent(input: InputManager): InputIntent {
     input.isDown('ShiftLeft') || input.isDown('ShiftRight') || input.isVirtualDown('boost');
   intent.brake = input.isDown('KeyB') || input.isVirtualDown('brake');
   intent.fireCannon = input.isDown('Space') || input.isVirtualDown('fire');
+  intent.fireMissile =
+    input.wasJustPressed('KeyF') ||
+    input.wasJustPressed('KeyR') ||
+    input.wasVirtualPressed('missile');
   intent.evade =
     input.wasJustPressed('KeyX') ||
-    input.wasJustPressed('KeyF') ||
     input.wasVirtualPressed('evade');
   intent.rearMissile = input.wasJustPressed('KeyZ') || input.wasVirtualPressed('rear');
   intent.emp = input.wasJustPressed('KeyQ') || input.wasVirtualPressed('emp');

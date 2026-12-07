@@ -6,7 +6,7 @@ export const DebugPanel: React.FC = () => {
   const snap = useGameStore((s) => s.debugSnapshot);
 
   if (!visible || !snap) {
-    return <div id="debug-overlay" className="hidden" />;
+    return null;
   }
 
   const {
