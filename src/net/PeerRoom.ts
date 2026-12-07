@@ -16,9 +16,9 @@ export const defaultPeerFactory: PeerFactory = (id, options) =>
   (id ? new Peer(id, options) : new Peer(options)) as unknown as PeerLike;
 
 const ROOM_PREFIX = 'fighter-';
-const CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'; // no 0/O/1/I/L
+const CODE_ALPHABET = '0123456789'; // numeric so the ops-deck keypad can enter any code
 
-export function randomRoomCode(length = 5): string {
+export function randomRoomCode(length = 6): string {
   let out = '';
   for (let i = 0; i < length; i++) out += CODE_ALPHABET[Math.floor(Math.random() * CODE_ALPHABET.length)];
   return out;

@@ -8,6 +8,7 @@ import { OnlineHostDriver } from './net/OnlineHostDriver';
 import { joinRoom } from './net/PeerRoom';
 import { GAME_MODES, type PvpRules } from './sim/GameMode';
 import { createBanner, showOnlineMenu } from './ui/OnlineMenu';
+import { showTestPage } from './ui/TestPage';
 import './style.css';
 
 const canvas = document.getElementById('game-canvas') as HTMLCanvasElement | null;
@@ -107,6 +108,11 @@ const joinParam = params.get('join');
 window.addEventListener('pagehide', () => game?.destroy());
 
 void (async () => {
+  const path = window.location.pathname.replace(/\/+$/, '') || '/';
+  if (path === '/test') {
+    showTestPage();
+    return;
+  }
   if (hostParam === 'coop' || hostParam === 'pvp') {
     lobbyNote = await initLobby();
     startHost(hostParam, 'Host');

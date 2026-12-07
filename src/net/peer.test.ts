@@ -80,7 +80,7 @@ describe('Rooms', () => {
       return base(id, o);
     };
     const room = await createHostRoom({ iceServers: [], peerFactory: factory }, { onClient: () => {}, onError: () => {} });
-    expect(room.code).toMatch(/^[A-Z2-9]{5}$/);
+    expect(room.code).toMatch(/^[0-9]{6}$/);
     expect(attempts).toBe(3);
   });
 
