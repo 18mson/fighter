@@ -3,7 +3,7 @@ export type QualityPreset = 'low' | 'medium' | 'high';
 export const QUALITY_HEIGHTS: Record<QualityPreset, number> = {
   low: 180,
   medium: 216,
-  high: 270,
+  high: 320,
 };
 
 export const QUALITY_VIEW_DISTANCE: Record<QualityPreset, number> = {

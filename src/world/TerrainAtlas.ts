@@ -205,7 +205,7 @@ export class TerrainAtlas {
     const biome = macroBiome(mx, my, this.seed);
 
     const primaryRoll = hash2D(mx, my, this.seed + 17);
-    if (isOrigin || primaryRoll > 0.2) {
+    if (isOrigin || primaryRoll > 0.55) {
       const cx = isOrigin ? 40 : mx * MACRO_SIZE + (hash2D(mx, my, this.seed + 31) - 0.5) * 380;
       const cy = isOrigin ? 180 : my * MACRO_SIZE + (hash2D(mx, my, this.seed + 53) - 0.5) * 380;
       const radius = isOrigin ? 360 : 210 + hash2D(mx, my, this.seed + 79) * 195;
@@ -232,7 +232,7 @@ export class TerrainAtlas {
 
     // Companion islet / reef (like overhead islet or channel archipelago)
     const isletRoll = hash2D(mx, my, this.seed + 251);
-    if (isOrigin || isletRoll > 0.42) {
+    if (isOrigin || isletRoll > 0.72) {
       const ang = isOrigin ? -2.2 : hash2D(mx, my, this.seed + 277) * Math.PI * 2;
       const dist = isOrigin ? 420 : 240 + hash2D(mx, my, this.seed + 313) * 190;
       const ix = (isOrigin ? 0 : mx * MACRO_SIZE) + Math.cos(ang) * dist;

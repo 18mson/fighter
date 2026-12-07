@@ -238,7 +238,7 @@ export const App: React.FC = () => {
         <canvas ref={canvasRef} id="game-canvas" />
         <HudOverlay onAction={handleHudAction} />
         <MobileControls input={activeInput} />
-        <DebugPanel />
+        <DebugPanel onSkipLevel={() => gameRef.current?.debugSkipLevel()} />
         <BuffModal />
         <GameOverModal
           onRetry={() => (gameRef.current ? gameRef.current.retryRun() : startOffline())}

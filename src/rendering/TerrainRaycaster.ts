@@ -104,6 +104,9 @@ export class TerrainRaycaster {
   private readonly shadowMask = new Uint8Array(SHADOW_GRID_RES * SHADOW_GRID_RES);
   private shadowOriginX = 0;
   private shadowOriginY = 0;
+  private shadowCenterX = 1e9;
+  private shadowCenterY = 1e9;
+  private shadowRebuildCounter = 0;
   private shadowAny = false;
   private readonly sparkleList = new Int32Array(SPARKLE_DASH_CAP);
 
@@ -121,6 +124,8 @@ export class TerrainRaycaster {
     sunY: number,
     sunZ: number
   ): void {
+    this.shadowCenterX = centerX;
+    this.shadowCenterY = centerY;
     this.shadowOriginX = Math.floor(centerX * INV_SHADOW_CELL) * SHADOW_CELL_SIZE - SHADOW_HALF_SPAN;
     this.shadowOriginY = Math.floor(centerY * INV_SHADOW_CELL) * SHADOW_CELL_SIZE - SHADOW_HALF_SPAN;
     this.shadowMask.fill(0);
@@ -212,7 +217,13 @@ export class TerrainRaycaster {
     );
     const { originTX, originTY, dim, tiles } = windowGrid;
 
-    this.buildCloudShadowMask(camera.position.x, camera.position.y, clouds, sunX, sunY, sunZ);
+    if (
+      this.shadowRebuildCounter++ % 3 === 0 ||
+      Math.abs(camera.position.x - this.shadowCenterX) > 64 ||
+      Math.abs(camera.position.y - this.shadowCenterY) > 64
+    ) {
+      this.buildCloudShadowMask(camera.position.x, camera.position.y, clouds, sunX, sunY, sunZ);
+    }
     const shadowMask = this.shadowMask;
     const shadowOrigX = this.shadowOriginX;
     const shadowOrigY = this.shadowOriginY;
@@ -397,7 +408,7 @@ export class TerrainRaycaster {
               ((by < 0 ? 0 : by > 7 ? 7 : by) << 3) |
               (bx < 0 ? 0 : bx > 7 ? 7 : bx);
 
-            const step = t < 220 ? 5.0 : t < 950 ? t * 0.022 : t < 2500 ? t * 0.025 : 64;
+            const step = t < 200 ? 6.0 : t < 900 ? t * 0.03 : t < 2400 ? t * 0.04 : 96;
 
             if (wz > tile!.blockMaxH[bIdx] + 0.5) {
               const nextT = t + (step > 24 ? step : 24);
@@ -417,7 +428,7 @@ export class TerrainRaycaster {
               if (wz <= h) {
                 let lo = tPrev;
                 let hi = t;
-                for (let b = 0; b < 4; b++) {
+                for (let b = 0; b < 3; b++) {
                   const mid = (lo + hi) * 0.5;
                   const mh = sampleWorldHeightFast(
                     tiles,
@@ -457,7 +468,7 @@ export class TerrainRaycaster {
             if (hWater > 0.02) {
               let lo = Math.max(tMin, tLastValid - 28);
               let hi = tWater;
-              for (let b = 0; b < 5; b++) {
+              for (let b = 0; b < 3; b++) {
                 const mid = (lo + hi) * 0.5;
                 const mh = sampleWorldHeightFast(
                   tiles,

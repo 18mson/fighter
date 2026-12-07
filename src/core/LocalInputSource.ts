@@ -40,14 +40,28 @@ export function readLocalIntent(input: InputManager): InputIntent {
   intent.fireMissile =
     input.wasJustPressed('KeyF') ||
     input.wasJustPressed('KeyR') ||
+    input.wasJustPressed('KeyI') ||
     input.wasVirtualPressed('missile') ||
     gp.fireMissile;
   intent.evade =
     input.wasJustPressed('KeyX') ||
+    input.wasJustPressed('KeyM') ||
     input.wasVirtualPressed('evade') ||
     gp.evade;
-  intent.rearMissile = input.wasJustPressed('KeyZ') || input.wasVirtualPressed('rear') || gp.rearMissile;
-  intent.emp = input.wasJustPressed('KeyQ') || input.wasVirtualPressed('emp') || gp.emp;
-  intent.repair = input.wasJustPressed('KeyE') || input.wasVirtualPressed('repair') || gp.repair;
+  intent.rearMissile =
+    input.wasJustPressed('KeyZ') ||
+    input.wasJustPressed('KeyL') ||
+    input.wasVirtualPressed('rear') ||
+    gp.rearMissile;
+  intent.emp =
+    input.wasJustPressed('KeyQ') ||
+    input.wasJustPressed('KeyJ') ||
+    input.wasVirtualPressed('emp') ||
+    gp.emp;
+  intent.repair =
+    input.wasJustPressed('KeyE') ||
+    input.wasJustPressed('KeyK') ||
+    input.wasVirtualPressed('repair') ||
+    gp.repair;
   return intent;
 }

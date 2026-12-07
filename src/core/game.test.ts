@@ -745,7 +745,7 @@ describe('TerrainAtlas & TerrainRaycaster (G2-G3)', () => {
     }
 
     expect(GAME_CONFIG.INTERNAL_WIDTH).toBe(384);
-    expect(QUALITY_HEIGHTS).toEqual({ low: 180, medium: 216, high: 270 });
+    expect(QUALITY_HEIGHTS).toEqual({ low: 180, medium: 216, high: 320 });
     expect(QUALITY_VIEW_DISTANCE.high).toBeGreaterThan(QUALITY_VIEW_DISTANCE.low);
   });
 });

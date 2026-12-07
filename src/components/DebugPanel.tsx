@@ -1,7 +1,11 @@
 import React from 'react';
 import { useGameStore } from '../store/gameStore';
 
-export const DebugPanel: React.FC = () => {
+interface DebugPanelProps {
+  onSkipLevel?: () => void;
+}
+
+export const DebugPanel: React.FC<DebugPanelProps> = ({ onSkipLevel }) => {
   const visible = useGameStore((s) => s.debugVisible);
   const snap = useGameStore((s) => s.debugSnapshot);
 
@@ -34,5 +38,20 @@ export const DebugPanel: React.FC = () => {
     `[G] Grid: ${showGrid ? 'ON' : 'OFF'} | [V] Slice: ${showSliceDebug ? 'ON' : 'OFF'} | [P] Quality` +
     (net ? `\nNET: ${net}` : '');
 
-  return <div id="debug-overlay">{text}</div>;
+  return (
+    <div id="debug-overlay">
+      <div>{text}</div>
+      {onSkipLevel && (
+        <div className="mt-1.5 pointer-events-auto">
+          <button
+            type="button"
+            className="px-2 py-0.5 text-[10px] font-bold tracking-wider bg-amber-500/25 hover:bg-amber-500/45 border border-amber-400 text-amber-200 cursor-pointer"
+            onClick={onSkipLevel}
+          >
+            SKIP LEVEL →
+          </button>
+        </div>
+      )}
+    </div>
+  );
 };

@@ -730,6 +730,21 @@ body.touch-mode .hud-btn {
   }
 }
 
+@media (max-width: 768px) {
+  .hud-bottom-left,
+  .hud-bottom-right {
+    display: none;
+  }
+  .hud-btn {
+    padding: 4px 6px;
+    min-width: 28px;
+    min-height: 28px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+}
+
 @media (max-width: 440px) {
   .touch-stick-zone {
     width: 138px;

@@ -12,6 +12,7 @@ import { OfflineDriver, type MatchDriver } from './MatchDriver';
 import { PracticeDirector } from './PracticeDirector';
 import { readLocalIntent } from './LocalInputSource';
 import { parseQueryHarness, type QueryHarnessParams } from './QueryHarness';
+import { useGameStore } from '../store/gameStore';
 import { usePracticeStore } from '../store/practiceStore';
 
 export interface GameOptions {
@@ -144,6 +145,15 @@ export class Game {
   retryRun(): void {
     this.sim.retryRun(this.localPlayerId);
     this.presenter.attachLocalCinematic();
+  }
+
+  debugSkipLevel(): void {
+    const offer = this.sim.debugSkipLevel(this.localPlayerId);
+    if (offer) {
+      useGameStore.getState().openBuffModal(offer.level, offer.cards, (chosenId) => {
+        this.driver.chooseBuff(chosenId);
+      });
+    }
   }
 
   destroy(): void {

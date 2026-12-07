@@ -166,4 +166,41 @@ describe('BossController & Boss levels (G7-G8)', () => {
     );
     expect(dir.phase).toBe('run_complete');
   });
+
+  it('Carrier (L7) preserves id and HP when drifting > 2200m and debugSkipLevel advances cleanly', () => {
+    const sim = new Simulation({ seed: 105, mode: GAME_MODES.single, terrain: FLAT });
+    const p = sim.addPlayer('Ace');
+    const dir = sim.levelDirector!;
+    dir.startLevel(7);
+    const intents = new Map([[p.id, createNeutralIntent()]]);
+    for (let i = 0; i < Math.ceil((BRIEFING_DURATION + BOSS_INTRO_DURATION) / DT) + 5; i++) {
+      sim.step(DT, intents);
+    }
+    expect(dir.phase).toBe('boss');
+    const carrierSt = sim.boss.getState()!;
+    const carrierEnemy = sim.enemies.getEnemyById(carrierSt.enemyId)!;
+    const origId = carrierEnemy.id;
+
+    // Damage Carrier to 750 HP, then move player 3000m away to trigger re-centering
+    sim.enemies.damageEnemy(origId, 250, 'cannon');
+    sim.boss.onDamaged(carrierEnemy.health ?? 0);
+    expect(carrierEnemy.health).toBe(750);
+
+    p.state.position.x += 3000;
+    sim.step(DT, intents);
+
+    expect(carrierEnemy.id).toBe(origId);
+    expect(carrierEnemy.health).toBe(750);
+    expect(sim.boss.getState()!.health).toBe(750);
+
+    // debugSkipLevel opens buff_pick, then choosing a buff advances to level 8 briefing
+    const offer = sim.debugSkipLevel(p.id);
+    expect(offer).not.toBeNull();
+    expect(dir.phase).toBe('buff_pick');
+    expect(p.pendingBuffs).not.toBeNull();
+    expect(sim.boss.getState()).toBeNull();
+    expect(sim.chooseBuff(p.id, offer!.cards[0].id)).toBe(true);
+    expect(dir.level).toBe(8);
+    expect(dir.phase).toBe('briefing');
+  });
 });

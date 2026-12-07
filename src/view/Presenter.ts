@@ -158,14 +158,14 @@ export class Presenter {
   // ───────────────────────────── UI keys (never touch the simulation) ─────────────────────────────
 
   handleUiKeys(input: InputManager): void {
-    if (input.wasJustPressed('KeyC')) this.camera.cycleMode();
+    if (input.wasJustPressed('KeyV')) this.camera.cycleMode();
     const debugEnabled = this.deps.debugEnabled ?? import.meta.env.DEV;
     if (debugEnabled && (input.wasJustPressed('F1') || input.wasJustPressed('Backquote'))) {
       useGameStore.getState().toggleDebug();
     }
     if (debugEnabled && input.wasJustPressed('KeyG')) this.showGrid = !this.showGrid;
-    if (debugEnabled && input.wasJustPressed('KeyV')) this.showSliceDebug = !this.showSliceDebug;
-    if (input.wasJustPressed('KeyM')) input.toggleMouseSteer();
+    if (debugEnabled && input.wasJustPressed('KeyC')) this.showSliceDebug = !this.showSliceDebug;
+    if (input.wasJustPressed('KeyU')) input.toggleMouseSteer();
     if (input.wasJustPressed('KeyN')) {
       this.settings.muted = this.sound.toggleMute();
       saveSettings(this.settings);

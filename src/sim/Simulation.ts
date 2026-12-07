@@ -1,5 +1,5 @@
 import { SeededRandom } from '../core/Random';
-import { type BuffId } from '../core/RoguelikeManager';
+import { type BuffDefinition, type BuffId } from '../core/RoguelikeManager';
 import { triggerBarrelRoll } from '../entities/AircraftPhysics';
 import { EnemyManager, type EnemyTarget } from '../entities/EnemyManager';
 import { MissileSystem } from '../entities/MissileSystem';
@@ -29,7 +29,7 @@ export interface SimulationOptions {
   enemyCount?: number;
 }
 
-const ENEMY_CANNON_HIT_RADIUS_SQ = 28 * 28;
+const ENEMY_CANNON_HIT_RADIUS = 28;
 const ENEMY_CANNON_DAMAGE = 20;
 const PLAYER_CANNON_HIT_RADIUS_SQ = 20 * 20;
 const CANNON_ENERGY_COST = 0.085;
@@ -661,12 +661,14 @@ export class Simulation {
     const bolts = this.projectiles.getActiveProjectiles();
     for (const e of this.enemies.getEnemies()) {
       if (!e.alive) continue;
+      const hitR = ENEMY_CANNON_HIT_RADIUS * (e.renderScaleMul ?? 1);
+      const hitRadiusSq = hitR * hitR;
       for (const b of bolts) {
         if (!b.active || b.ownerTeam < 0) continue;
         const dx = b.position.x - e.position.x;
         const dy = b.position.y - e.position.y;
         const dz = b.position.z - e.position.z;
-        if (dx * dx + dy * dy + dz * dz <= ENEMY_CANNON_HIT_RADIUS_SQ) {
+        if (dx * dx + dy * dy + dz * dz <= hitRadiusSq) {
           b.active = false;
           if (e.isBoss && this.boss.isInvulnerable()) {
             this.events.push({ type: 'spark', position: { ...b.position }, count: 4 });
@@ -1052,6 +1054,26 @@ export class Simulation {
       position: { ...p.state.position },
       yaw: p.state.yaw,
     });
+  }
+
+  /** Debug helper: clears current combat and opens the buff pick offer for the current level. */
+  debugSkipLevel(playerId: PlayerId): {
+    level: number;
+    cards: [BuffDefinition, BuffDefinition, BuffDefinition];
+  } | null {
+    const p = this.players.get(playerId);
+    if (!p || !this.levelDirector) return null;
+    this.enemies.clearAllEnemies();
+    this.missiles.clearAllIncomingEnemyMissiles(p.id);
+    this.lasers.clearAll();
+    this.boss.clear();
+    this.levelDirector.phase = 'buff_pick';
+    this.levelDirector.phaseTimer = 0;
+    const cards = p.progression.drawThreeBuffs(
+      this.seed + p.score + this.levelDirector.level * 31
+    );
+    p.pendingBuffs = cards;
+    return { level: this.levelDirector.level, cards };
   }
 
   /** Debug/test helper: start the rescue sequence without a crash (no score or progress loss). */

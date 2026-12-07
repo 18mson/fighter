@@ -434,7 +434,16 @@ export class EnemyManager {
 
       // Re-center if drifted too far from player
       if (distToPlayer > 2200) {
-        this.respawnNear(e, playerPos);
+        if (e.isBoss) {
+          const angle = this.rng.next() * Math.PI * 2;
+          const dist = 1000;
+          e.position.x = playerPos.x + Math.cos(angle) * dist;
+          e.position.y = playerPos.y + Math.sin(angle) * dist;
+          e.position.z = Math.max(120, Math.min(220, playerPos.z + 20));
+          e.yaw = wrapAngle(Math.atan2(playerPos.x - e.position.x, playerPos.y - e.position.y));
+        } else {
+          this.respawnNear(e, playerPos);
+        }
         continue;
       }
 
