@@ -126,6 +126,7 @@ export interface EnemyAircraft {
   protectedByEscort?: boolean;
   bossEscort?: boolean;
   renderScaleMul?: number;
+  hitScaleMul?: number;
   bossPose?: {
     aimTimer: number;
     missilePodTimer: number;
@@ -376,6 +377,7 @@ export class EnemyManager {
       isBoss: true,
       bossId: def.id,
       renderScaleMul: def.scale,
+      hitScaleMul: def.hitScale,
     };
     this.enemies.push(boss);
     this.targetCount = this.enemies.length;

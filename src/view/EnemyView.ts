@@ -3,6 +3,9 @@ import { SpriteStackRenderer } from '../engine/SpriteStack';
 import type { EnemyAircraft } from '../entities/EnemyManager';
 import { IronManRig, type IronManPose } from '../entities/IronManRig';
 import { createAircraftSpriteAtlas } from '../sprites/AircraftSprite';
+import { createCarrierSpriteAtlas } from '../sprites/CarrierSprite';
+import { CARRIER_GRID } from '../sprites/CarrierModel';
+import { BOSS_DEFS } from '../sim/boss/BossDefs';
 import {
   AEGIS_PALETTE,
   BOSS_PALETTE,
@@ -16,6 +19,65 @@ import type { EnemyKindId } from '../sim/enemies/EnemyKinds';
 import type { CameraState, RenderableItem } from '../types';
 import { wrapAngle } from '../utils/MathUtils';
 
+type ShieldPoint = readonly [number, number];
+
+function drawShieldFacet(
+  ctx: CanvasRenderingContext2D,
+  points: readonly ShieldPoint[],
+  fill: string,
+  snap: (value: number) => number
+): void {
+  ctx.fillStyle = fill;
+  ctx.beginPath();
+  ctx.moveTo(snap(points[0][0]), snap(points[0][1]));
+  for (let i = 1; i < points.length; i++) ctx.lineTo(snap(points[i][0]), snap(points[i][1]));
+  ctx.closePath();
+  ctx.fill();
+}
+
+/** Faceted, translucent pixel shell sized from the Carrier's actual voxel footprint. */
+function drawCarrierShield(
+  ctx: CanvasRenderingContext2D,
+  centerX: number,
+  centerY: number,
+  radiusX: number,
+  radiusY: number
+): void {
+  const q = (v: number): number => Math.round(v / 2) * 2;
+  const p = (x: number, y: number): ShieldPoint => [centerX + x * radiusX, centerY + y * radiusY];
+  const outline = [
+    p(0, -1), p(0.42, -0.88), p(0.78, -0.72), p(1, -0.28), p(1, 0.24),
+    p(0.74, 0.72), p(0.28, 0.94), p(0, 1), p(-0.28, 0.94), p(-0.74, 0.72),
+    p(-1, 0.24), p(-1, -0.28), p(-0.78, -0.72), p(-0.42, -0.88),
+  ];
+
+  ctx.save();
+  drawShieldFacet(ctx, outline, 'rgba(14, 165, 233, 0.12)', q);
+  drawShieldFacet(ctx, [p(-0.78, -0.72), p(-0.42, -0.88), p(0, -1), p(0, 0.03), p(-0.48, -0.16)], 'rgba(125, 211, 252, 0.18)', q);
+  drawShieldFacet(ctx, [p(0, -1), p(0.42, -0.88), p(0.78, -0.72), p(0.48, -0.16), p(0, 0.03)], 'rgba(56, 189, 248, 0.16)', q);
+  drawShieldFacet(ctx, [p(-1, -0.28), p(-0.78, -0.72), p(-0.48, -0.16), p(-0.62, 0.72), p(-1, 0.24)], 'rgba(2, 132, 199, 0.17)', q);
+  drawShieldFacet(ctx, [p(0.78, -0.72), p(1, -0.28), p(1, 0.24), p(0.74, 0.72), p(0.48, -0.16)], 'rgba(14, 116, 178, 0.2)', q);
+  drawShieldFacet(ctx, [p(-0.62, 0.72), p(-0.48, -0.16), p(0, 0.03), p(0, 1), p(-0.28, 0.94)], 'rgba(56, 189, 248, 0.1)', q);
+  drawShieldFacet(ctx, [p(0.48, -0.16), p(0.74, 0.72), p(0.28, 0.94), p(0, 1), p(0, 0.03)], 'rgba(7, 89, 133, 0.18)', q);
+
+  // Sparse square glints give the shell a voxel surface without drawing a continuous outline.
+  const pixels: readonly [number, number, number, string][] = [
+    [-0.58, -0.5, 4, 'rgba(186, 230, 253, 0.55)'],
+    [-0.2, -0.66, 3, 'rgba(125, 211, 252, 0.48)'],
+    [0.28, -0.56, 4, 'rgba(186, 230, 253, 0.42)'],
+    [0.68, -0.28, 3, 'rgba(56, 189, 248, 0.52)'],
+    [-0.78, 0.14, 3, 'rgba(125, 211, 252, 0.42)'],
+    [0.78, 0.38, 4, 'rgba(125, 211, 252, 0.45)'],
+    [-0.42, 0.58, 3, 'rgba(56, 189, 248, 0.42)'],
+    [0.22, 0.68, 4, 'rgba(186, 230, 253, 0.4)'],
+  ];
+  for (const [x, y, size, color] of pixels) {
+    ctx.fillStyle = color;
+    ctx.fillRect(q(centerX + x * radiusX), q(centerY + y * radiusY), size, size);
+  }
+  ctx.restore();
+}
+
 /** Draws enemy aircraft from sim data. Holds the sprite atlases (needs a DOM canvas). */
 export class EnemyView {
   private readonly spriteRenderer: SpriteStackRenderer;
@@ -25,6 +87,15 @@ export class EnemyView {
   private lastIronManVolley = 0;
   private lastIronManTime = -1;
   private readonly kindRenderers = new Map<EnemyKindId, SpriteStackRenderer>();
+  private carrierRenderer: SpriteStackRenderer | null = null;
+
+  private getCarrierRenderer(): SpriteStackRenderer {
+    if (!this.carrierRenderer) {
+      const atlas = createCarrierSpriteAtlas();
+      this.carrierRenderer = new SpriteStackRenderer(atlas.canvas, atlas.stack, { bufSize: 512 });
+    }
+    return this.carrierRenderer;
+  }
 
   constructor() {
     const atlas = createAircraftSpriteAtlas(ENEMY_PALETTE, 'enemy-v1');
@@ -72,7 +143,9 @@ export class EnemyView {
       }
 
       const relativeYaw = wrapAngle(e.yaw - camera.yaw);
-      const renderScale = proj.scale * (e.renderScaleMul ?? 1.0);
+      const isCarrier = Boolean(e.isBoss && e.bossId === 'carrier');
+      const scaleMul = e.renderScaleMul ?? (isCarrier ? BOSS_DEFS.carrier.scale : 1.0);
+      const renderScale = isCarrier ? Math.min(proj.scale * scaleMul, 12) : proj.scale * scaleMul;
       const isIronMan = Boolean(e.isBoss && e.bossId === 'final');
       if (isIronMan) {
         const dt =
@@ -103,7 +176,9 @@ export class EnemyView {
         const armor = Math.min(2, Math.max(0, (bp?.phase ?? 1) - 1)) as 0 | 1 | 2;
         this.ironManRig.update(dt, { aimPitch: bp?.aimPitch ?? 0, armor });
       }
-      const renderer = e.isBoss
+      const renderer = isCarrier
+        ? this.getCarrierRenderer()
+        : e.isBoss
         ? this.bossRenderer
         : (e.kind ? this.kindRenderers.get(e.kind) : undefined) ?? this.spriteRenderer;
       const maxHp = e.maxHealth ?? 100;
@@ -134,11 +209,22 @@ export class EnemyView {
               aircraftPitch: e.pitch,
               aircraftRoll: e.roll,
               cameraRoll: camera.roll,
-              flameLevel: 1,
+              flameLevel: isCarrier ? 0 : 1,
               flameTime: timeSec + i * 0.37,
             });
           }
-          if ((e.kind === 'warder' && (e.shield ?? 0) > 0) || e.protectedByEscort) {
+          if (isCarrier && e.protectedByEscort) {
+            const pixelsPerVoxel = (renderScale * 32) / CARRIER_GRID.W;
+            const spanPx = CARRIER_GRID.SPAN * pixelsPerVoxel;
+            const lengthPx = CARRIER_GRID.LEN * pixelsPerVoxel;
+            const yawCos = Math.abs(Math.cos(relativeYaw));
+            const yawSin = Math.abs(Math.sin(relativeYaw));
+            const projectedWidth = spanPx * yawCos + lengthPx * yawSin;
+            const projectedDepth = spanPx * yawSin + lengthPx * yawCos;
+            const radiusX = Math.max(6, Math.max(spanPx, projectedWidth) * 0.58);
+            const radiusY = Math.max(6, projectedDepth * 0.55, spanPx * 0.42);
+            drawCarrierShield(ctx, proj.screenX, proj.screenY, radiusX, radiusY);
+          } else if (e.kind === 'warder' && (e.shield ?? 0) > 0) {
             const radiusX = Math.max(9, 14 * renderScale);
             const radiusY = Math.max(6, 9 * renderScale);
             ctx.save();

@@ -714,7 +714,7 @@ export class Simulation {
     const bolts = this.projectiles.getActiveProjectiles();
     for (const e of this.enemies.getEnemies()) {
       if (!e.alive) continue;
-      const hitR = ENEMY_CANNON_HIT_RADIUS * (e.renderScaleMul ?? 1);
+      const hitR = ENEMY_CANNON_HIT_RADIUS * (e.hitScaleMul ?? e.renderScaleMul ?? 1);
       const hitRadiusSq = hitR * hitR;
       for (const b of bolts) {
         if (!b.active || b.ownerTeam < 0) continue;

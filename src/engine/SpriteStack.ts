@@ -29,8 +29,8 @@ export interface SpriteStackRenderParams {
 
 const SHADES = 10;
 const BUCKETS = 96;
-const BUF_SIZE = 256;
-const BUF_HALF = BUF_SIZE >> 1;
+const DEFAULT_BUF_SIZE = 256;
+export const EMISSIVE_ALPHA = 250;
 const OUTLINE_ABGR = packAbgr(10, 15, 28, 255) >>> 0;
 const SHADOW_ABGR = packAbgr(8, 16, 32, 230) >>> 0;
 
@@ -85,8 +85,16 @@ export class SpriteStackRenderer {
   private shadowPx!: Uint32Array;
 
   private readonly flameWork: FlameVoxel[] = [];
+  private readonly bufSize: number;
+  private readonly bufHalf: number;
 
-  constructor(atlas: HTMLCanvasElement, private readonly data: SpriteStackData) {
+  constructor(
+    atlas: HTMLCanvasElement,
+    private readonly data: SpriteStackData,
+    opts: { bufSize?: number } = {}
+  ) {
+    this.bufSize = opts.bufSize ?? DEFAULT_BUF_SIZE;
+    this.bufHalf = this.bufSize >> 1;
     const W = data.sliceWidth;
     const H = data.sliceHeight;
     const NZ = data.slices.length;
@@ -99,6 +107,7 @@ export class SpriteStackRenderer {
 
     const pal = new Map<number, number>();
     const rgb: number[] = [];
+    const emis: boolean[] = [];
     const vox: number[][] = [];
     let zSum = 0;
 
@@ -136,10 +145,12 @@ export class SpriteStackRenderer {
           const l = Math.hypot(ax, ay, az) || 1;
           const aoVal = Math.max(0.62, 1 - Math.max(0, occ - 12) * 0.032);
           const i = idx(x, y, z);
-          const key = (px[i] << 16) | (px[i + 1] << 8) | px[i + 2];
+          const emissive = px[i + 3] < 255;
+          const key = (px[i] << 16) | (px[i + 1] << 8) | px[i + 2] | (emissive ? 0x1000000 : 0);
           if (!pal.has(key)) {
             pal.set(key, rgb.length / 3);
             rgb.push(px[i], px[i + 1], px[i + 2]);
+            emis.push(emissive);
           }
           vox.push([x, y, z, ax / l, -ay / l, az / l, pal.get(key)!, aoVal]);
           zSum += z;
@@ -175,8 +186,8 @@ export class SpriteStackRenderer {
     this.stylesAbgr = new Uint32Array(numCols * SHADES);
     for (let c = 0; c < numCols; c++) {
       for (let s = 0; s < SHADES; s++) {
-        const f = 0.42 + s * 0.08;
-        const w = s >= 8 ? (s - 7) * 0.12 : 0;
+        const f = 0.42 + (emis[c] ? 7 : s) * 0.08;
+        const w = !emis[c] && s >= 8 ? (s - 7) * 0.12 : 0;
         const m = (v: number) => Math.min(255, Math.round(v * f + (255 - v * f) * w));
         this.stylesAbgr[c * SHADES + s] =
           packAbgr(m(rgb[c * 3]), m(rgb[c * 3 + 1]), m(rgb[c * 3 + 2])) >>> 0;
@@ -197,11 +208,11 @@ export class SpriteStackRenderer {
     if (!this.spriteCanvas) {
       if (typeof document === 'undefined') return false;
       this.spriteCanvas = document.createElement('canvas');
-      this.spriteCanvas.width = BUF_SIZE;
-      this.spriteCanvas.height = BUF_SIZE;
+      this.spriteCanvas.width = this.bufSize;
+      this.spriteCanvas.height = this.bufSize;
       this.spriteCtx = this.spriteCanvas.getContext('2d');
       if (!this.spriteCtx) return false;
-      this.spriteImg = this.spriteCtx.createImageData(BUF_SIZE, BUF_SIZE);
+      this.spriteImg = this.spriteCtx.createImageData(this.bufSize, this.bufSize);
       this.spritePx = new Uint32Array(this.spriteImg.data.buffer);
     }
     return this.spriteCtx !== null && this.spriteImg !== null;
@@ -310,8 +321,8 @@ export class SpriteStackRenderer {
 
       const ux = x3 * unit;
       const uy = -(z2 * ce + f3 * se) * unit;
-      this.sx[i] = BUF_HALF + ux * ca - uy * sa;
-      this.sy[i] = BUF_HALF + ux * sa + uy * ca;
+      this.sx[i] = this.bufHalf + ux * ca - uy * sa;
+      this.sy[i] = this.bufHalf + ux * sa + uy * ca;
       const dep = f3 * ce - z2 * se;
       this.dp[i] = dep;
       if (dep < dmin) dmin = dep;
@@ -333,8 +344,8 @@ export class SpriteStackRenderer {
 
     const s = Math.max(1, Math.round(unit + 0.45));
     const halfS = s * 0.5;
-    let minX = BUF_SIZE - 2;
-    let minY = BUF_SIZE - 2;
+    let minX = this.bufSize - 2;
+    let minY = this.bufSize - 2;
     let maxX = 1;
     let maxY = 1;
 
@@ -343,18 +354,18 @@ export class SpriteStackRenderer {
       const ry0 = Math.round(by - size * 0.5);
       const rx1 = rx0 + size - 1;
       const ry1 = ry0 + size - 1;
-      if (rx1 < 1 || ry1 < 1 || rx0 > BUF_SIZE - 2 || ry0 > BUF_SIZE - 2) return;
+      if (rx1 < 1 || ry1 < 1 || rx0 > this.bufSize - 2 || ry0 > this.bufSize - 2) return;
 
       const x0 = Math.max(1, rx0);
       const y0 = Math.max(1, ry0);
-      const x1 = Math.min(BUF_SIZE - 2, rx1);
-      const y1 = Math.min(BUF_SIZE - 2, ry1);
+      const x1 = Math.min(this.bufSize - 2, rx1);
+      const y1 = Math.min(this.bufSize - 2, ry1);
       if (x0 < minX) minX = x0;
       if (y0 < minY) minY = y0;
       if (x1 > maxX) maxX = x1;
       if (y1 > maxY) maxY = y1;
       for (let yy = y0; yy <= y1; yy++) {
-        const row = yy * BUF_SIZE;
+        const row = yy * this.bufSize;
         for (let xx = x0; xx <= x1; xx++) {
           px[row + xx] = abgr;
         }
@@ -380,8 +391,8 @@ export class SpriteStackRenderer {
       const f3 = -x1 * sy + f2 * cy;
       const ux = x3 * unit;
       const uy = -(z2 * ce + f3 * se) * unit;
-      const fsx = BUF_HALF + ux * ca - uy * sa;
-      const fsy = BUF_HALF + ux * sa + uy * ca;
+      const fsx = this.bufHalf + ux * ca - uy * sa;
+      const fsy = this.bufHalf + ux * sa + uy * ca;
       const dep = f3 * ce - z2 * se;
       if (dep > midDepth) {
         fBehind.push({ sx: fsx, sy: fsy, abgr: fv.abgr });
@@ -402,19 +413,19 @@ export class SpriteStackRenderer {
       const ry0 = Math.round(this.sy[i] - halfS);
       const rx1 = rx0 + s - 1;
       const ry1 = ry0 + s - 1;
-      if (rx1 < 1 || ry1 < 1 || rx0 > BUF_SIZE - 2 || ry0 > BUF_SIZE - 2) continue;
+      if (rx1 < 1 || ry1 < 1 || rx0 > this.bufSize - 2 || ry0 > this.bufSize - 2) continue;
 
       const abgr = this.stylesAbgr[this.ci[i] * SHADES + this.lit[i]];
       const x0 = Math.max(1, rx0);
       const y0 = Math.max(1, ry0);
-      const x1 = Math.min(BUF_SIZE - 2, rx1);
-      const y1 = Math.min(BUF_SIZE - 2, ry1);
+      const x1 = Math.min(this.bufSize - 2, rx1);
+      const y1 = Math.min(this.bufSize - 2, ry1);
       if (x0 < minX) minX = x0;
       if (y0 < minY) minY = y0;
       if (x1 > maxX) maxX = x1;
       if (y1 > maxY) maxY = y1;
       for (let yy = y0; yy <= y1; yy++) {
-        const row = yy * BUF_SIZE;
+        const row = yy * this.bufSize;
         for (let xx = x0; xx <= x1; xx++) {
           px[row + xx] = abgr;
         }
@@ -434,11 +445,11 @@ export class SpriteStackRenderer {
       const ox1 = maxX + 1;
       const oy1 = maxY + 1;
       for (let y = oy0; y <= oy1; y++) {
-        const row = y * BUF_SIZE;
+        const row = y * this.bufSize;
         for (let x = ox0; x <= ox1; x++) {
           if (px[row + x] !== 0) continue;
-          const up = px[row - BUF_SIZE + x];
-          const dn = px[row + BUF_SIZE + x];
+          const up = px[row - this.bufSize + x];
+          const dn = px[row + this.bufSize + x];
           const lt = px[row + x - 1];
           const rt = px[row + x + 1];
           if (
@@ -461,8 +472,8 @@ export class SpriteStackRenderer {
     const cropH = maxY - minY + 1;
     spCtx.putImageData(spImg, 0, 0, minX, minY, cropW, cropH);
 
-    const destX = Math.round(p.screenX - (BUF_HALF - minX));
-    const destY = Math.round(p.screenY - (BUF_HALF - minY));
+    const destX = Math.round(p.screenX - (this.bufHalf - minX));
+    const destY = Math.round(p.screenY - (this.bufHalf - minY));
     ctx.drawImage(this.spriteCanvas!, minX, minY, cropW, cropH, destX, destY, cropW, cropH);
 
     if (p.debugMode) {
@@ -482,11 +493,11 @@ export class SpriteStackRenderer {
     if (!this.shadowCanvas) {
       if (typeof document === 'undefined') return;
       this.shadowCanvas = document.createElement('canvas');
-      this.shadowCanvas.width = BUF_SIZE;
-      this.shadowCanvas.height = BUF_SIZE;
+      this.shadowCanvas.width = this.bufSize;
+      this.shadowCanvas.height = this.bufSize;
       this.shadowCtx = this.shadowCanvas.getContext('2d');
       if (!this.shadowCtx) return;
-      this.shadowImg = this.shadowCtx.createImageData(BUF_SIZE, BUF_SIZE);
+      this.shadowImg = this.shadowCtx.createImageData(this.bufSize, this.bufSize);
       this.shadowPx = new Uint32Array(this.shadowImg.data.buffer);
     }
 
@@ -512,8 +523,8 @@ export class SpriteStackRenderer {
 
     const s = Math.max(1, Math.round(unit + 0.4));
     const halfS = s * 0.5;
-    let minX = BUF_SIZE - 1;
-    let minY = BUF_SIZE - 1;
+    let minX = this.bufSize - 1;
+    let minY = this.bufSize - 1;
     let maxX = 0;
     let maxY = 0;
 
@@ -529,16 +540,16 @@ export class SpriteStackRenderer {
 
       const ux = x3 * unit;
       const uy = -(f3 * se) * unit;
-      const x0 = Math.max(0, Math.round(BUF_HALF + ux * ca - uy * sa - halfS));
-      const y0 = Math.max(0, Math.round(BUF_HALF + ux * sa + uy * ca - halfS));
-      const x1p = Math.min(BUF_SIZE - 1, x0 + s - 1);
-      const y1p = Math.min(BUF_SIZE - 1, y0 + s - 1);
+      const x0 = Math.max(0, Math.round(this.bufHalf + ux * ca - uy * sa - halfS));
+      const y0 = Math.max(0, Math.round(this.bufHalf + ux * sa + uy * ca - halfS));
+      const x1p = Math.min(this.bufSize - 1, x0 + s - 1);
+      const y1p = Math.min(this.bufSize - 1, y0 + s - 1);
       if (x0 < minX) minX = x0;
       if (y0 < minY) minY = y0;
       if (x1p > maxX) maxX = x1p;
       if (y1p > maxY) maxY = y1p;
       for (let yy = y0; yy <= y1p; yy++) {
-        const row = yy * BUF_SIZE;
+        const row = yy * this.bufSize;
         for (let xx = x0; xx <= x1p; xx++) {
           if (density > BAYER_4X4[((yy & 3) << 2) | (xx & 3)]) {
             px[row + xx] = SHADOW_ABGR;
@@ -552,8 +563,8 @@ export class SpriteStackRenderer {
     const cropH = maxY - minY + 1;
     sCtx.putImageData(sImg, 0, 0, minX, minY, cropW, cropH);
 
-    const destX = Math.round(p.screenX - (BUF_HALF - minX));
-    const destY = Math.round(p.screenY - (BUF_HALF - minY));
+    const destX = Math.round(p.screenX - (this.bufHalf - minX));
+    const destY = Math.round(p.screenY - (this.bufHalf - minY));
     ctx.drawImage(sCan, minX, minY, cropW, cropH, destX, destY, cropW, cropH);
   }
 }

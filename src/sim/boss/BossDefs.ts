@@ -7,6 +7,7 @@ export interface BossDef {
   speed: number;
   turnRate: number;
   scale: number;
+  hitScale?: number;
   phaseThresholds: readonly number[];
 }
 
@@ -26,7 +27,8 @@ export const BOSS_DEFS: Record<BossId, BossDef> = {
     maxHealth: 1000,
     speed: 38,
     turnRate: 0.25,
-    scale: 2.5,
+    scale: 4.0,
+    hitScale: 2.6,
     phaseThresholds: [0.6, 0.25],
   },
   specter: {
