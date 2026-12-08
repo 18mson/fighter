@@ -9,6 +9,91 @@ import type { LaserSystem } from '../sim/enemies/LaserSystem';
 import { IdAllocator, NO_ID, type EntityId, type PlayerId } from '../sim/ids';
 import type { SimEvent } from '../sim/SimEvents';
 
+type EnemyFlightMode = 'approach' | 'attack_run' | 'extend' | 'reposition';
+
+interface EnemyFlightProfile {
+  commitRange: number;
+  attackRunTime: number;
+  extendTime: number;
+  repositionTime: number;
+  repositionBack: number;
+  repositionSide: number;
+}
+
+function flightProfile(enemy: EnemyAircraft): EnemyFlightProfile {
+  if (enemy.isBoss) {
+    if (enemy.bossId === 'carrier') {
+      return {
+        commitRange: 1050,
+        attackRunTime: 6,
+        extendTime: 4.2,
+        repositionTime: 5,
+        repositionBack: 850,
+        repositionSide: 320,
+      };
+    }
+    if (enemy.bossId === 'bulwark') {
+      return {
+        commitRange: 900,
+        attackRunTime: 4.8,
+        extendTime: 3.8,
+        repositionTime: 4.2,
+        repositionBack: 720,
+        repositionSide: 260,
+      };
+    }
+    if (enemy.bossId === 'specter') {
+      return {
+        commitRange: 760,
+        attackRunTime: 3.4,
+        extendTime: 2.3,
+        repositionTime: 2.8,
+        repositionBack: 520,
+        repositionSide: 320,
+      };
+    }
+    return {
+      commitRange: 820,
+      attackRunTime: 4.4,
+      extendTime: 3.2,
+      repositionTime: 3.8,
+      repositionBack: 640,
+      repositionSide: 300,
+    };
+  }
+  switch (enemy.kind ?? 'interceptor') {
+    case 'striker':
+    case 'drone':
+      return {
+        commitRange: 640,
+        attackRunTime: 3,
+        extendTime: 1.8,
+        repositionTime: 2.6,
+        repositionBack: 420,
+        repositionSide: 240,
+      };
+    case 'laser_gunner':
+    case 'lancer':
+      return {
+        commitRange: 900,
+        attackRunTime: 3.2,
+        extendTime: 2.6,
+        repositionTime: 3.6,
+        repositionBack: 620,
+        repositionSide: 360,
+      };
+    default:
+      return {
+        commitRange: 720,
+        attackRunTime: 3.8,
+        extendTime: 2.8,
+        repositionTime: 3.2,
+        repositionBack: 520,
+        repositionSide: 280,
+      };
+  }
+}
+
 export interface EnemyAircraft {
   id: EntityId;
   position: Vector3;
@@ -29,6 +114,12 @@ export interface EnemyAircraft {
   burstRemaining?: number;
   burstTimer?: number;
   telegraphTimer?: number;
+  flightMode?: EnemyFlightMode;
+  flightTimer?: number;
+  flightPoint?: Vector3;
+  flightYaw?: number;
+  collisionEvadeTimer?: number;
+  attackWindowOpen?: boolean;
   isBoss?: boolean;
   bossId?: BossId;
   renderScaleMul?: number;
@@ -46,13 +137,22 @@ export interface EnemyAircraft {
 export interface EnemyTarget {
   id: PlayerId;
   position: Vector3;
-  /** False while the player is ejecting/dead: enemies keep circling but stop shooting. */
+  /** False while the player is ejecting/dead: enemies keep moving but stop shooting. */
   active: boolean;
 }
 
 function nearestTarget(from: Vector3, targets: readonly EnemyTarget[]): EnemyTarget {
   let best = targets[0];
   let bestD = Infinity;
+  for (const t of targets) {
+    if (!t.active) continue;
+    const d = Math.hypot(t.position.x - from.x, t.position.y - from.y, t.position.z - from.z);
+    if (d < bestD) {
+      bestD = d;
+      best = t;
+    }
+  }
+  if (bestD !== Infinity) return best;
   for (const t of targets) {
     const d = Math.hypot(t.position.x - from.x, t.position.y - from.y, t.position.z - from.z);
     if (d < bestD) {
@@ -146,6 +246,10 @@ export class EnemyManager {
       e.health = e.maxHealth ?? 100;
       e.shield = e.maxShield ?? 0;
       e.id = this.ids.next();
+      e.flightMode = 'approach';
+      e.flightTimer = 0;
+      e.flightPoint = undefined;
+      e.collisionEvadeTimer = 0;
     }
   }
 
@@ -293,7 +397,11 @@ export class EnemyManager {
 
   exportState(): { enemies: EnemyAircraft[]; level: number; salvo: [number, number][] } {
     return {
-      enemies: this.enemies.map((e) => ({ ...e, position: { ...e.position } })),
+      enemies: this.enemies.map((e) => ({
+        ...e,
+        position: { ...e.position },
+        flightPoint: e.flightPoint ? { ...e.flightPoint } : undefined,
+      })),
       level: this.level,
       salvo: [...this.salvoCooldown.entries()],
     };
@@ -310,6 +418,7 @@ export class EnemyManager {
     st.enemies.forEach((src, i) => {
       Object.assign(this.enemies[i], src);
       this.enemies[i].position = { ...src.position };
+      this.enemies[i].flightPoint = src.flightPoint ? { ...src.flightPoint } : undefined;
     });
     this.setLevelScale(st.level);
     this.salvoCooldown.clear();
@@ -372,6 +481,10 @@ export class EnemyManager {
     enemy.health = 100;
     enemy.respawnTimer = 0;
     enemy.id = this.ids.next();
+    enemy.flightMode = 'approach';
+    enemy.flightTimer = 0;
+    enemy.flightPoint = undefined;
+    enemy.collisionEvadeTimer = 0;
   }
 
   /**
@@ -398,9 +511,7 @@ export class EnemyManager {
       }
     }
 
-    // Scale pursuit & turn aggression gently with roguelike level
-    const pursuitWeight = clamp(0.35 + (this.level - 1) * 0.14, 0.35, 1.0);
-    const turnScale = 0.55 + Math.min(0.65, (this.level - 1) * 0.12);
+    const turnScale = 0.72 + Math.min(0.28, (this.level - 1) * 0.05);
     const salvoGap = Math.max(2.5, 6.5 - (this.level - 1) * 0.7);
 
     for (let i = 0; i < this.enemies.length; i++) {
@@ -418,28 +529,113 @@ export class EnemyManager {
         continue;
       }
 
-      // Blend gentle patrol orbit with pursuit steering based on level
       const dxp = playerPos.x - e.position.x;
       const dyp = playerPos.y - e.position.y;
       const dzp = playerPos.z - e.position.z;
       const distToPlayer = Math.hypot(dxp, dyp, dzp);
+      const playerYaw = Math.atan2(dxp, dyp);
+      const playerYawErr = shortestAngleDelta(e.yaw, playerYaw);
+      const profile = flightProfile(e);
+      e.flightMode ??= 'approach';
+      e.flightTimer = Math.max(0, (e.flightTimer ?? 0) - dt);
+      e.collisionEvadeTimer = Math.max(0, (e.collisionEvadeTimer ?? 0) - dt);
+      if (distToPlayer < 145) e.collisionEvadeTimer = 1.25;
 
-      const desiredYaw = Math.atan2(dxp, dyp);
-      const yawErr = shortestAngleDelta(e.yaw, desiredYaw);
-      const orbitBias = (i % 2 === 0 ? 0.38 : -0.38) * (1 - pursuitWeight);
-      const turnCmd = clamp(yawErr * 1.25 * pursuitWeight + orbitBias, -1, 1);
+      if (e.flightMode === 'approach') {
+        if (distToPlayer < profile.commitRange && Math.abs(playerYawErr) < 0.62) {
+          const invDist = 1 / Math.max(1, distToPlayer);
+          e.flightMode = 'attack_run';
+          e.flightTimer = profile.attackRunTime;
+          e.flightPoint = {
+            x: playerPos.x + dxp * invDist * 380,
+            y: playerPos.y + dyp * invDist * 380,
+            z: playerPos.z,
+          };
+        }
+      } else if (e.flightMode === 'attack_run') {
+        const forwardX = Math.sin(e.yaw);
+        const forwardY = Math.cos(e.yaw);
+        const playerBehind = dxp * forwardX + dyp * forwardY < -60;
+        if ((playerBehind && distToPlayer < 650) || e.flightTimer <= 0) {
+          e.flightMode = 'extend';
+          e.flightTimer = profile.extendTime;
+          e.flightYaw = e.yaw;
+          e.flightPoint = undefined;
+        }
+      } else if (e.flightMode === 'extend' && e.flightTimer <= 0) {
+        const forwardX = Math.sin(e.flightYaw ?? e.yaw);
+        const forwardY = Math.cos(e.flightYaw ?? e.yaw);
+        const side = e.id % 2 === 0 ? 1 : -1;
+        e.flightMode = 'reposition';
+        e.flightTimer = profile.repositionTime;
+        e.flightPoint = {
+          x: playerPos.x - forwardX * profile.repositionBack - forwardY * profile.repositionSide * side,
+          y: playerPos.y - forwardY * profile.repositionBack + forwardX * profile.repositionSide * side,
+          z: playerPos.z + 35,
+        };
+      } else if (e.flightMode === 'reposition') {
+        const point = e.flightPoint ?? playerPos;
+        if (
+          e.flightTimer <= 0 ||
+          Math.hypot(point.x - e.position.x, point.y - e.position.y, point.z - e.position.z) < 180
+        ) {
+          e.flightMode = 'approach';
+          e.flightPoint = undefined;
+        }
+      }
 
+      const collisionEvading = (e.collisionEvadeTimer ?? 0) > 0;
+      let desiredYaw = playerYaw;
+      let desiredTargetZ = playerPos.z;
+      if (e.flightMode === 'attack_run' && e.flightPoint) {
+        desiredYaw = Math.atan2(e.flightPoint.x - e.position.x, e.flightPoint.y - e.position.y);
+        desiredTargetZ = e.flightPoint.z;
+      } else if (e.flightMode === 'extend') {
+        desiredYaw = e.flightYaw ?? e.yaw;
+      } else if (e.flightMode === 'reposition' && e.flightPoint) {
+        desiredYaw = Math.atan2(e.flightPoint.x - e.position.x, e.flightPoint.y - e.position.y);
+        desiredTargetZ = e.flightPoint.z;
+      }
+
+      if (collisionEvading) {
+        desiredYaw = Math.atan2(-dxp, -dyp);
+        desiredTargetZ = e.position.z - dzp;
+      }
+      const turnErr = shortestAngleDelta(e.yaw, desiredYaw);
+      const turnCmd = clamp(turnErr * (collisionEvading ? 2.4 : 1.45), -1, 1);
       e.yaw = wrapAngle(e.yaw + turnCmd * e.turnRate * turnScale * dt);
-      e.roll = expLerp(e.roll, turnCmd * 0.65, 4.5, dt);
+      e.roll = expLerp(e.roll, turnCmd * 0.55, 4.5, dt);
 
-      const desiredPitch = clamp(dzp / Math.max(120, distToPlayer), -0.35, 0.35);
+      const desiredPitch = collisionEvading
+        ? clamp(-dzp / Math.max(70, distToPlayer), -0.5, 0.5)
+        : clamp((desiredTargetZ - e.position.z) / Math.max(120, distToPlayer), -0.35, 0.35);
       e.pitch = expLerp(e.pitch, desiredPitch, 2.5, dt);
+      e.attackWindowOpen =
+        !collisionEvading &&
+        distToPlayer > 165 &&
+        (e.flightMode === 'approach' || e.flightMode === 'attack_run');
 
       const cosP = Math.cos(e.pitch);
       const spd = e.speed * this.levelSpeedMul;
       e.position.x += Math.sin(e.yaw) * cosP * spd * dt;
       e.position.y += Math.cos(e.yaw) * cosP * spd * dt;
       e.position.z = clamp(e.position.z + Math.sin(e.pitch) * spd * dt, 45, 320);
+
+      let awayX = e.position.x - playerPos.x;
+      let awayY = e.position.y - playerPos.y;
+      let awayZ = e.position.z - playerPos.z;
+      const separation = Math.hypot(awayX, awayY, awayZ);
+      if (separation < 76) {
+        if (separation < 1) {
+          awayX = Math.sin(e.yaw);
+          awayY = Math.cos(e.yaw);
+          awayZ = 0;
+        }
+        const invSeparation = 1 / Math.max(1, Math.hypot(awayX, awayY, awayZ));
+        e.position.x = playerPos.x + awayX * invSeparation * 76;
+        e.position.y = playerPos.y + awayY * invSeparation * 76;
+        e.position.z = clamp(playerPos.z + awayZ * invSeparation * 76, 45, 320);
+      }
 
       // Re-center if drifted too far from player
       if (distToPlayer > 2200) {
@@ -468,14 +664,14 @@ export class EnemyManager {
           }
         } else if ((e.burstRemaining ?? 0) > 0) {
           e.burstTimer = Math.max(0, (e.burstTimer ?? 0) - dt);
-          if (e.burstTimer === 0 && projectiles) {
+          if (e.attackWindowOpen && e.burstTimer === 0 && projectiles) {
             projectiles.fireEnemyBolt(e.position, playerPos);
             e.burstRemaining = (e.burstRemaining ?? 1) - 1;
             e.burstTimer = 0.12;
           }
         } else {
           e.weaponCooldown = Math.max(0, (e.weaponCooldown ?? 2.5) - dt);
-          if (target.active && e.weaponCooldown === 0 && distToPlayer < 760 && Math.abs(yawErr) < 0.45) {
+          if (e.attackWindowOpen && target.active && e.weaponCooldown === 0 && distToPlayer < 760 && Math.abs(playerYawErr) < 0.45) {
             e.telegraphTimer = 0.4;
             e.weaponCooldown = 3.2 + this.rng.next() * 1.4;
           }
@@ -484,10 +680,11 @@ export class EnemyManager {
         e.weaponCooldown = Math.max(0, (e.weaponCooldown ?? 4.0) - dt);
         if (
           target.active &&
+          e.attackWindowOpen &&
           e.weaponCooldown === 0 &&
           distToPlayer > 300 &&
           distToPlayer < 1500 &&
-          Math.abs(yawErr) < 0.55 &&
+          Math.abs(playerYawErr) < 0.55 &&
           missiles.getActiveEnemyMissileCount(target.id) === 0
         ) {
           e.weaponCooldown = 7.5 + this.rng.next() * 2.0;
@@ -506,7 +703,7 @@ export class EnemyManager {
         }
       } else if (kind === 'drone') {
         e.weaponCooldown = Math.max(0, (e.weaponCooldown ?? 1.8) - dt);
-        if (target.active && projectiles && e.weaponCooldown === 0 && distToPlayer < 650 && Math.abs(yawErr) < 0.5) {
+        if (e.attackWindowOpen && target.active && projectiles && e.weaponCooldown === 0 && distToPlayer < 650 && Math.abs(playerYawErr) < 0.5) {
           projectiles.fireEnemyBolt(e.position, playerPos, 420);
           e.weaponCooldown = 2.2 + this.rng.next() * 0.8;
         }
@@ -514,11 +711,12 @@ export class EnemyManager {
         e.weaponCooldown = Math.max(0, (e.weaponCooldown ?? 3.5) - dt);
         if (
           target.active &&
+          e.attackWindowOpen &&
           lasers &&
           e.weaponCooldown === 0 &&
           distToPlayer > 220 &&
           distToPlayer < 980 &&
-          Math.abs(yawErr) < 0.55
+          Math.abs(playerYawErr) < 0.55
         ) {
           if (lasers.startCharge(e.id, target.id, e.position, playerPos)) {
             e.weaponCooldown = 5.5 + this.rng.next() * 1.5;
@@ -529,11 +727,12 @@ export class EnemyManager {
         e.missileCooldown -= dt;
         if (
           target.active &&
+          e.attackWindowOpen &&
           e.missileCooldown <= 0 &&
           (this.salvoCooldown.get(target.id) ?? 0) <= 0 &&
           distToPlayer > 280 &&
           distToPlayer < 1000 &&
-          Math.abs(yawErr) < 0.48 &&
+          Math.abs(playerYawErr) < 0.48 &&
           missiles.getActiveEnemyMissileCount(target.id) === 0
         ) {
           e.missileCooldown = 9.0 + this.rng.next() * 4.0;

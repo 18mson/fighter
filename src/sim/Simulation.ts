@@ -408,7 +408,8 @@ export class Simulation {
                 );
               }
             },
-            this.events
+            this.events,
+            bossEnemy.attackWindowOpen ?? true
           );
         }
       }

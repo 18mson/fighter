@@ -96,7 +96,8 @@ export class BossController {
     projectiles: ProjectileSystem,
     lasers: LaserSystem,
     spawnDrones: (count: number) => void,
-    events: SimEvent[]
+    events: SimEvent[],
+    canAttack = true
   ): void {
     const st = this.state;
     if (!st || !st.alive || !bossEnemy.alive) return;
@@ -109,7 +110,7 @@ export class BossController {
     this.cloakCooldown = Math.max(0, this.cloakCooldown - dt);
 
     if (st.id === 'bulwark') {
-      if (this.attackTimer <= 0) {
+      if (canAttack && this.attackTimer <= 0) {
         this.attackTimer = 3.2;
         projectiles.fireEnemyBolt(bossEnemy.position, targetPos, 460);
         projectiles.fireEnemyBolt(
@@ -132,23 +133,23 @@ export class BossController {
           });
         }
       }
-      if (st.phase >= 2 && this.secondaryTimer <= 0) {
+      if (canAttack && st.phase >= 2 && this.secondaryTimer <= 0) {
         if (lasers.startCharge(bossEnemy.id, targetId, bossEnemy.position, targetPos)) {
           this.secondaryTimer = 6.0;
         }
       }
     } else if (st.id === 'carrier') {
-      if (this.attackTimer <= 0) {
+      if (canAttack && this.attackTimer <= 0) {
         this.attackTimer = st.phase >= 3 ? 6.0 : 10.0;
         spawnDrones(st.phase >= 3 ? 3 : 2);
       }
-      if (st.phase >= 2 && this.secondaryTimer <= 0) {
+      if (canAttack && st.phase >= 2 && this.secondaryTimer <= 0) {
         if (lasers.startCharge(bossEnemy.id, targetId, bossEnemy.position, targetPos)) {
           this.secondaryTimer = 5.5;
         }
       }
     } else if (st.id === 'specter') {
-      if (this.attackTimer <= 0) {
+      if (canAttack && this.attackTimer <= 0) {
         this.attackTimer = 3.5;
         if (missiles.getActiveEnemyMissileCount(targetId) < 2) {
           missiles.launchEnemyTwinSalvo(bossEnemy.position, targetPos, targetId);
@@ -164,7 +165,7 @@ export class BossController {
         st.cloakTimer = 3.0;
         this.cloakCooldown = 11.0;
       }
-      if (st.phase >= 3 && this.secondaryTimer <= 0) {
+      if (canAttack && st.phase >= 3 && this.secondaryTimer <= 0) {
         if (lasers.startCharge(bossEnemy.id, targetId, bossEnemy.position, targetPos)) {
           this.secondaryTimer = 5.0;
         }
@@ -190,7 +191,7 @@ export class BossController {
       bossEnemy.bossPose = pose;
 
       // Phase 1+: dual-palm repulsor lasers (arms aim forward)
-      if (this.attackTimer <= 0) {
+      if (canAttack && this.attackTimer <= 0) {
         this.attackTimer = st.phase >= 3 ? 1.5 : 2.2;
         pose.aimTimer = 0.65;
         pose.firePulseSeq = (pose.firePulseSeq ?? 0) + 1;
@@ -218,7 +219,7 @@ export class BossController {
 
       // Back-mounted heat-seeking missile pods (all phases, faster in P2/P3)
       this.podCooldown = Math.max(0, this.podCooldown - dt);
-      if (this.podCooldown <= 0 && missiles.getActiveEnemyMissileCount(targetId) < 2) {
+      if (canAttack && this.podCooldown <= 0 && missiles.getActiveEnemyMissileCount(targetId) < 2) {
         this.podCooldown = st.phase >= 2 ? 5.0 : 7.0;
         pose.missilePodTimer = 0.9;
         pose.volleySeq = (pose.volleySeq ?? 0) + 1;
@@ -253,7 +254,7 @@ export class BossController {
       }
 
       // Phase 2+: Unibeam laser (arms extend outward)
-      if (st.phase >= 2 && this.secondaryTimer <= 0) {
+      if (canAttack && st.phase >= 2 && this.secondaryTimer <= 0) {
         if (lasers.startCharge(bossEnemy.id, targetId, bossEnemy.position, targetPos)) {
           this.secondaryTimer = st.phase >= 3 ? 4.8 : 6.5;
           pose.aimTimer = 1.4;
@@ -264,7 +265,7 @@ export class BossController {
       // Phase 3: enrage drone wave every 20s
       if (st.phase >= 3) {
         this.droneTimer = Math.max(0, this.droneTimer - dt);
-        if (this.droneTimer <= 0) {
+        if (canAttack && this.droneTimer <= 0) {
           this.droneTimer = 20.0;
           spawnDrones(4);
         }
