@@ -48,6 +48,8 @@ export class PlayerSim {
   };
 
   readonly cooldowns: PlayerCooldowns = { evade: 0, emp: 0, repair: 0 };
+  wingmanShotTimer = 0.45;
+  wingmanInterceptTimer = 0.8;
 
   score = 0;
   deaths = 0;

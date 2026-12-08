@@ -520,6 +520,27 @@ export class MissileSystem {
     return out;
   }
 
+  interceptNearestIncoming(playerId: PlayerId, position: Vector3, range: number): Vector3 | null {
+    let target: Missile | null = null;
+    let bestDistanceSq = range * range;
+    for (const missile of this.pool) {
+      if (!isIncoming(missile, playerId)) continue;
+      const dx = missile.position.x - position.x;
+      const dy = missile.position.y - position.y;
+      const dz = missile.position.z - position.z;
+      const distanceSq = dx * dx + dy * dy + dz * dz;
+      if (distanceSq < bestDistanceSq) {
+        target = missile;
+        bestDistanceSq = distanceSq;
+      }
+    }
+    if (!target) return null;
+    target.alive = false;
+    target.active = false;
+    target.trailCount = 0;
+    return { ...target.position };
+  }
+
   /** Single-player convenience wrapper (player id 0). Kept for tests and simple callers. */
   update(
     dt: number,

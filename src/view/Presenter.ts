@@ -327,6 +327,9 @@ export class Presenter {
       case 'repair':
         if (mine(ev.playerId)) this.sound.playWarningBeep(false);
         break;
+      case 'reactiveArmor':
+        this.particles.emitArmorFlash(ev.position);
+        break;
       case 'evade':
         if (!mine(ev.playerId)) break;
         this.sound.playEvadeWhoosh();
@@ -595,6 +598,8 @@ export class Presenter {
       lasers: this.sim.lasers,
       ejection: local.ejection,
       remotePlayers: [...this.sim.players.values()].filter((p) => p.id !== this.localId),
+      wingmanCount: mods.wingmanCount,
+      simulationTime: this.sim.time,
       localTeam: local.team,
       spriteRenderer: this.spriteRenderer,
       hud: this.hud,

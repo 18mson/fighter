@@ -97,6 +97,21 @@ export class ParticleSystem {
     }
   }
 
+  emitArmorFlash(center: Vector3): void {
+    const colors = ['#fef08a', '#facc15', '#fb923c'];
+    for (let i = 0; i < 12; i++) {
+      const angle = (i / 12) * Math.PI * 2;
+      const speed = 70 + (i % 3) * 18;
+      this.spawn(
+        { ...center },
+        { x: Math.cos(angle) * speed, y: Math.sin(angle) * speed, z: (i % 2 === 0 ? 1 : -1) * 24 },
+        0.24,
+        3,
+        colors[i % colors.length]
+      );
+    }
+  }
+
   /** Thin vapor puff / ring emitted during high-speed departure climb. */
   emitDepartureVapor(center: Vector3, yaw: number): void {
     const sinY = Math.sin(yaw);

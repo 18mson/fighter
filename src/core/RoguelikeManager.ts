@@ -4,14 +4,15 @@ export type BuffId =
   | 'rapid_cannons'
   | 'heavy_spread'
   | 'fast_lock'
-  | 'quick_reload'
   | 'reinforced_hull'
   | 'emergency_repair'
   | 'extended_reflex'
   | 'afterburner_core'
   | 'emp_flare'
-  | 'repair_drone'
-  | 'nanite_weave';
+  | 'nanite_weave'
+  | 'wingman_drone'
+  | 'overdrive'
+  | 'reactive_armor';
 
 export type BuffCategory = 'OFFENSE' | 'DEFENSE' | 'MOBILITY' | 'TACTICAL';
 
@@ -28,7 +29,6 @@ export interface PlayerModifiers {
   cannonCooldownMul: number;
   spreadShot: boolean;
   lockTimeMul: number;
-  missileCooldownMul: number;
   maxHealth: number;
   evadeWindowBonus: number;
   evadeCooldownMul: number;
@@ -39,6 +39,8 @@ export interface PlayerModifiers {
   repairUnlocked: boolean;
   repairCooldown: number;
   repairAmount: number;
+  wingmanCount: number;
+  reactiveArmorReduction: number;
   regenDelay: number;
   regenRate: number;
   regenCapRatio: number;
@@ -95,20 +97,6 @@ export const BUFF_CATALOG: readonly BuffDefinition[] = [
       [6, 8, 3, 1],
       [8, 6, 1, 3],
       [4, 4, 2, 2],
-    ]),
-  },
-  {
-    id: 'quick_reload',
-    title: 'QUICK RELOAD',
-    category: 'OFFENSE',
-    description: '-25% homing & rear missile cooldown',
-    accentColor: '#60a5fa',
-    icon: pxIcon('#60a5fa', [
-      [4, 1, 2, 6],
-      [3, 2, 4, 1],
-      [2, 6, 6, 1],
-      [3, 8, 1, 1],
-      [6, 8, 1, 1],
     ]),
   },
   {
@@ -183,20 +171,6 @@ export const BUFF_CATALOG: readonly BuffDefinition[] = [
     ]),
   },
   {
-    id: 'repair_drone',
-    title: 'REPAIR DRONE [E]',
-    category: 'TACTICAL',
-    description: 'Unlock/upgrade [E]: active +35 HP repair',
-    accentColor: '#34d399',
-    icon: pxIcon('#34d399', [
-      [6, 1, 3, 1],
-      [7, 1, 1, 3],
-      [5, 3, 2, 2],
-      [3, 5, 2, 2],
-      [1, 7, 2, 2],
-    ]),
-  },
-  {
     id: 'nanite_weave',
     title: 'NANITE WEAVE',
     category: 'DEFENSE',
@@ -211,6 +185,32 @@ export const BUFF_CATALOG: readonly BuffDefinition[] = [
       [2, 8, 6, 1],
     ]),
   },
+  {
+    id: 'wingman_drone',
+    title: 'WINGMAN DRONE',
+    category: 'TACTICAL',
+    description: 'Deploys an escort drone: 8 damage every 1.2s or intercepts a nearby missile',
+    accentColor: '#67e8f9',
+    icon: pxIcon('#67e8f9', [
+      [4, 1, 2, 2], [1, 4, 2, 2], [7, 4, 2, 2], [4, 7, 2, 2], [4, 4, 2, 2],
+    ]),
+  },
+  {
+    id: 'overdrive',
+    title: 'OVERDRIVE',
+    category: 'MOBILITY',
+    description: '+25% top speed and +50% boost regeneration',
+    accentColor: '#fb923c',
+    icon: pxIcon('#fb923c', [[4, 0, 2, 3], [2, 3, 6, 2], [1, 5, 8, 2], [3, 7, 4, 2]]),
+  },
+  {
+    id: 'reactive_armor',
+    title: 'REACTIVE ARMOR',
+    category: 'DEFENSE',
+    description: 'Reduces incoming damage by 15%; repeat picks raise it to 30%',
+    accentColor: '#facc15',
+    icon: pxIcon('#facc15', [[2, 1, 6, 2], [1, 3, 8, 4], [2, 7, 6, 2], [4, 3, 2, 4]]),
+  },
 ];
 
 export const BUFF_BY_ID: Record<BuffId, BuffDefinition> = Object.fromEntries(
@@ -222,7 +222,6 @@ export function createDefaultModifiers(): PlayerModifiers {
     cannonCooldownMul: 1,
     spreadShot: false,
     lockTimeMul: 1,
-    missileCooldownMul: 1,
     maxHealth: 100,
     evadeWindowBonus: 0,
     evadeCooldownMul: 1,
@@ -233,6 +232,8 @@ export function createDefaultModifiers(): PlayerModifiers {
     repairUnlocked: false,
     repairCooldown: 18,
     repairAmount: 35,
+    wingmanCount: 0,
+    reactiveArmorReduction: 0,
     regenDelay: 6.0,
     regenRate: 3.0,
     regenCapRatio: 0.9,
@@ -294,9 +295,6 @@ export class RoguelikeManager {
       case 'fast_lock':
         m.lockTimeMul *= 0.78;
         return 0;
-      case 'quick_reload':
-        m.missileCooldownMul *= 0.75;
-        return 0;
       case 'reinforced_hull':
         m.maxHealth += 25;
         return 25;
@@ -317,18 +315,20 @@ export class RoguelikeManager {
           m.empUnlocked = true;
         }
         return 0;
-      case 'repair_drone':
-        if (m.repairUnlocked) {
-          m.repairAmount += 15;
-          m.repairCooldown = Math.max(8, m.repairCooldown - 3);
-        } else {
-          m.repairUnlocked = true;
-        }
-        return 0;
       case 'nanite_weave':
         m.regenDelay = Math.max(2.5, m.regenDelay - 1.5);
         m.regenRate += 2;
         m.regenCapRatio = Math.min(1, m.regenCapRatio + 0.15);
+        return 0;
+      case 'wingman_drone':
+        m.wingmanCount = Math.min(2, m.wingmanCount + 1);
+        return 0;
+      case 'overdrive':
+        m.speedMul = Math.min(1.6, m.speedMul * 1.25);
+        m.boostRegenMul = Math.min(2.3, m.boostRegenMul * 1.5);
+        return 0;
+      case 'reactive_armor':
+        m.reactiveArmorReduction = Math.min(0.3, m.reactiveArmorReduction + 0.15);
         return 0;
     }
   }

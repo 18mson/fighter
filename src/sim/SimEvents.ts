@@ -30,6 +30,7 @@ export type SimEvent =
   | { type: 'evade'; playerId: PlayerId; result: 'evaded' | 'early' | 'none' }
   | { type: 'emp'; playerId: PlayerId; position: Vector3 }
   | { type: 'repair'; playerId: PlayerId }
+  | { type: 'reactiveArmor'; position: Vector3 }
   | { type: 'missileDodge'; position: Vector3 }
   | { type: 'missileDetonate'; position: Vector3 }
   | { type: 'wreckSmoke'; position: Vector3 }

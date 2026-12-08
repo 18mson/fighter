@@ -9,6 +9,7 @@ import type { EnemyManager } from '../entities/EnemyManager';
 import type { IncomingMissileStatus, MissileSystem } from '../entities/MissileSystem';
 import type { ProjectileSystem } from '../entities/ProjectileSystem';
 import type { WreckSystem } from '../entities/WreckSystem';
+import { WingmanRenderer } from '../entities/WingmanRenderer';
 import type { PlayerSim } from '../sim/PlayerSim';
 import type { LaserSystem } from '../sim/enemies/LaserSystem';
 import type { CameraMode, CameraState, RenderableItem, Vector3 } from '../types';
@@ -39,6 +40,8 @@ export interface RenderSceneInput {
   lockTargetPosition: Vector3 | null;
   /** Every other pilot in the match, drawn like the local aircraft. */
   remotePlayers: readonly PlayerSim[];
+  wingmanCount: number;
+  simulationTime: number;
   localTeam: number;
   lockProgress: number;
   incoming: IncomingMissileStatus;
@@ -69,6 +72,7 @@ export interface RenderSceneInput {
 
 export class RenderPipeline {
   private readonly depthSorter = new DepthSorter();
+  private readonly wingmanRenderer = new WingmanRenderer();
   private readonly profiler = new RenderProfiler();
   readonly terrainRaycaster = new TerrainRaycaster();
   private readonly renderables: RenderableItem[] = [];
@@ -167,6 +171,17 @@ export class RenderPipeline {
         world.time,
         depthBuf
       );
+      this.wingmanRenderer.collectRenderables(
+        scene.aircraft.state.position,
+        scene.aircraft.state.yaw,
+        scene.wingmanCount,
+        scene.simulationTime,
+        camera,
+        this.renderables,
+        width,
+        height,
+        depthBuf
+      );
     }
     for (const other of scene.remotePlayers) {
       if (other.phase === 'respawning') continue;
@@ -195,6 +210,17 @@ export class RenderPipeline {
           other.team === scene.localTeam
             ? 'sepia(0.55) saturate(1.35) hue-rotate(125deg)'
             : 'sepia(0.6) saturate(1.7) hue-rotate(345deg)'
+        );
+        this.wingmanRenderer.collectRenderables(
+          other.state.position,
+          other.state.yaw,
+          other.progression.modifiers.wingmanCount,
+          scene.simulationTime,
+          camera,
+          this.renderables,
+          width,
+          height,
+          depthBuf
         );
       }
     }

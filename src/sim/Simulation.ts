@@ -368,6 +368,8 @@ export class Simulation {
       this.stepPlayer(player, intents.get(player.id) ?? NEUTRAL_INTENT, dt);
     }
 
+    this.stepWingmen(dt);
+
     this.projectiles.update(dt);
     for (const player of this.players.values()) {
       player.weapons.cannonCooldown = Math.max(0, player.weapons.cannonCooldown - dt);
@@ -568,7 +570,7 @@ export class Simulation {
 
     // Unguided rear counter-missile
     if (intent.rearMissile && w.rearMissileCooldown <= 0) {
-      w.rearMissileCooldown = 1.2 * mods.missileCooldownMul;
+      w.rearMissileCooldown = 1.2;
       this.missiles.launchPlayerRearMissile(state.position, state.yaw, state.pitch, owner);
       this.events.push({
         type: 'missileLaunched',
@@ -592,6 +594,54 @@ export class Simulation {
     }
 
     this.stepLockOn(p, intent, dt);
+  }
+
+  private stepWingmen(dt: number): void {
+    for (const player of this.players.values()) {
+      const count = player.progression.modifiers.wingmanCount;
+      if (count <= 0 || player.phase !== 'alive') continue;
+
+      player.wingmanShotTimer = Math.max(0, player.wingmanShotTimer - dt);
+      player.wingmanInterceptTimer = Math.max(0, player.wingmanInterceptTimer - dt);
+      if (player.wingmanInterceptTimer <= 0) {
+        const pos = this.missiles.interceptNearestIncoming(player.id, player.state.position, 420);
+        if (pos) this.events.push({ type: 'spark', position: pos, count: 10 });
+        player.wingmanInterceptTimer = 2.4;
+      }
+
+      const combatActive =
+        !this.levelDirector ||
+        this.levelDirector.phase === 'combat' ||
+        this.levelDirector.phase === 'boss';
+      if (player.wingmanShotTimer > 0 || !this.mode.enemiesEnabled || !combatActive) continue;
+      let targetId = -1;
+      let targetDistanceSq = 560 * 560;
+      for (const enemy of this.enemies.getEnemies()) {
+        if (!enemy.alive) continue;
+        const dx = enemy.position.x - player.state.position.x;
+        const dy = enemy.position.y - player.state.position.y;
+        const dz = enemy.position.z - player.state.position.z;
+        const distanceSq = dx * dx + dy * dy + dz * dz;
+        if (distanceSq < targetDistanceSq) {
+          targetId = enemy.id;
+          targetDistanceSq = distanceSq;
+        }
+      }
+      if (targetId < 0) continue;
+
+      const target = this.enemies.getEnemyById(targetId);
+      if (!target) continue;
+      const damage = 8 * count;
+      if (target.isBoss && this.boss.isInvulnerable()) {
+        this.events.push({ type: 'spark', position: { ...target.position }, count: 4 });
+        player.wingmanShotTimer = 1.2;
+        continue;
+      }
+      const destroyed = this.enemies.damageEnemy(targetId, damage, 'cannon');
+      this.events.push({ type: 'spark', position: { ...target.position }, count: 4 });
+      if (destroyed) this.onEnemyKilled({ ...target.position }, targetId, player.id);
+      player.wingmanShotTimer = 1.2;
+    }
   }
 
   private stepLockOn(p: PlayerSim, intent: InputIntent, dt: number): void {
@@ -627,7 +677,7 @@ export class Simulation {
           position: { ...p.state.position },
         });
         p.resetLock();
-        w.missileCooldown = 2.8 * mods.missileCooldownMul;
+        w.missileCooldown = 2.8;
       }
     } else if (candidate) {
       w.lockTargetId = candidate.id;
@@ -719,6 +769,11 @@ export class Simulation {
 
   private damagePlayer(target: PlayerSim, damage: number, attackerId: PlayerId, pos: Vector3, weapon: 'cannon' | 'missile'): void {
     if (target.phase !== 'alive' || target.invulnerabilityTimer > 0) return;
+    const armorReduction = target.progression.modifiers.reactiveArmorReduction;
+    if (armorReduction > 0) {
+      damage *= 1 - armorReduction;
+      this.events.push({ type: 'reactiveArmor', position: { ...target.state.position } });
+    }
     const fatal = target.state.health <= damage;
     this.events.push({
       type: 'playerHit',
