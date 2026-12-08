@@ -13,10 +13,13 @@ interface CloudPuff {
   shadeBias: number;
   variant: number;
   isCore: boolean;
-  impactX: number;
-  impactY: number;
-  impactZ: number;
-  impactDelay: number;
+}
+
+interface CloudCarve {
+  from: Vector3;
+  to: Vector3;
+  radius: number;
+  age: number;
 }
 
 export interface CloudInstance {
@@ -26,7 +29,8 @@ export interface CloudInstance {
   boundRx: number;
   boundRy: number;
   puffs: CloudPuff[];
-  aircraftInside: boolean;
+  carves: CloudCarve[];
+  activeCarve: CloudCarve | null;
 }
 
 interface PooledRenderable {
@@ -40,6 +44,10 @@ interface PooledRenderable {
 
 const CLOUD_SPAN = 4200;
 const HALF_SPAN = CLOUD_SPAN * 0.5;
+const CLOUD_CARVE_RADIUS = 22;
+const CLOUD_CARVE_SAMPLE_STEP = 10;
+const CLOUD_CARVE_LIFETIME = 28;
+const MAX_CLOUD_CARVES = 12;
 const PUFF_SIZE = 28;
 const VARIANTS = 4;
 const HAZE_TIERS = 3;
@@ -73,6 +81,39 @@ function mixCss(hexA: string, hexB: string, t: number): string {
   const g = Math.round(ag * inv + bg * t);
   const b = Math.round(ab * inv + bb * t);
   return `rgb(${r},${g},${b})`;
+}
+
+function pointSegmentDistanceSq(point: Vector3, from: Vector3, to: Vector3): number {
+  const vx = to.x - from.x;
+  const vy = to.y - from.y;
+  const vz = to.z - from.z;
+  const lengthSq = vx * vx + vy * vy + vz * vz;
+  const t =
+    lengthSq > 0
+      ? Math.max(
+          0,
+          Math.min(
+            1,
+            ((point.x - from.x) * vx + (point.y - from.y) * vy + (point.z - from.z) * vz) /
+              lengthSq
+          )
+        )
+      : 0;
+  const dx = point.x - (from.x + vx * t);
+  const dy = point.y - (from.y + vy * t);
+  const dz = point.z - (from.z + vz * t);
+  return dx * dx + dy * dy + dz * dz;
+}
+
+function carveRadiusAt(carve: CloudCarve): number {
+  const reform = Math.max(
+    0,
+    Math.min(
+      1,
+      (carve.age - CLOUD_CARVE_LIFETIME * 0.55) / (CLOUD_CARVE_LIFETIME * 0.45)
+    )
+  );
+  return carve.radius * (1 - reform);
 }
 
 /**
@@ -170,6 +211,7 @@ export class CloudField {
   private readonly shadowCasters: CloudShadowCaster[] = [];
   private readonly seed: number;
   private readonly scratchPos: Vector3 = { x: 0, y: 0, z: 0 };
+  private readonly scratchLocal: Vector3 = { x: 0, y: 0, z: 0 };
   private readonly renderPool: PooledRenderable[] = [];
 
   constructor(seed: number, count = 30) {
@@ -195,10 +237,6 @@ export class CloudField {
           shadeBias: -0.35,
           variant: (i + k) % VARIANTS,
           isCore: false,
-          impactX: 0,
-          impactY: 0,
-          impactZ: 0,
-          impactDelay: 0,
         });
       }
 
@@ -217,10 +255,6 @@ export class CloudField {
           shadeBias: isCrown ? 0.35 : 0.08,
           variant: (i + baseCount + k) % VARIANTS,
           isCore: !isCrown && k % 2 === 1,
-          impactX: 0,
-          impactY: 0,
-          impactZ: 0,
-          impactDelay: 0,
         });
       }
 
@@ -236,7 +270,8 @@ export class CloudField {
         boundRx: rx * 1.15,
         boundRy: ry * 1.15,
         puffs,
-        aircraftInside: false,
+        carves: [],
+        activeCarve: null,
       });
       this.shadowCasters.push({
         x: pos.x,
@@ -294,6 +329,7 @@ export class CloudField {
   update(dt: number, centerPos?: Vector3): void {
     const cx = centerPos ? centerPos.x : 0;
     const cy = centerPos ? centerPos.y : 0;
+    const previousAircraftPosition = this.previousAircraftPosition;
 
     for (let i = 0; i < this.clouds.length; i++) {
       const c = this.clouds[i];
@@ -306,40 +342,103 @@ export class CloudField {
       c.position.x = cx + dx;
       c.position.y = cy + dy;
 
-      for (let pi = 0; pi < c.puffs.length; pi++) {
-        const puff = c.puffs[pi];
-        if (puff.impactDelay > 0) {
-          puff.impactDelay = Math.max(0, puff.impactDelay - dt);
-          continue;
+      for (let ci = c.carves.length - 1; ci >= 0; ci--) {
+        const carve = c.carves[ci];
+        carve.age += dt;
+        if (carve.age > CLOUD_CARVE_LIFETIME) {
+          if (c.activeCarve === carve) c.activeCarve = null;
+          c.carves.splice(ci, 1);
         }
-        const damp = Math.exp(-1.15 * dt);
-        puff.impactX *= damp;
-        puff.impactY *= damp;
-        puff.impactZ *= damp;
       }
 
-      if (centerPos) {
-        const cdx = centerPos.x - c.position.x;
-        const cdy = centerPos.y - c.position.y;
-        const cdz = centerPos.z - c.position.z;
-        const inside =
-          (cdx * cdx) / (c.boundRx * c.boundRx) + (cdy * cdy) / (c.boundRy * c.boundRy) < 0.24 &&
-          cdz > -22 &&
-          cdz < 42;
-
-        if (inside && !c.aircraftInside) {
-          for (let pi = 0; pi < c.puffs.length; pi++) {
-            const puff = c.puffs[pi];
-            const len = Math.hypot(puff.dx, puff.dy, puff.dz) || 1;
-            puff.impactDelay = 0.08 + (pi % 5) * 0.03;
-            puff.impactX += (puff.dx / len) * 34;
-            puff.impactY += (puff.dy / len) * 28;
-            puff.impactZ += (puff.dz / len) * 14;
-          }
-        }
-        c.aircraftInside = inside;
+      if (centerPos && previousAircraftPosition) {
+        this.carveSweptPath(c, previousAircraftPosition, centerPos);
+      } else {
+        c.activeCarve = null;
       }
     }
+
+    this.previousAircraftPosition = centerPos ? { ...centerPos } : null;
+  }
+
+  private previousAircraftPosition: Vector3 | null = null;
+
+  private carveSweptPath(cloud: CloudInstance, from: Vector3, to: Vector3): void {
+    const distance = Math.hypot(to.x - from.x, to.y - from.y, to.z - from.z);
+    if (distance > 240) {
+      cloud.activeCarve = null;
+      return;
+    }
+    const steps = Math.max(1, Math.ceil(distance / CLOUD_CARVE_SAMPLE_STEP));
+    let firstInside: Vector3 | null = null;
+    let lastInside: Vector3 | null = null;
+
+    for (let i = 0; i <= steps; i++) {
+      const t = i / steps;
+      const point = {
+        x: from.x + (to.x - from.x) * t,
+        y: from.y + (to.y - from.y) * t,
+        z: from.z + (to.z - from.z) * t,
+      };
+      const dx = point.x - cloud.position.x;
+      const dy = point.y - cloud.position.y;
+      const dz = point.z - cloud.position.z;
+      if (
+        (dx * dx) / (cloud.boundRx * cloud.boundRx) + (dy * dy) / (cloud.boundRy * cloud.boundRy) > 1.15 ||
+        dz < -50 ||
+        dz > 70
+      ) {
+        continue;
+      }
+
+      let intersectsPuff = false;
+      for (let pi = 0; pi < cloud.puffs.length; pi++) {
+        const puff = cloud.puffs[pi];
+        const pdx = dx - puff.dx;
+        const pdy = dy - puff.dy;
+        const pdz = dz - puff.dz;
+        const puffRadius = puff.radius * 1.1;
+        if (pdx * pdx + pdy * pdy + pdz * pdz <= puffRadius * puffRadius) {
+          intersectsPuff = true;
+          break;
+        }
+      }
+      if (!intersectsPuff) continue;
+      if (!firstInside) firstInside = point;
+      lastInside = point;
+    }
+
+    if (!firstInside || !lastInside) {
+      cloud.activeCarve = null;
+      return;
+    }
+
+    const localFrom = {
+      x: firstInside.x - cloud.position.x,
+      y: firstInside.y - cloud.position.y,
+      z: firstInside.z - cloud.position.z,
+    };
+    const localTo = {
+      x: lastInside.x - cloud.position.x,
+      y: lastInside.y - cloud.position.y,
+      z: lastInside.z - cloud.position.z,
+    };
+    const active = cloud.activeCarve;
+    if (active && Math.sqrt(pointSegmentDistanceSq(active.to, localFrom, localFrom)) <= CLOUD_CARVE_RADIUS * 2.5) {
+      active.to = localTo;
+      active.age = 0;
+      return;
+    }
+
+    const carve: CloudCarve = {
+      from: localFrom,
+      to: localTo,
+      radius: CLOUD_CARVE_RADIUS,
+      age: 0,
+    };
+    cloud.carves.push(carve);
+    if (cloud.carves.length > MAX_CLOUD_CARVES) cloud.carves.shift();
+    cloud.activeCarve = carve;
   }
 
   getShadowCasters(): readonly CloudShadowCaster[] {
@@ -362,11 +461,17 @@ export class CloudField {
       const cdz = camPos.z - cloud.position.z;
       if (cdx * cdx + cdy * cdy > 140 * 140 || cdz < -36 || cdz > 62) continue;
 
+      const localCamera = { x: cdx, y: cdy, z: cdz };
+      if (cloud.carves.some((carve) => {
+        const radius = carveRadiusAt(carve);
+        return radius > 0 && pointSegmentDistanceSq(localCamera, carve.from, carve.to) < radius * radius;
+      })) continue;
+
       for (let pi = 0; pi < cloud.puffs.length; pi++) {
         const p = cloud.puffs[pi];
-        const dx = camPos.x - (cloud.position.x + p.dx);
-        const dy = camPos.y - (cloud.position.y + p.dy);
-        const dz = camPos.z - (cloud.position.z + p.dz);
+        const dx = localCamera.x - p.dx;
+        const dy = localCamera.y - p.dy;
+        const dz = localCamera.z - p.dz;
         const dist = Math.hypot(dx / (p.radius * 1.35), dy / (p.radius * 1.35), dz / (p.radius * 0.95));
         if (dist < 1) {
           const factor = 1 - dist;
@@ -405,14 +510,38 @@ export class CloudField {
         const p = cloud.puffs[pi];
         if (distantLod && p.isCore) continue;
 
-        scratch.x = cloud.position.x + p.dx + p.impactX;
-        scratch.y = cloud.position.y + p.dy + p.impactY;
-        scratch.z = cloud.position.z + p.dz + p.impactZ;
+        const localPuff = this.scratchLocal;
+        localPuff.x = p.dx;
+        localPuff.y = p.dy;
+        localPuff.z = p.dz;
+        let carveScale = 1;
+        let hiddenByCarve = false;
+        for (let ci = 0; ci < cloud.carves.length; ci++) {
+          const carve = cloud.carves[ci];
+          const carveRadius = carveRadiusAt(carve);
+          if (carveRadius <= 0) continue;
+          const distance = Math.sqrt(pointSegmentDistanceSq(localPuff, carve.from, carve.to));
+          const innerRadius = carveRadius * 0.62;
+          if (distance < innerRadius) {
+            hiddenByCarve = true;
+            break;
+          }
+          const outerRadius = carveRadius + p.radius * 0.68;
+          if (distance < outerRadius) {
+            const edgeScale = 0.2 + 0.8 * ((distance - innerRadius) / Math.max(1, outerRadius - innerRadius));
+            carveScale = Math.min(carveScale, edgeScale);
+          }
+        }
+        if (hiddenByCarve) continue;
+
+        scratch.x = cloud.position.x + p.dx;
+        scratch.y = cloud.position.y + p.dy;
+        scratch.z = cloud.position.z + p.dz;
 
         const proj = projectPoint(scratch, camera, { width, height });
         if (!proj.visible) continue;
 
-        const sizePx = Math.max(6, Math.round(p.radius * 2.25 * proj.scale));
+        const sizePx = Math.max(4, Math.round(p.radius * 2.25 * proj.scale * carveScale));
         if (
           proj.screenX + sizePx < 0 ||
           proj.screenX - sizePx > width ||
