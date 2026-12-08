@@ -82,6 +82,9 @@ export class Presenter {
   private warningBeepTimer = 0;
   private lastHudPushMs = 0;
   private lastHudKey = '';
+  private objectiveHint = '';
+  private objectiveHintTimer = 0;
+  private lastObjectivePhaseKey = '';
 
   private readonly onWindowResize = (): void => {
     this.renderer.resize();
@@ -195,6 +198,7 @@ export class Presenter {
   /** Reacts to one simulation step: sounds, particles, camera, world animation. */
   onSimStep(dt: number, events: readonly SimEvent[]): void {
     for (const ev of events) this.handleEvent(ev);
+    this.updateObjectiveHint(dt);
 
     const local = this.local;
     const ejecting = local.ejection.isActive();
@@ -262,6 +266,24 @@ export class Presenter {
     }
     this.camera.update(local.state, dt);
     this.sound.update(local.state, ejecting);
+  }
+
+  private updateObjectiveHint(dt: number): void {
+    const director = this.sim.levelDirector;
+    if (!director) return;
+    const key = `${director.level}:${director.phase}`;
+    if (key !== this.lastObjectivePhaseKey) {
+      this.lastObjectivePhaseKey = key;
+      if (director.phase === 'briefing' && director.level === 3) {
+        this.objectiveHint = 'RUDAL: pecahkan perisai Warder. Setelah gelembung biru padam, habisi dengan laser.';
+        this.objectiveHintTimer = 6;
+      } else if (director.phase === 'briefing' && director.level === 7) {
+        this.objectiveHint = 'Carrier kebal selama drone pelindung masih hidup. Hancurkan semua drone pelindung, lalu serang Carrier.';
+        this.objectiveHintTimer = 6;
+      }
+    } else {
+      this.objectiveHintTimer = Math.max(0, this.objectiveHintTimer - dt);
+    }
   }
 
   private updateEvadeRing(local: PlayerSim, dt: number): void {
@@ -471,10 +493,10 @@ export class Presenter {
           maxHealth: bossState.maxHealth,
           phase: bossState.phase,
           maxPhases: bossState.maxPhases,
-          invulnerable: bossState.invulnTimer > 0,
+          invulnerable: this.sim.isBossShielded(),
         }
       : null;
-    const hudKey = `${cameraMode}|${this.renderer.quality}|${this.world.weather}|${this.sound.isMuted()}|${ejectionPhase}|${hitMarker}|${damageVisible}|${this.evadeFeedback}|${evadeReady}|${incoming.inEvadeWindow}|${incoming.count}|${local.score}|${local.deaths}|${local.progression.level}|${missionProg?.current ?? local.progression.killsInLevel}|${mission?.phase ?? ''}|${boss?.phase ?? 0}|${local.regen.active ? 1 : 0}|${laserWarning ? 1 : 0}|${this.sim.matchResult ? 1 : 0}|${lockedReady}|${local.weapons.cannonOverheated}`;
+    const hudKey = `${cameraMode}|${this.renderer.quality}|${this.world.weather}|${this.sound.isMuted()}|${ejectionPhase}|${hitMarker}|${damageVisible}|${this.evadeFeedback}|${evadeReady}|${incoming.inEvadeWindow}|${incoming.count}|${local.score}|${local.deaths}|${local.progression.level}|${missionProg?.current ?? local.progression.killsInLevel}|${mission?.phase ?? ''}|${boss?.phase ?? 0}|${local.regen.active ? 1 : 0}|${laserWarning ? 1 : 0}|${this.sim.matchResult ? 1 : 0}|${lockedReady}|${local.weapons.cannonOverheated}|${this.objectiveHintTimer > 0 ? this.objectiveHint : ''}`;
 
     if (hudKey !== this.lastHudKey || nowMs - this.lastHudPushMs >= 50) {
       this.lastHudKey = hudKey;
@@ -539,6 +561,7 @@ export class Presenter {
         regenCapRatio: mods.regenCapRatio,
         laserWarning,
         mission,
+        objectiveHint: this.objectiveHintTimer > 0 ? this.objectiveHint : null,
         boss,
       });
 

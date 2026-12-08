@@ -63,6 +63,7 @@ function flightProfile(enemy: EnemyAircraft): EnemyFlightProfile {
   }
   switch (enemy.kind ?? 'interceptor') {
     case 'striker':
+    case 'warder':
     case 'drone':
       return {
         commitRange: 640,
@@ -122,6 +123,8 @@ export interface EnemyAircraft {
   attackWindowOpen?: boolean;
   isBoss?: boolean;
   bossId?: BossId;
+  protectedByEscort?: boolean;
+  bossEscort?: boolean;
   renderScaleMul?: number;
   bossPose?: {
     aimTimer: number;
@@ -298,7 +301,8 @@ export class EnemyManager {
   spawnAdditionalRoster(
     roster: readonly { kind: EnemyKindId; count: number }[],
     playerPos: Vector3,
-    playerYaw: number
+    playerYaw: number,
+    bossEscort = false
   ): void {
     const fwdX = Math.sin(playerYaw);
     const fwdY = Math.cos(playerYaw);
@@ -334,6 +338,7 @@ export class EnemyManager {
           shield: def.maxShield,
           maxShield: def.maxShield,
           kind: entry.kind,
+          bossEscort,
           weaponCooldown: 2.8 + idx * 0.9,
           burstRemaining: 0,
           burstTimer: 0,
@@ -450,7 +455,8 @@ export class EnemyManager {
     if (!e || !e.alive) return false;
     let hpDamage = amount;
     if ((e.shield ?? 0) > 0) {
-      const mul = source === 'cannon' ? 1.5 : 0.5;
+      if (e.kind === 'warder' && source !== 'missile') return false;
+      const mul = e.kind === 'warder' ? 1 : source === 'cannon' ? 1.5 : 0.5;
       const effective = amount * mul;
       const remainingShield = (e.shield ?? 0) - effective;
       if (remainingShield >= 0) {
@@ -458,6 +464,7 @@ export class EnemyManager {
         return false;
       }
       e.shield = 0;
+      if (e.kind === 'warder') return false;
       hpDamage = -remainingShield / mul;
     }
     const next = (e.health ?? 100) - hpDamage;
@@ -655,7 +662,7 @@ export class EnemyManager {
       const kind = e.kind ?? 'interceptor';
       if (e.isBoss) {
         // BossController drives boss weapons & phase patterns
-      } else if (kind === 'striker') {
+      } else if (kind === 'striker' || kind === 'warder') {
         if ((e.telegraphTimer ?? 0) > 0) {
           e.telegraphTimer = Math.max(0, (e.telegraphTimer ?? 0) - dt);
           if (e.telegraphTimer === 0) {

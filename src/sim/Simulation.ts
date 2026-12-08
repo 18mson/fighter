@@ -303,9 +303,11 @@ export class Simulation {
             this.enemies.spawnAdditionalRoster(
               dirRes.spawnBoss.escortRoster,
               firstPlayer.state.position,
-              firstPlayer.state.yaw
+              firstPlayer.state.yaw,
+              true
             );
           }
+          this.refreshBossEscortShield();
           this.events.push({
             type: 'levelPhase',
             phase: this.levelDirector.phase,
@@ -441,7 +443,7 @@ export class Simulation {
       getGroundHeight: (x, y) => this.terrain.getGroundHeightAt(x, y),
       onEnemyHit: (enemyId, pos, ownerId) => {
         const hitEnemy = this.enemies.getEnemyById(enemyId);
-        if (hitEnemy?.isBoss && this.boss.isInvulnerable()) {
+        if (hitEnemy?.isBoss && this.isBossShielded()) {
           this.events.push({ type: 'spark', position: { ...pos }, count: 6 });
           return;
         }
@@ -633,7 +635,7 @@ export class Simulation {
       const target = this.enemies.getEnemyById(targetId);
       if (!target) continue;
       const damage = 8 * count;
-      if (target.isBoss && this.boss.isInvulnerable()) {
+      if (target.isBoss && this.isBossShielded()) {
         this.events.push({ type: 'spark', position: { ...target.position }, count: 4 });
         player.wingmanShotTimer = 1.2;
         continue;
@@ -721,7 +723,7 @@ export class Simulation {
         const dz = b.position.z - e.position.z;
         if (dx * dx + dy * dy + dz * dz <= hitRadiusSq) {
           b.active = false;
-          if (e.isBoss && this.boss.isInvulnerable()) {
+          if (e.isBoss && this.isBossShielded()) {
             this.events.push({ type: 'spark', position: { ...b.position }, count: 4 });
             continue;
           }
@@ -736,6 +738,20 @@ export class Simulation {
         }
       }
     }
+  }
+
+  isBossShielded(): boolean {
+    const boss = this.boss.getState();
+    const enemy = boss ? this.enemies.getEnemyById(boss.enemyId) : undefined;
+    return this.boss.isInvulnerable() || Boolean(enemy?.protectedByEscort);
+  }
+
+  private refreshBossEscortShield(): void {
+    const boss = this.boss.getState();
+    if (!boss || boss.id !== 'carrier') return;
+    const bossEnemy = this.enemies.getEnemyById(boss.enemyId);
+    if (!bossEnemy) return;
+    bossEnemy.protectedByEscort = this.enemies.getEnemies().some((e) => e.alive && e.bossEscort);
   }
 
   private resolveCannonHitsOnPlayers(): void {
@@ -812,6 +828,7 @@ export class Simulation {
     }
     this.events.push({ type: 'explosion', position: { ...pos }, size: 28 });
     this.events.push({ type: 'enemyDestroyed', enemyId, position: { ...pos }, killerId });
+    this.refreshBossEscortShield();
 
     const killer = this.players.get(killerId);
     if (!killer) return;

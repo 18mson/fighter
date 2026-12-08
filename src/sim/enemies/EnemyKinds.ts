@@ -4,6 +4,7 @@ export type EnemyKindId =
   | 'laser_gunner'
   | 'lancer'
   | 'aegis'
+  | 'warder'
   | 'drone';
 
 export type EnemyWeaponKind =
@@ -62,6 +63,14 @@ export const ENEMY_KINDS: Record<EnemyKindId, EnemyKindDef> = {
     speed: 104,
     turnRate: 0.68,
     weapon: 'missile',
+  },
+  warder: {
+    id: 'warder',
+    maxHealth: 100,
+    maxShield: 100,
+    speed: 100,
+    turnRate: 0.62,
+    weapon: 'cannon_burst',
   },
   drone: {
     id: 'drone',

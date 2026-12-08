@@ -40,6 +40,7 @@ export class EnemyView {
     this.kindRenderers.set('lancer', new SpriteStackRenderer(lancerAtlas.canvas, lancerAtlas.stack));
     const aegisAtlas = createAircraftSpriteAtlas(AEGIS_PALETTE, 'enemy-aegis-v1');
     this.kindRenderers.set('aegis', new SpriteStackRenderer(aegisAtlas.canvas, aegisAtlas.stack));
+    this.kindRenderers.set('warder', new SpriteStackRenderer(aegisAtlas.canvas, aegisAtlas.stack));
     const droneAtlas = createAircraftSpriteAtlas(DRONE_PALETTE, 'enemy-drone-v1');
     this.kindRenderers.set('drone', new SpriteStackRenderer(droneAtlas.canvas, droneAtlas.stack));
   }
@@ -136,6 +137,16 @@ export class EnemyView {
               flameLevel: 1,
               flameTime: timeSec + i * 0.37,
             });
+          }
+          if ((e.kind === 'warder' && (e.shield ?? 0) > 0) || e.protectedByEscort) {
+            const radiusX = Math.max(9, 14 * renderScale);
+            const radiusY = Math.max(6, 9 * renderScale);
+            ctx.save();
+            ctx.fillStyle = 'rgba(56, 189, 248, 0.16)';
+            ctx.beginPath();
+            ctx.ellipse(proj.screenX, proj.screenY, radiusX, radiusY, 0, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.restore();
           }
           if (telegraph) {
             ctx.save();

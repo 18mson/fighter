@@ -62,6 +62,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({ onAction }) => {
     regenCapRatio,
     laserWarning,
     mission,
+    objectiveHint,
     boss,
   } = state;
 
@@ -411,6 +412,17 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({ onAction }) => {
           <div className="text-sm font-bold tracking-[0.16em] text-white mt-0.5">
             {mission.levelName.toUpperCase()}
           </div>
+        </div>
+      )}
+
+      {objectiveHint && (
+        <div
+          className="absolute top-[14%] right-3 md:right-5 z-20 w-[min(76vw,19rem)] border border-sky-300/80 bg-slate-950/95 px-3 py-2 text-left shadow-lg pointer-events-none"
+          role="status"
+          aria-live="polite"
+        >
+          <div className="text-[10px] font-bold tracking-[0.16em] text-sky-300">OBJECTIVE TIP</div>
+          <div className="mt-1 text-xs leading-relaxed font-semibold text-white">{objectiveHint}</div>
         </div>
       )}
 

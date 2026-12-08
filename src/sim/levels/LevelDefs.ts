@@ -23,7 +23,8 @@ export const LEVEL_DEFS: readonly LevelDef[] = [
     roster: [
       { kind: 'interceptor', count: 4 },
       { kind: 'striker', count: 2 },
-      { kind: 'laser_gunner', count: 2 },
+      { kind: 'laser_gunner', count: 1 },
+      { kind: 'warder', count: 1 },
     ],
   },
   {
@@ -55,7 +56,7 @@ export const LEVEL_DEFS: readonly LevelDef[] = [
     id: 7,
     name: 'BOSS: Carrier',
     mission: { type: 'boss', boss: 'carrier' },
-    roster: [],
+    roster: [{ kind: 'drone', count: 2 }],
   },
   {
     id: 8,

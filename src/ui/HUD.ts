@@ -60,6 +60,7 @@ export interface HudState {
   regenCapRatio?: number;
   laserWarning?: boolean;
   mission?: { phase: LevelPhase; levelName: string; label: string; current: number; target: number } | null;
+  objectiveHint?: string | null;
   boss?: { displayName: string; health: number; maxHealth: number; phase: number; maxPhases: number; invulnerable: boolean } | null;
 }
 
