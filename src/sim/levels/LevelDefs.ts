@@ -40,6 +40,7 @@ export const LEVEL_DEFS: readonly LevelDef[] = [
     roster: [
       { kind: 'lancer', count: 3 },
       { kind: 'interceptor', count: 3 },
+      { kind: 'warder', count: 1 },
     ],
   },
   {
@@ -47,9 +48,10 @@ export const LEVEL_DEFS: readonly LevelDef[] = [
     name: 'Shield Wall',
     mission: { type: 'eliminate', count: 10 },
     roster: [
-      { kind: 'aegis', count: 4 },
+      { kind: 'aegis', count: 2 },
       { kind: 'striker', count: 4 },
       { kind: 'laser_gunner', count: 2 },
+      { kind: 'warder', count: 2 },
     ],
   },
   {

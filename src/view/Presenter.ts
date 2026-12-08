@@ -277,6 +277,12 @@ export class Presenter {
       if (director.phase === 'briefing' && director.level === 3) {
         this.objectiveHint = 'RUDAL: pecahkan perisai Warder. Setelah gelembung biru padam, habisi dengan laser.';
         this.objectiveHintTimer = 6;
+      } else if (director.phase === 'briefing' && director.level === 5) {
+        this.objectiveHint = 'Warder ikut menjaga area: pecahkan perisainya dengan rudal, lalu habisi dengan laser.';
+        this.objectiveHintTimer = 6;
+      } else if (director.phase === 'briefing' && director.level === 6) {
+        this.objectiveHint = 'Ada dua Warder. Gunakan rudal untuk membuka perisai mereka, lalu lanjutkan dengan laser.';
+        this.objectiveHintTimer = 6;
       } else if (director.phase === 'briefing' && director.level === 7) {
         this.objectiveHint = 'Carrier kebal selama drone pelindung masih hidup. Hancurkan semua drone pelindung, lalu serang Carrier.';
         this.objectiveHintTimer = 6;
