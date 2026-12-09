@@ -17,7 +17,7 @@ import {
   type TerrainAtlas,
   type TerrainTile,
 } from '../world/TerrainAtlas';
-import { BAYER_8X8, DITHER_INV_ZONE, ditherRampBandedInv, sharpenFracInv } from './Dither';
+import { BAYER_8X8, DITHER_INV_ZONE, sharpenFracInv } from './Dither';
 import { WORLD_FOG_CACHES, WORLD_PALETTES } from './Palette';
 
 export interface CloudShadowCaster {
@@ -97,6 +97,16 @@ function sampleWorldHeightFast(
   const h0 = h00 + (h10 - h00) * fx;
   const h1 = h01 + (h11 - h01) * fx;
   return h0 + (h1 - h0) * fy;
+}
+
+/** Picks a discrete band color from a packed ABGR ramp without dithering. */
+function sampleRampBanded(ramp: readonly number[], t: number): number {
+  const n = ramp.length;
+  if (n === 0) return 0;
+  if (n === 1 || t <= 0) return ramp[0];
+  if (t >= 1) return ramp[n - 1];
+  const idx = Math.min(n - 1, (t * n) | 0);
+  return ramp[idx];
 }
 
 export class TerrainRaycaster {
@@ -295,7 +305,7 @@ export class TerrainRaycaster {
         ) {
           prevWasSky = true;
           const skyT = 1 - rayZ * 2.25;
-          pixels[idx] = ditherRampBandedInv(skyRamp, skyT < 0 ? 0 : skyT > 1 ? 1 : skyT, sx, sy, DITHER_INV_ZONE.sky);
+          pixels[idx] = sampleRampBanded(skyRamp, skyT < 0 ? 0 : skyT > 1 ? 1 : skyT);
           depthBuf[idx] = 1e9;
           rayX -= stepVX;
           rayY -= stepVY;
@@ -680,7 +690,7 @@ export class TerrainRaycaster {
         } else {
           prevWasSky = true;
           const skyT = 1 - rayZ * 2.25;
-          pixels[idx] = ditherRampBandedInv(skyRamp, skyT < 0 ? 0 : skyT > 1 ? 1 : skyT, sx, sy, DITHER_INV_ZONE.sky);
+          pixels[idx] = sampleRampBanded(skyRamp, skyT < 0 ? 0 : skyT > 1 ? 1 : skyT);
           depthBuf[idx] = 1e9;
         }
 

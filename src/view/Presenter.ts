@@ -22,6 +22,7 @@ import { HUD, type EvadeFeedback } from '../ui/HUD';
 import { saveSettings, type GameSettings } from '../ui/SettingsPanel';
 import { expLerp, radToDeg, wrapAngle } from '../utils/MathUtils';
 import type { Vector3 } from '../types';
+import { CARRIER_CARVE_PROFILE, JET_CARVE_PROFILE } from '../world/CloudCarve';
 import type { World } from '../world/World';
 import { EnemyView } from './EnemyView';
 
@@ -245,6 +246,18 @@ export class Presenter {
     }
 
     this.updateEvadeRing(local, dt);
+
+    // Every aircraft cuts the clouds it flies through (holes heal on their own).
+    // Run before world.update so this frame's contacts erode clouds on the same frame.
+    if (!ejecting) this.world.carveClouds('local', local.state);
+    for (const pilot of this.sim.players.values()) {
+      if (pilot.id !== this.localId && pilot.phase === 'alive') this.world.carveClouds(`p:${pilot.id}`, pilot.state);
+    }
+    for (const e of this.sim.enemies.getEnemies()) {
+      if (!e.alive) continue;
+      const boss = e.isBoss && e.bossId === 'carrier';
+      this.world.carveClouds(e.id, e, boss ? CARRIER_CARVE_PROFILE : JET_CARVE_PROFILE);
+    }
 
     const cameraTargetPos: Vector3 = ejecting ? local.ejection.getFocusPosition() : local.state.position;
     this.world.update(dt, cameraTargetPos);

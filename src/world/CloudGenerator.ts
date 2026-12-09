@@ -1,61 +1,98 @@
 import { SeededRandom } from '../core/Random';
+import { GAME_CONFIG } from '../core/GameConfig';
 import { projectPoint } from '../engine/Projection';
-import { BAYER_4X4 } from '../rendering/Dither';
 import type { CloudShadowCaster } from '../rendering/TerrainRaycaster';
 import type { CameraState, RenderableItem, Vector3 } from '../types';
 import type { WeatherMode } from './Ocean';
+import { CloudVolume, CLOUD_VS, HP_MIN, type CloudPuffShape } from './CloudVoxels';
+import {
+  PAL_BOTTOM,
+  PAL_SHADE,
+  PAL_SUN,
+  PAL_TOP,
+  makeRasterCamera,
+  rasterizeCloud,
+  resetBand,
+  type RasterBand,
+} from './CloudRaster';
 
-interface CloudPuff {
-  dx: number;
-  dy: number;
-  dz: number;
-  radius: number;
-  shadeBias: number;
-  variant: number;
-  isCore: boolean;
-}
+/**
+ * Stacked-layer voxel clouds that erode where aircraft touch them.
+ *
+ * - Layout (positions, sizes, lobes) is generated exactly as before; each lobe then becomes a dome of stacked layers
+ *   in a CloudVolume built lazily the first time the cloud is near enough to matter.
+ * - Aircraft call carve() every frame with their body samples; update() turns that contact into gradual, per-voxel
+ *   damage. Damaged voxels dissolve pixel by pixel and regrow slowly, from intact cloud outwards.
+ * - Three levels of detail keep a voxel at about one pixel or more on screen.
+ */
 
-interface CloudCarve {
-  from: Vector3;
-  to: Vector3;
-  radius: number;
-  age: number;
-}
-
-export interface CloudInstance {
+export interface CloudInstance extends CloudPuffLayout {
   position: Vector3;
   velocityX: number;
   velocityY: number;
   boundRx: number;
   boundRy: number;
-  puffs: CloudPuff[];
-  carves: CloudCarve[];
-  activeCarve: CloudCarve | null;
+  /** Built lazily. */
+  volume: CloudVolume | null;
+  /** Contacts registered by carve() since the last update: [x, y, z, radius] quads, cloud-local. */
+  pending: number[];
+  /** Aircraft near this cloud as of the last update: [id, worldX, worldY, worldZ] quads. */
+  occupants: number[];
+  /** Written by carve() during a frame, swapped into `occupants` by update(). */
+  occupantsNext: number[];
+  layoutIndex: number;
 }
 
-interface PooledRenderable {
+interface CloudPuffLayout {
+  puffs: CloudPuffShape[];
+}
+
+interface BandEntry {
+  canvas: HTMLCanvasElement;
+  ctx: CanvasRenderingContext2D;
+  img: ImageData;
+  band: RasterBand;
+  width: number;
+  height: number;
+  /** Area drawn this frame. */
+  dx: number;
+  dy: number;
+  dw: number;
+  dh: number;
   item: RenderableItem;
-  sprite: HTMLCanvasElement | null;
-  drawX: number;
-  drawY: number;
-  wPx: number;
-  hPx: number;
+}
+
+interface Crumb {
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  age: number;
+  life: number;
+  size: number;
+  tone: number;
 }
 
 const CLOUD_SPAN = 4200;
 const HALF_SPAN = CLOUD_SPAN * 0.5;
-const CLOUD_CARVE_RADIUS = 22;
-const CLOUD_CARVE_SAMPLE_STEP = 10;
-const CLOUD_CARVE_LIFETIME = 28;
-const MAX_CLOUD_CARVES = 12;
-const PUFF_SIZE = 28;
-const VARIANTS = 4;
-const HAZE_TIERS = 3;
-const SHADE_TIERS = 4;
 
-// 4 tones per weather: [deep underside, shadow/ambient, sunlit body, crown highlight]
+/** Camera depth under which a cloud uses each level of detail (voxel stays >= ~1px on screen). */
+const LOD0_DEPTH = 700;
+const LOD1_DEPTH = 1600;
+const MAX_CLOUD_DEPTH = 3800;
+const MAX_VOLUMES_PER_FRAME = 4;
+/** At most this many clouds per frame are drawn at full detail (the nearest); the rest drop a level. */
+const MAX_FULL_DETAIL = 3;
+const MAX_BANDS = 4;
+const MAX_CRUMBS = 160;
+/** Chance that a removed voxel throws off a visible crumb. */
+const CRUMB_CHANCE = 0.45;
+
+// 4 tones per weather: [deep underside, shadow wall, sunlit wall, top ledge]
 const CLOUD_WEATHER_TONES: Record<WeatherMode, readonly [string, string, string, string]> = {
-  daylight: ['#6c8ec0', '#96b6e0', '#d7e7fa', '#ffffff'],
+  daylight: ['#7f9ccd', '#b4c4ec', '#d6e2f8', '#ffffff'],
   sunset: ['#64476b', '#9c657c', '#e09a86', '#ffebd2'],
   overcast: ['#5c6b7d', '#7f8fa1', '#aebccb', '#d7e0e8'],
   storm: ['#2a3544', '#405064', '#5c6e84', '#8093a8'],
@@ -68,151 +105,46 @@ const WEATHER_FOG_HEX: Record<WeatherMode, string> = {
   storm: '#617182',
 };
 
+const HAZE_BLEND = [0, 0.38, 0.72];
+
 function parseHex(hex: string): [number, number, number] {
   const n = parseInt(hex.slice(1), 16);
   return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
 }
 
-function mixCss(hexA: string, hexB: string, t: number): string {
+function mixRgb(hexA: string, hexB: string, t: number): [number, number, number] {
   const [ar, ag, ab] = parseHex(hexA);
   const [br, bg, bb] = parseHex(hexB);
   const inv = 1 - t;
-  const r = Math.round(ar * inv + br * t);
-  const g = Math.round(ag * inv + bg * t);
-  const b = Math.round(ab * inv + bb * t);
-  return `rgb(${r},${g},${b})`;
+  return [Math.round(ar * inv + br * t), Math.round(ag * inv + bg * t), Math.round(ab * inv + bb * t)];
 }
 
-function pointSegmentDistanceSq(point: Vector3, from: Vector3, to: Vector3): number {
-  const vx = to.x - from.x;
-  const vy = to.y - from.y;
-  const vz = to.z - from.z;
-  const lengthSq = vx * vx + vy * vy + vz * vz;
-  const t =
-    lengthSq > 0
-      ? Math.max(
-          0,
-          Math.min(
-            1,
-            ((point.x - from.x) * vx + (point.y - from.y) * vy + (point.z - from.z) * vz) /
-              lengthSq
-          )
-        )
-      : 0;
-  const dx = point.x - (from.x + vx * t);
-  const dy = point.y - (from.y + vy * t);
-  const dz = point.z - (from.z + vz * t);
-  return dx * dx + dy * dy + dz * dz;
-}
-
-function carveRadiusAt(carve: CloudCarve): number {
-  const reform = Math.max(
-    0,
-    Math.min(
-      1,
-      (carve.age - CLOUD_CARVE_LIFETIME * 0.55) / (CLOUD_CARVE_LIFETIME * 0.45)
-    )
-  );
-  return carve.radius * (1 - reform);
-}
-
-/**
- * Generates a crisp pixel-art 3D puff sprite (28x28) with Bayer 4x4 dithered silhouette
- * and directional lighting tailored to its 3D shadeTier (0=underside .. 3=crown-highlight).
- */
-function makePuffSprite(
-  seed: number,
-  variant: number,
-  weather: WeatherMode,
-  hazeTier: number,
-  shadeTier: number
-): HTMLCanvasElement | null {
-  if (typeof document === 'undefined') return null;
-
-  const c = document.createElement('canvas');
-  c.width = PUFF_SIZE;
-  c.height = PUFF_SIZE;
-  const g = c.getContext('2d');
-  if (!g) return c;
-
-  const rng = new SeededRandom(seed + variant * 193);
-  const fogHex = WEATHER_FOG_HEX[weather];
-  const baseTones = CLOUD_WEATHER_TONES[weather];
-  const hazeBlend = hazeTier === 0 ? 0 : hazeTier === 1 ? 0.38 : 0.72;
-  const tones = baseTones.map((t) => mixCss(t, fogHex, hazeBlend));
-
-  const half = PUFF_SIZE * 0.5;
-  const baseR = PUFF_SIZE * 0.39;
-  const ph1 = rng.range(0, 6.28);
-  const ph2 = rng.range(0, 6.28);
-
-  // Subtle sub-lobes give each puff organic cumulus edges rather than a bare circle
-  const subCount = 3;
-  const subX: number[] = [];
-  const subY: number[] = [];
-  const subR: number[] = [];
-  for (let i = 0; i < subCount; i++) {
-    const a = (i / subCount) * Math.PI * 2 + variant * 1.1;
-    subX.push(half + Math.cos(a) * 3.2);
-    subY.push(half + Math.sin(a) * 2.6);
-    subR.push(baseR * rng.range(0.76, 0.9));
-  }
-
-  // Shift lighting threshold based on 3D puff tier (underside vs crown)
-  const tierBias = (shadeTier - 1.5) * 0.28;
-
-  for (let y = 0; y < PUFF_SIZE; y++) {
-    for (let x = 0; x < PUFF_SIZE; x++) {
-      let minDist = ((x - half) * (x - half) + (y - half) * (y - half)) / (baseR * baseR);
-      for (let i = 0; i < subCount; i++) {
-        const dx = x - subX[i];
-        const dy = y - subY[i];
-        const d2 = (dx * dx + dy * dy) / (subR[i] * subR[i]);
-        if (d2 < minDist) minDist = d2;
-      }
-
-      const ang = Math.atan2(y - half, x - half);
-      const rough = Math.sin(ang * 5 + ph1) * 0.1 + Math.cos(ang * 3 + ph2) * 0.08;
-      if (minDist > 1.0 + rough) continue;
-
-      const bay = BAYER_4X4[((y & 3) << 2) | (x & 3)];
-      if (minDist > 0.78 && bay > 0.65) continue;
-      if (hazeTier === 2 && bay > 0.72 && minDist > 0.45) continue;
-
-      // Directional sunlight from top-left (-0.45, -0.82) + spherical normal falloff
-      const nx = (x - half) / baseR;
-      const ny = (y - half) / baseR;
-      const nz = Math.sqrt(Math.max(0, 1 - Math.min(1, minDist)));
-      const light = -nx * 0.35 - ny * 0.65 + nz * 0.45 + tierBias;
-
-      let band = 1;
-      if (light < -0.15 + bay * 0.14) {
-        band = 0;
-      } else if (light < 0.22 + bay * 0.12) {
-        band = 1;
-      } else if (light < 0.58 - bay * 0.1) {
-        band = 2;
-      } else {
-        band = 3;
-      }
-
-      g.fillStyle = tones[band];
-      g.fillRect(x, y, 1, 1);
-    }
-  }
-
-  return c;
+function abgr(rgb: [number, number, number]): number {
+  return ((255 << 24) | (rgb[2] << 16) | (rgb[1] << 8) | rgb[0]) >>> 0;
 }
 
 export class CloudField {
-  // [tier][shadeTier][variant]
-  private readonly spriteSets = new Map<WeatherMode, (HTMLCanvasElement | null)[][][]>();
   private readonly clouds: CloudInstance[] = [];
   private readonly shadowCasters: CloudShadowCaster[] = [];
   private readonly seed: number;
   private readonly scratchPos: Vector3 = { x: 0, y: 0, z: 0 };
-  private readonly scratchLocal: Vector3 = { x: 0, y: 0, z: 0 };
-  private readonly renderPool: PooledRenderable[] = [];
+  private readonly palettes = new Map<WeatherMode, Uint32Array[]>();
+  private readonly bandPool: BandEntry[] = [];
+  private bandCursor = 0;
+  private readonly crumbs: Crumb[] = [];
+  private nextCrumb = 0;
+  private readonly crumbPool: { item: RenderableItem; x: number; y: number; s: number; css: string }[] = [];
+  private crumbCursor = 0;
+  private readonly splitDepths = new Float32Array(MAX_BANDS);
+  private order = new Int16Array(0);
+  private cloudDepth = new Float32Array(0);
+  private readonly tmpDepths: number[] = [];
+  // state shared with the erosion callback
+  private erodeCloud: CloudInstance | null = null;
+  private erodeX = 0;
+  private erodeY = 0;
+  private erodeZ = 0;
+  private readonly onVoxelRemoved = (x: number, y: number, z: number): void => this.spawnCrumb(x, y, z);
 
   constructor(seed: number, count = 30) {
     this.seed = seed >>> 0;
@@ -222,7 +154,7 @@ export class CloudField {
       const rx = rng.range(56, 98);
       const ry = rx * rng.range(0.68, 0.9);
       const puffCount = 12 + rng.int(0, 6);
-      const puffs: CloudPuff[] = [];
+      const puffs: CloudPuffShape[] = [];
 
       // Base ring + flat-ish underside puffs
       const baseCount = Math.max(5, Math.floor(puffCount * 0.45));
@@ -234,9 +166,6 @@ export class CloudField {
           dy: Math.sin(ang) * dist * (ry / rx),
           dz: rng.range(-6, 3),
           radius: rng.range(24, 34),
-          shadeBias: -0.35,
-          variant: (i + k) % VARIANTS,
-          isCore: false,
         });
       }
 
@@ -252,9 +181,6 @@ export class CloudField {
           dy: Math.sin(ang) * dist * (ry / rx),
           dz,
           radius: isCrown ? rng.range(26, 36) : rng.range(24, 32),
-          shadeBias: isCrown ? 0.35 : 0.08,
-          variant: (i + baseCount + k) % VARIANTS,
-          isCore: !isCrown && k % 2 === 1,
         });
       }
 
@@ -270,8 +196,11 @@ export class CloudField {
         boundRx: rx * 1.15,
         boundRy: ry * 1.15,
         puffs,
-        carves: [],
-        activeCarve: null,
+        volume: null,
+        pending: [],
+        occupants: [],
+        occupantsNext: [],
+        layoutIndex: i,
       });
       this.shadowCasters.push({
         x: pos.x,
@@ -283,53 +212,97 @@ export class CloudField {
     }
   }
 
-  private getSprites(weather: WeatherMode): (HTMLCanvasElement | null)[][][] {
-    let set = this.spriteSets.get(weather);
+  getClouds(): readonly CloudInstance[] {
+    return this.clouds;
+  }
+
+  /** Builds (once) the voxel volume of a cloud. Deterministic per seed and cloud. */
+  ensureVolume(c: CloudInstance): CloudVolume {
+    if (!c.volume) c.volume = new CloudVolume((this.seed * 31 + c.layoutIndex * 977 + 13) >>> 0, c.puffs);
+    return c.volume;
+  }
+
+  private getPalettes(weather: WeatherMode): Uint32Array[] {
+    let set = this.palettes.get(weather);
     if (!set) {
-      set = [];
-      for (let tier = 0; tier < HAZE_TIERS; tier++) {
-        const shadeRows: (HTMLCanvasElement | null)[][] = [];
-        for (let s = 0; s < SHADE_TIERS; s++) {
-          const row: (HTMLCanvasElement | null)[] = [];
-          for (let v = 0; v < VARIANTS; v++) {
-            row.push(makePuffSprite(this.seed + v * 131 + tier * 29 + s * 17, v, weather, tier, s));
-          }
-          shadeRows.push(row);
-        }
-        set.push(shadeRows);
-      }
-      this.spriteSets.set(weather, set);
+      const tones = CLOUD_WEATHER_TONES[weather];
+      const fog = WEATHER_FOG_HEX[weather];
+      set = HAZE_BLEND.map((blend) => {
+        const p = new Uint32Array(4);
+        p[PAL_BOTTOM] = abgr(mixRgb(tones[0], fog, blend));
+        p[PAL_SHADE] = abgr(mixRgb(tones[1], fog, blend));
+        p[PAL_SUN] = abgr(mixRgb(tones[2], fog, blend));
+        p[PAL_TOP] = abgr(mixRgb(tones[3], fog, blend));
+        return p;
+      });
+      this.palettes.set(weather, set);
     }
     return set;
   }
 
-  private acquirePooled(index: number): PooledRenderable {
-    if (index < this.renderPool.length) {
-      return this.renderPool[index];
+  // ── Erosion API ───────────────────────────────────────────────────────────
+
+  /**
+   * Registers a body sample of an aircraft: a sphere of `radius` at world (wx, wy, wz) that erodes whatever cloud it
+   * touches. Call every frame per sample. `key` is `(aircraftSlot << 4) + sampleIndex`; samples of one aircraft share
+   * a slot so the cloud can be drawn in front of / behind that aircraft correctly.
+   * Damage is applied in the next update(), scaled by dt, so erosion is frame-rate independent.
+   */
+  carve(key: number, wx: number, wy: number, wz: number, radius: number): void {
+    const id = key >> 4;
+    for (let i = 0; i < this.clouds.length; i++) {
+      const c = this.clouds[i];
+      const lx = wx - c.position.x;
+      const ly = wy - c.position.y;
+      const lz = wz - c.position.z;
+      const reach = Math.max(c.boundRx, c.boundRy) + radius + 40;
+      if (lx * lx + ly * ly > reach * reach || lz < -70 - radius || lz > 100 + radius) continue;
+      c.pending.push(lx, ly, lz, radius);
+      let known = false;
+      for (let q = 0; q < c.occupantsNext.length; q += 4) {
+        if (c.occupantsNext[q] === id) {
+          known = true;
+          break;
+        }
+      }
+      if (!known) c.occupantsNext.push(id, wx, wy, wz);
     }
-    const entry: PooledRenderable = {
-      sprite: null,
-      drawX: 0,
-      drawY: 0,
-      wPx: 0,
-      hPx: 0,
-      item: {
-        depth: 0,
-        draw: (ctx) => {
-          if (entry.sprite) {
-            ctx.drawImage(entry.sprite, entry.drawX, entry.drawY, entry.wPx, entry.hPx);
-          }
-        },
-      },
-    };
-    this.renderPool.push(entry);
-    return entry;
+  }
+
+  private spawnCrumb(x: number, y: number, z: number): void {
+    const c = this.erodeCloud;
+    if (!c) return;
+    const h = ((x * 73856093) ^ (y * 19349663) ^ (z * 83492791)) >>> 0;
+    if ((h % 1000) / 1000 > CRUMB_CHANCE) return;
+    let cr = this.crumbs[this.nextCrumb];
+    if (!cr) {
+      cr = { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, age: 1, life: 1, size: 3, tone: 0 };
+      this.crumbs[this.nextCrumb] = cr;
+    }
+    this.nextCrumb = (this.nextCrumb + 1) % MAX_CRUMBS;
+    let dx = x - this.erodeX;
+    let dy = y - this.erodeY;
+    let dz = z - this.erodeZ;
+    const len = Math.hypot(dx, dy, dz) || 1;
+    dx /= len;
+    dy /= len;
+    dz /= len;
+    const sp = 10 + (h % 13);
+    cr.x = c.position.x + x;
+    cr.y = c.position.y + y;
+    cr.z = c.position.z + z;
+    cr.vx = dx * sp;
+    cr.vy = dy * sp;
+    cr.vz = dz * sp + 4;
+    cr.age = 0;
+    cr.life = 0.55 + (h % 7) * 0.08;
+    cr.size = CLOUD_VS * 0.8;
+    cr.tone = h & 1 ? 3 : 2;
   }
 
   update(dt: number, centerPos?: Vector3): void {
     const cx = centerPos ? centerPos.x : 0;
     const cy = centerPos ? centerPos.y : 0;
-    const previousAircraftPosition = this.previousAircraftPosition;
 
     for (let i = 0; i < this.clouds.length; i++) {
       const c = this.clouds[i];
@@ -342,103 +315,38 @@ export class CloudField {
       c.position.x = cx + dx;
       c.position.y = cy + dy;
 
-      for (let ci = c.carves.length - 1; ci >= 0; ci--) {
-        const carve = c.carves[ci];
-        carve.age += dt;
-        if (carve.age > CLOUD_CARVE_LIFETIME) {
-          if (c.activeCarve === carve) c.activeCarve = null;
-          c.carves.splice(ci, 1);
+      // Gradual per-voxel erosion from last frame's contacts
+      if (c.pending.length > 0) {
+        const vol = this.ensureVolume(c);
+        this.erodeCloud = c;
+        for (let q = 0; q < c.pending.length; q += 4) {
+          this.erodeX = c.pending[q];
+          this.erodeY = c.pending[q + 1];
+          this.erodeZ = c.pending[q + 2];
+          vol.erodeSphere(this.erodeX, this.erodeY, this.erodeZ, c.pending[q + 3], dt, this.onVoxelRemoved);
         }
+        this.erodeCloud = null;
+        c.pending.length = 0;
       }
+      c.occupants.length = 0;
+      for (let q = 0; q < c.occupantsNext.length; q++) c.occupants.push(c.occupantsNext[q]);
+      c.occupantsNext.length = 0;
 
-      if (centerPos && previousAircraftPosition) {
-        this.carveSweptPath(c, previousAircraftPosition, centerPos);
-      } else {
-        c.activeCarve = null;
-      }
+      if (c.volume) c.volume.update(dt);
     }
 
-    this.previousAircraftPosition = centerPos ? { ...centerPos } : null;
-  }
-
-  private previousAircraftPosition: Vector3 | null = null;
-
-  private carveSweptPath(cloud: CloudInstance, from: Vector3, to: Vector3): void {
-    const distance = Math.hypot(to.x - from.x, to.y - from.y, to.z - from.z);
-    if (distance > 240) {
-      cloud.activeCarve = null;
-      return;
+    for (let ci = 0; ci < this.crumbs.length; ci++) {
+      const cr = this.crumbs[ci];
+      if (cr.age >= cr.life) continue;
+      cr.age += dt;
+      const damp = Math.exp(-2.4 * dt);
+      cr.vx *= damp;
+      cr.vy *= damp;
+      cr.vz = cr.vz * damp - 6 * dt;
+      cr.x += cr.vx * dt;
+      cr.y += cr.vy * dt;
+      cr.z += cr.vz * dt;
     }
-    const steps = Math.max(1, Math.ceil(distance / CLOUD_CARVE_SAMPLE_STEP));
-    let firstInside: Vector3 | null = null;
-    let lastInside: Vector3 | null = null;
-
-    for (let i = 0; i <= steps; i++) {
-      const t = i / steps;
-      const point = {
-        x: from.x + (to.x - from.x) * t,
-        y: from.y + (to.y - from.y) * t,
-        z: from.z + (to.z - from.z) * t,
-      };
-      const dx = point.x - cloud.position.x;
-      const dy = point.y - cloud.position.y;
-      const dz = point.z - cloud.position.z;
-      if (
-        (dx * dx) / (cloud.boundRx * cloud.boundRx) + (dy * dy) / (cloud.boundRy * cloud.boundRy) > 1.15 ||
-        dz < -50 ||
-        dz > 70
-      ) {
-        continue;
-      }
-
-      let intersectsPuff = false;
-      for (let pi = 0; pi < cloud.puffs.length; pi++) {
-        const puff = cloud.puffs[pi];
-        const pdx = dx - puff.dx;
-        const pdy = dy - puff.dy;
-        const pdz = dz - puff.dz;
-        const puffRadius = puff.radius * 1.1;
-        if (pdx * pdx + pdy * pdy + pdz * pdz <= puffRadius * puffRadius) {
-          intersectsPuff = true;
-          break;
-        }
-      }
-      if (!intersectsPuff) continue;
-      if (!firstInside) firstInside = point;
-      lastInside = point;
-    }
-
-    if (!firstInside || !lastInside) {
-      cloud.activeCarve = null;
-      return;
-    }
-
-    const localFrom = {
-      x: firstInside.x - cloud.position.x,
-      y: firstInside.y - cloud.position.y,
-      z: firstInside.z - cloud.position.z,
-    };
-    const localTo = {
-      x: lastInside.x - cloud.position.x,
-      y: lastInside.y - cloud.position.y,
-      z: lastInside.z - cloud.position.z,
-    };
-    const active = cloud.activeCarve;
-    if (active && Math.sqrt(pointSegmentDistanceSq(active.to, localFrom, localFrom)) <= CLOUD_CARVE_RADIUS * 2.5) {
-      active.to = localTo;
-      active.age = 0;
-      return;
-    }
-
-    const carve: CloudCarve = {
-      from: localFrom,
-      to: localTo,
-      radius: CLOUD_CARVE_RADIUS,
-      age: 0,
-    };
-    cloud.carves.push(carve);
-    if (cloud.carves.length > MAX_CLOUD_CARVES) cloud.carves.shift();
-    cloud.activeCarve = carve;
   }
 
   getShadowCasters(): readonly CloudShadowCaster[] {
@@ -451,7 +359,10 @@ export class CloudField {
     return this.shadowCasters;
   }
 
-  /** Returns [0, 1] immersion factor when the camera is inside a cloud volume. */
+  /**
+   * Returns [0, 1] immersion factor when the camera is inside a cloud volume. Inside a tunnel eroded by an
+   * aircraft the air is clearer: the fog thins (never fully disappears).
+   */
   getCameraImmersion(camPos: Vector3): number {
     let maxImmersion = 0;
     for (let i = 0; i < this.clouds.length; i++) {
@@ -461,25 +372,70 @@ export class CloudField {
       const cdz = camPos.z - cloud.position.z;
       if (cdx * cdx + cdy * cdy > 140 * 140 || cdz < -36 || cdz > 62) continue;
 
-      const localCamera = { x: cdx, y: cdy, z: cdz };
-      if (cloud.carves.some((carve) => {
-        const radius = carveRadiusAt(carve);
-        return radius > 0 && pointSegmentDistanceSq(localCamera, carve.from, carve.to) < radius * radius;
-      })) continue;
-
+      let cloudImmersion = 0;
       for (let pi = 0; pi < cloud.puffs.length; pi++) {
         const p = cloud.puffs[pi];
-        const dx = localCamera.x - p.dx;
-        const dy = localCamera.y - p.dy;
-        const dz = localCamera.z - p.dz;
+        const dx = camPos.x - (cloud.position.x + p.dx);
+        const dy = camPos.y - (cloud.position.y + p.dy);
+        const dz = camPos.z - (cloud.position.z + p.dz);
         const dist = Math.hypot(dx / (p.radius * 1.35), dy / (p.radius * 1.35), dz / (p.radius * 0.95));
         if (dist < 1) {
           const factor = 1 - dist;
-          if (factor > maxImmersion) maxImmersion = factor;
+          if (factor > cloudImmersion) cloudImmersion = factor;
         }
       }
+      if (cloudImmersion > 0 && cloud.volume) {
+        const solid = cloud.volume.solidity(cdx, cdy, cdz);
+        cloudImmersion *= 0.5 + 0.5 * Math.min(1, solid * 1.6);
+      }
+      if (cloudImmersion > maxImmersion) maxImmersion = cloudImmersion;
     }
     return maxImmersion;
+  }
+
+  // ── Rendering ─────────────────────────────────────────────────────────────
+
+  private acquireBand(width: number, height: number): BandEntry | null {
+    if (typeof document === 'undefined') return null;
+    let e: BandEntry | undefined = this.bandPool[this.bandCursor];
+    if (!e || e.width !== width || e.height !== height) {
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return null;
+      const img = ctx.createImageData(width, height);
+      const entry: BandEntry = {
+        canvas,
+        ctx,
+        img,
+        band: { buf: new Uint32Array(img.data.buffer), minX: 0, minY: 0, maxX: -1, maxY: -1, count: 0 },
+        width,
+        height,
+        dx: 0,
+        dy: 0,
+        dw: 0,
+        dh: 0,
+        item: {
+          depth: 0,
+          draw: (c) => {
+            if (entry.dw > 0) c.drawImage(entry.canvas, entry.dx, entry.dy, entry.dw, entry.dh, entry.dx, entry.dy, entry.dw, entry.dh);
+          },
+        },
+      };
+      resetBand(entry.band);
+      this.bandPool[this.bandCursor] = entry;
+      e = entry;
+    }
+    this.bandCursor++;
+    // wipe what this entry drew last frame
+    const b = e.band;
+    if (b.maxX >= b.minX) {
+      for (let y = b.minY; y <= b.maxY; y++) b.buf.fill(0, y * width + b.minX, y * width + b.maxX + 1);
+    }
+    resetBand(b);
+    e.dw = 0;
+    return e;
   }
 
   collectRenderables(
@@ -490,95 +446,151 @@ export class CloudField {
     weather: WeatherMode = 'daylight',
     depthBuffer?: Float32Array
   ): void {
-    const sprites = this.getSprites(weather);
+    if (typeof document === 'undefined') return;
+    this.bandCursor = 0;
+    this.crumbCursor = 0;
+    const rc = makeRasterCamera(camera, width, height, GAME_CONFIG.NEAR_PLANE);
+    const palettes = this.getPalettes(weather);
     const scratch = this.scratchPos;
-    let poolIdx = 0;
+    let generated = 0;
+    let fullDetail = 0;
 
+    // Nearest clouds first, so the full-detail budget goes to what the eye can resolve
+    if (this.order.length !== this.clouds.length) {
+      this.order = new Int16Array(this.clouds.length);
+      this.cloudDepth = new Float32Array(this.clouds.length);
+    }
+    let visibleCount = 0;
     for (let i = 0; i < this.clouds.length; i++) {
       const cloud = this.clouds[i];
-
-      // Quick coarse frustum/range check on cloud center before iterating all puffs
       scratch.x = cloud.position.x;
       scratch.y = cloud.position.y;
-      scratch.z = cloud.position.z + 10;
-      const centerProj = projectPoint(scratch, camera, { width, height });
-      if (centerProj.depth < -160) continue;
-
-      const distantLod = centerProj.depth > 2200;
-
-      for (let pi = 0; pi < cloud.puffs.length; pi++) {
-        const p = cloud.puffs[pi];
-        if (distantLod && p.isCore) continue;
-
-        const localPuff = this.scratchLocal;
-        localPuff.x = p.dx;
-        localPuff.y = p.dy;
-        localPuff.z = p.dz;
-        let carveScale = 1;
-        let hiddenByCarve = false;
-        for (let ci = 0; ci < cloud.carves.length; ci++) {
-          const carve = cloud.carves[ci];
-          const carveRadius = carveRadiusAt(carve);
-          if (carveRadius <= 0) continue;
-          const distance = Math.sqrt(pointSegmentDistanceSq(localPuff, carve.from, carve.to));
-          const innerRadius = carveRadius * 0.62;
-          if (distance < innerRadius) {
-            hiddenByCarve = true;
-            break;
-          }
-          const outerRadius = carveRadius + p.radius * 0.68;
-          if (distance < outerRadius) {
-            const edgeScale = 0.2 + 0.8 * ((distance - innerRadius) / Math.max(1, outerRadius - innerRadius));
-            carveScale = Math.min(carveScale, edgeScale);
-          }
-        }
-        if (hiddenByCarve) continue;
-
-        scratch.x = cloud.position.x + p.dx;
-        scratch.y = cloud.position.y + p.dy;
-        scratch.z = cloud.position.z + p.dz;
-
-        const proj = projectPoint(scratch, camera, { width, height });
-        if (!proj.visible) continue;
-
-        const sizePx = Math.max(4, Math.round(p.radius * 2.25 * proj.scale * carveScale));
-        if (
-          proj.screenX + sizePx < 0 ||
-          proj.screenX - sizePx > width ||
-          proj.screenY + sizePx < 0 ||
-          proj.screenY - sizePx > height
-        ) {
+      scratch.z = cloud.position.z + 20;
+      const proj = projectPoint(scratch, camera, { width, height });
+      const depth = proj.depth;
+      const bound = Math.max(cloud.boundRx, cloud.boundRy);
+      if (depth < -bound || depth > MAX_CLOUD_DEPTH) continue;
+      if (proj.visible && depth > bound) {
+        const margin = bound * proj.scale * 1.25 + 24;
+        if (proj.screenX < -margin || proj.screenX > width + margin || proj.screenY < -margin || proj.screenY > height + margin) {
           continue;
         }
-
-        if (depthBuffer) {
-          const px = Math.min(width - 1, Math.max(0, Math.round(proj.screenX)));
-          const py = Math.min(height - 1, Math.max(0, Math.round(proj.screenY)));
-          if (proj.depth > depthBuffer[py * width + px] + 18) {
-            continue;
-          }
-        }
-
-        const tier = proj.depth < 1200 ? 0 : proj.depth < 2400 ? 1 : 2;
-        // View-dependent 3D shading: looking from above brightens crowns, from below darkens undersides
-        const camAbove = camera.position.z > scratch.z ? 0.22 : -0.22;
-        const sunDot = (-p.dx - p.dy) * 0.004;
-        const shadeScore = p.shadeBias + camAbove + sunDot;
-        const shadeTier =
-          shadeScore < -0.18 ? 0 : shadeScore < 0.12 ? 1 : shadeScore < 0.42 ? 2 : 3;
-
-        const sprite = sprites[tier][shadeTier][p.variant];
-        if (!sprite) continue;
-
-        const pooled = this.acquirePooled(poolIdx++);
-        pooled.sprite = sprite;
-        pooled.drawX = Math.round(proj.screenX - sizePx * 0.5);
-        pooled.drawY = Math.round(proj.screenY - sizePx * 0.5);
-        pooled.wPx = sizePx;
-        pooled.hPx = sizePx;
-        pooled.item.depth = proj.depth;
-        out.push(pooled.item);
       }
+      this.cloudDepth[i] = depth;
+      let j = visibleCount++;
+      while (j > 0 && this.cloudDepth[this.order[j - 1]] > depth) {
+        this.order[j] = this.order[j - 1];
+        j--;
+      }
+      this.order[j] = i;
+    }
+
+    for (let oi = 0; oi < visibleCount; oi++) {
+      const cloud = this.clouds[this.order[oi]];
+      const depth = this.cloudDepth[this.order[oi]];
+
+      let vol = cloud.volume;
+      if (!vol) {
+        if (generated >= MAX_VOLUMES_PER_FRAME) continue;
+        generated++;
+        vol = this.ensureVolume(cloud);
+      }
+      let lod = depth < LOD0_DEPTH ? 0 : depth < LOD1_DEPTH ? 1 : 2;
+      if (lod === 0 && ++fullDetail > MAX_FULL_DETAIL) lod = 1;
+      const level = vol.ensureLevel(lod);
+
+      // Aircraft inside/near this cloud split it into depth bands so each is drawn in front of or behind them
+      const depths = this.tmpDepths;
+      depths.length = 0;
+      for (let q = 0; q < cloud.occupants.length; q += 4) {
+        scratch.x = cloud.occupants[q + 1];
+        scratch.y = cloud.occupants[q + 2];
+        scratch.z = cloud.occupants[q + 3];
+        const d = projectPoint(scratch, camera, { width, height }).depth;
+        if (d > GAME_CONFIG.NEAR_PLANE) depths.push(d);
+      }
+      depths.sort((a, b) => a - b);
+      const nSplit = Math.min(depths.length, MAX_BANDS - 1);
+      for (let s = 0; s < nSplit; s++) this.splitDepths[s] = depths[s];
+
+      const entries: BandEntry[] = [];
+      const bands: RasterBand[] = [];
+      for (let b = 0; b <= nSplit; b++) {
+        const e = this.acquireBand(width, height);
+        if (!e) return;
+        entries.push(e);
+        bands.push(e.band);
+      }
+
+      const palette = palettes[depth < 1100 ? 0 : depth < 2200 ? 1 : 2];
+      const origin = {
+        x: cloud.position.x + vol.ox,
+        y: cloud.position.y + vol.oy,
+        z: cloud.position.z + vol.oz,
+      };
+      rasterizeCloud(level, origin, rc, palette, bands, nSplit > 0 ? this.splitDepths.subarray(0, nSplit) : null, depthBuffer);
+
+      for (let b = 0; b <= nSplit; b++) {
+        const e = entries[b];
+        const band = e.band;
+        if (band.count === 0 || band.maxX < band.minX) continue;
+        const w = band.maxX - band.minX + 1;
+        const h = band.maxY - band.minY + 1;
+        e.ctx.putImageData(e.img, 0, 0, band.minX, band.minY, w, h);
+        e.dx = band.minX;
+        e.dy = band.minY;
+        e.dw = w;
+        e.dh = h;
+        let itemDepth = depth;
+        if (nSplit > 0) {
+          if (b === 0) itemDepth = this.splitDepths[0] - 0.25;
+          else if (b === nSplit) itemDepth = this.splitDepths[nSplit - 1] + 0.25;
+          else itemDepth = (this.splitDepths[b - 1] + this.splitDepths[b]) * 0.5;
+        }
+        e.item.depth = itemDepth;
+        out.push(e.item);
+      }
+    }
+
+    // Crumbs thrown off by erosion
+    const tones = CLOUD_WEATHER_TONES[weather];
+    for (let ci = 0; ci < this.crumbs.length; ci++) {
+      const cr = this.crumbs[ci];
+      if (cr.age >= cr.life) continue;
+      scratch.x = cr.x;
+      scratch.y = cr.y;
+      scratch.z = cr.z;
+      const p = projectPoint(scratch, camera, { width, height });
+      if (!p.visible) continue;
+      const k = 1 - cr.age / cr.life;
+      const s = Math.max(1, Math.round(cr.size * p.scale * (0.5 + 0.5 * k)));
+      let entry = this.crumbPool[this.crumbCursor];
+      if (!entry) {
+        const created = {
+          x: 0,
+          y: 0,
+          s: 1,
+          css: '#fff',
+          item: {
+            depth: 0,
+            draw: (c: CanvasRenderingContext2D) => {
+              c.fillStyle = created.css;
+              c.fillRect(created.x, created.y, created.s, created.s);
+            },
+          } as RenderableItem,
+        };
+        this.crumbPool.push(created);
+        entry = created;
+      }
+      this.crumbCursor++;
+      entry.x = Math.round(p.screenX - s * 0.5);
+      entry.y = Math.round(p.screenY - s * 0.5);
+      entry.s = s;
+      entry.css = tones[cr.tone];
+      entry.item.depth = p.depth;
+      out.push(entry.item);
     }
   }
 }
+
+export { HP_MIN };

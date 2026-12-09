@@ -4,6 +4,7 @@ import { ATMOSPHERE_PRESETS, type AtmospherePreset } from '../rendering/Lighting
 import type { TerrainRaycaster } from '../rendering/TerrainRaycaster';
 import type { CameraState, RenderableItem, Vector3 } from '../types';
 import { CloudField } from './CloudGenerator';
+import { forEachCarveSample, JET_CARVE_PROFILE, type CarvePose, type CarveSample } from './CloudCarve';
 import { type WeatherMode } from './Ocean';
 import { TerrainAtlas } from './TerrainAtlas';
 
@@ -52,6 +53,23 @@ export class World {
 
   getCloudImmersion(camPos: Vector3): number {
     return this.clouds.getCameraImmersion(camPos);
+  }
+
+  private readonly carveKeys = new Map<string | number, number>();
+
+  /**
+   * Lets an aircraft cut through clouds: its body profile (tunnel + wing slits) is carved out of any cloud it
+   * is inside, and the hole heals over a few seconds. Call once per frame per aircraft.
+   */
+  carveClouds(id: string | number, pose: CarvePose, profile: readonly CarveSample[] = JET_CARVE_PROFILE): void {
+    let slot = this.carveKeys.get(id);
+    if (slot === undefined) {
+      if (this.carveKeys.size > 512) this.carveKeys.clear(); // respawned ids pile up; losing continuity is harmless
+      slot = this.carveKeys.size + 1;
+      this.carveKeys.set(id, slot);
+    }
+    const base = slot << 4;
+    forEachCarveSample(pose, profile, (i, x, y, z, r) => this.clouds.carve(base + i, x, y, z, r));
   }
 
   update(dt: number, playerPos?: Vector3): void {
