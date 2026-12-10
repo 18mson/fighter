@@ -6,6 +6,7 @@ import type { LaserSystem } from '../enemies/LaserSystem';
 import { NO_ID, type EntityId, type PlayerId } from '../ids';
 import type { SimEvent } from '../SimEvents';
 import { BOSS_DEFS, type BossId } from './BossDefs';
+import { clamp, expLerp } from '../../utils/MathUtils';
 
 export interface BossState {
   id: BossId;
@@ -43,7 +44,7 @@ export class BossController {
       maxHealth: def.maxHealth,
       phase: 1,
       maxPhases: def.phaseThresholds.length + 1,
-      invulnTimer: 0,
+      invulnTimer: def.entranceDuration,
       cloakTimer: 0,
       alive: true,
     };
@@ -105,6 +106,49 @@ export class BossController {
     st.health = bossEnemy.health ?? st.health;
     st.invulnTimer = Math.max(0, st.invulnTimer - dt);
     st.cloakTimer = Math.max(0, st.cloakTimer - dt);
+
+    // Cinematic entrance: scripted flight from the spawn point to a moving
+    // formation point ahead of the target. No attacks while entering.
+    const def = BOSS_DEFS[st.id];
+    if (bossEnemy.entranceT !== undefined && bossEnemy.entranceT < 1) {
+      bossEnemy.entranceT = Math.min(1, bossEnemy.entranceT + dt / def.entranceDuration);
+      const t = bossEnemy.entranceT;
+      const ease = t * t * (3 - 2 * t);
+      const from = bossEnemy.entranceFrom ?? bossEnemy.position;
+      let ax = targetPos.x - from.x;
+      let ay = targetPos.y - from.y;
+      const alen = Math.hypot(ax, ay) || 1;
+      ax /= alen;
+      ay /= alen;
+      const dest = {
+        x: targetPos.x - ax * def.entranceHoldDistance,
+        y: targetPos.y - ay * def.entranceHoldDistance,
+        z: targetPos.z + (st.id === 'final' ? 6 : 18),
+      };
+      const prevX = bossEnemy.position.x;
+      const prevY = bossEnemy.position.y;
+      const prevZ = bossEnemy.position.z;
+      bossEnemy.position = {
+        x: from.x + (dest.x - from.x) * ease,
+        y: from.y + (dest.y - from.y) * ease,
+        z: from.z + (dest.z - from.z) * ease,
+      };
+      const movedH = Math.hypot(bossEnemy.position.x - prevX, bossEnemy.position.y - prevY);
+      bossEnemy.pitch = clamp(
+        Math.atan2(bossEnemy.position.z - prevZ, Math.max(1, movedH)),
+        -0.9,
+        0.9
+      );
+      bossEnemy.yaw = Math.atan2(
+        targetPos.x - bossEnemy.position.x,
+        targetPos.y - bossEnemy.position.y
+      );
+      bossEnemy.roll = expLerp(bossEnemy.roll, 0, 4, dt);
+      bossEnemy.speed = dt > 0 ? clamp(movedH / dt, 0, 420) : def.speed;
+      if (t >= 1) bossEnemy.entranceT = undefined;
+      return;
+    }
+
     this.attackTimer = Math.max(0, this.attackTimer - dt);
     this.secondaryTimer = Math.max(0, this.secondaryTimer - dt);
     this.cloakCooldown = Math.max(0, this.cloakCooldown - dt);

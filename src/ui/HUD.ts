@@ -61,6 +61,8 @@ export interface HudState {
   paused?: boolean;
   /** Whether pause is available here (offline only); gates the HUD pause button. */
   allowPause?: boolean;
+  /** Boss cinematic letterbox + skip affordance active. */
+  cinematicActive?: boolean;
   evadeReady: boolean;
   pvp: null | {
     localPlayerId: number;

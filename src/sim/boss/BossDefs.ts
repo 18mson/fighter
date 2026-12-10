@@ -9,6 +9,10 @@ export interface BossDef {
   scale: number;
   hitScale?: number;
   phaseThresholds: readonly number[];
+  /** Seconds the scripted entrance lasts (invulnerable, not attacking). */
+  entranceDuration: number;
+  /** Distance (world units) from the player where the entrance ends. */
+  entranceHoldDistance: number;
 }
 
 export const BOSS_DEFS: Record<BossId, BossDef> = {
@@ -20,6 +24,8 @@ export const BOSS_DEFS: Record<BossId, BossDef> = {
     turnRate: 0.42,
     scale: 2.0,
     phaseThresholds: [0.5],
+    entranceDuration: 5,
+    entranceHoldDistance: 430,
   },
   carrier: {
     id: 'carrier',
@@ -30,6 +36,8 @@ export const BOSS_DEFS: Record<BossId, BossDef> = {
     scale: 4.0,
     hitScale: 2.6,
     phaseThresholds: [0.6, 0.25],
+    entranceDuration: 5,
+    entranceHoldDistance: 540,
   },
   specter: {
     id: 'specter',
@@ -39,6 +47,8 @@ export const BOSS_DEFS: Record<BossId, BossDef> = {
     turnRate: 1.05,
     scale: 1.35,
     phaseThresholds: [0.6, 0.3],
+    entranceDuration: 5,
+    entranceHoldDistance: 470,
   },
   final: {
     id: 'final',
@@ -48,5 +58,7 @@ export const BOSS_DEFS: Record<BossId, BossDef> = {
     turnRate: 1.15,
     scale: 1.5,
     phaseThresholds: [0.7, 0.4],
+    entranceDuration: 5,
+    entranceHoldDistance: 460,
   },
 };

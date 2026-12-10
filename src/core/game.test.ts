@@ -208,6 +208,43 @@ describe('AircraftPhysics', () => {
     expect(s1.yaw).toBeCloseTo(s2.yaw, 2);
   });
 
+  it('boost lockout: emptying the meter blocks boost until it recovers', () => {
+    const state = createInitialAircraftState();
+    const held = {
+      throttleDelta: 0,
+      yawInput: 0,
+      pitchInput: 0,
+      boostPressed: true,
+      brakePressed: false,
+    };
+    const dt = 1 / 60;
+
+    // Drain the meter fully while holding boost.
+    for (let i = 0; i < 600 && !state.boostLockedOut; i++) stepAircraftPhysics(state, held, dt);
+    expect(state.boostLockedOut).toBe(true);
+    expect(state.boost).toBeLessThanOrEqual(0.04);
+    expect(state.isBoosting).toBe(false);
+
+    // Keep holding: boost must not pulse back on while locked out and below
+    // the recovery threshold, even though regen is trickling in.
+    let stayedOff = true;
+    for (let i = 0; i < 60; i++) {
+      stepAircraftPhysics(state, held, dt);
+      if (state.isBoosting) stayedOff = false;
+    }
+    expect(stayedOff).toBe(true);
+    expect(state.boost).toBeLessThan(0.3);
+
+    // Once regen crosses the recovery threshold, holding boost works again.
+    let recovered = false;
+    for (let i = 0; i < 600 && !recovered; i++) {
+      stepAircraftPhysics(state, held, dt);
+      recovered = state.isBoosting;
+    }
+    expect(recovered).toBe(true);
+    expect(state.boostLockedOut).toBe(false);
+  });
+
   it('prevents aircraft from sinking below water on gentle skim', () => {
     const state = createInitialAircraftState();
     state.position.z = 5;

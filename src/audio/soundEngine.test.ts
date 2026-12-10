@@ -17,7 +17,14 @@ describe('rescue jet volume by distance', () => {
     expect(rescueJetVolume(40)).toBeGreaterThan(rescueJetVolume(120));
     expect(rescueJetVolume(120)).toBeGreaterThan(rescueJetVolume(300));
     expect(rescueJetVolume(300)).toBeGreaterThan(rescueJetVolume(900));
-    expect(rescueJetVolume(900)).toBeLessThan(0.05);
+    expect(rescueJetVolume(900)).toBeLessThan(0.15);
+  });
+
+  it('out-louds the player engine at flypast distances', () => {
+    // Player cruise engine sits around 0.47 pre-master (0.65 boosting);
+    // the rescue jet must clearly exceed that once it is close.
+    expect(rescueJetVolume(90)).toBeGreaterThan(0.85);
+    expect(rescueJetVolume(300)).toBeGreaterThan(0.5);
   });
 
   it('never exceeds the cap or goes negative', () => {
@@ -41,7 +48,7 @@ describe('rescue jet playback rate', () => {
   });
 
   it('stays within sane bounds', () => {
-    expect(rescueJetRate(9999, 9999)).toBeLessThanOrEqual(1.5);
+    expect(rescueJetRate(9999, 9999)).toBeLessThanOrEqual(1.55);
     expect(rescueJetRate(-10, -9999)).toBeGreaterThanOrEqual(0.85);
   });
 });

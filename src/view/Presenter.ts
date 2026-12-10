@@ -1,6 +1,8 @@
-import { comboPitch, SoundEngine, type SpatialAudio } from '../audio/SoundEngine';
+import { comboPitch, rescueGainScale, SoundEngine, type SpatialAudio } from '../audio/SoundEngine';
+import { RESCUE_TIMELINE } from '../entities/EjectionSequence';
 import { CameraController } from '../camera/CameraController';
 import { RescueCamera } from '../camera/RescueCamera';
+import { BossCinematicCamera } from '../camera/BossCinematicCamera';
 import type { InputManager } from '../core/InputManager';
 import type { BuffId } from '../core/RoguelikeManager';
 import { type QualityPreset } from '../core/GameConfig';
@@ -70,9 +72,17 @@ export class Presenter {
   private readonly dilation = new TimeDilation();
   private wingVaporTimer = 0;
   private lastRescueDistance: number | null = null;
+  private smoothRescueDistance: number | null = null;
   private rescueClosingSpeed = 0;
   private prevEjectionPhase: string | null = null;
   private readonly rescueCamera = new RescueCamera();
+  private readonly bossCam = new BossCinematicCamera();
+  private bossCinematicActive = false;
+  private bossCamActive = false;
+  private bossStingPlayed = false;
+  private lastBossDistance: number | null = null;
+  private bossClosingSpeed = 0;
+  private knownEnemyIds = new Set<number>();
   private readonly particles = new ParticleSystem();
   private readonly sound = new SoundEngine();
   private readonly pipeline = new RenderPipeline();
@@ -125,6 +135,19 @@ export class Presenter {
     this.sound.unlock();
   };
 
+  isBossCinematic(): boolean {
+    return this.bossCamActive;
+  }
+
+  /** Ends the boss cinematic camera (letterbox stays off too). Safe to call anytime. */
+  endBossCinematic(): void {
+    if (this.bossCamActive) {
+      this.camera.endCinematic();
+      this.bossCamActive = false;
+    }
+    this.bossCinematicActive = false;
+  }
+
   handleHudAction(action: HudAction): void {
     if (action === 'cam') this.camera.cycleMode();
     else if (action === 'weather') {
@@ -138,6 +161,8 @@ export class Presenter {
       useGameStore.getState().toggleDebug();
     } else if (action === 'pause') {
       this.togglePause();
+    } else if (action === 'skipCinematic') {
+      this.endBossCinematic();
     }
   }
 
@@ -358,7 +383,24 @@ export class Presenter {
         this.rescueClosingSpeed += (closing - this.rescueClosingSpeed) * 0.18;
       }
       this.lastRescueDistance = jetSpatial.distance;
-      this.sound.setRescueJet(jetSpatial, local.ejection.getJetSpeed(), this.rescueClosingSpeed);
+      // Low-pass the distance so camera phase transitions cannot make the
+      // volume jump; the departure phase then fades the gain as the jet leaves.
+      this.smoothRescueDistance =
+        this.smoothRescueDistance === null
+          ? jetSpatial.distance
+          : this.smoothRescueDistance +
+            (jetSpatial.distance - this.smoothRescueDistance) * Math.min(1, dt * 3);
+      const gainScale = rescueGainScale(
+        local.ejection.getElapsed(),
+        RESCUE_TIMELINE.CLOSING_END,
+        RESCUE_TIMELINE.TOTAL
+      );
+      this.sound.setRescueJet(
+        { distance: this.smoothRescueDistance, pan: jetSpatial.pan },
+        local.ejection.getJetSpeed(),
+        this.rescueClosingSpeed,
+        gainScale
+      );
       const phase = local.ejection.getPhase();
       if (this.prevEjectionPhase !== null && phase !== this.prevEjectionPhase) {
         if (phase === 'rendezvous') this.sound.playRescueFlyby(jetSpatial, false);
@@ -370,6 +412,61 @@ export class Presenter {
         if (this.departureVaporTimer <= 0) {
           this.departureVaporTimer = 0.06;
           this.particles.emitDepartureVapor(local.ejection.getJetPosition(), local.ejection.getJetYaw());
+        }
+      }
+    }
+
+    // Boss engine audio + cinematic rig, driven by entrance progress.
+    {
+      const bossState = this.sim.boss.getState();
+      const bossEnemy = bossState?.alive
+        ? this.sim.enemies.getEnemyById(bossState.enemyId)
+        : undefined;
+      if (bossEnemy) {
+        const bossSpatial = this.spatialAudio(bossEnemy.position);
+        if (this.lastBossDistance !== null && dt > 0) {
+          const closing = (this.lastBossDistance - bossSpatial.distance) / dt;
+          this.bossClosingSpeed += (closing - this.bossClosingSpeed) * 0.18;
+        }
+        this.lastBossDistance = bossSpatial.distance;
+        this.sound.setBossEngine(bossSpatial, bossEnemy.speed, this.bossClosingSpeed);
+
+        // Warp-in FX for escorts appearing mid-entrance.
+        for (const e of this.sim.enemies.getEnemies()) {
+          if (e.alive && !this.knownEnemyIds.has(e.id)) {
+            if (e.id !== bossEnemy.id) {
+              this.particles.emitSpark(e.position, 10);
+              this.particles.emitShockwaveRing(e.position, 10);
+            }
+            this.knownEnemyIds.add(e.id);
+          }
+        }
+
+        const entering = bossEnemy.entranceT !== undefined && bossEnemy.entranceT < 1;
+        if (this.bossCamActive) {
+          const progress = bossEnemy.entranceT ?? 1;
+          this.bossCam.updateTimeline(
+            progress,
+            bossEnemy.position,
+            local.state.position,
+            local.state.yaw
+          );
+          if (progress >= 0.55 && !this.bossStingPlayed) {
+            this.bossStingPlayed = true;
+            this.sound.playBossSting(bossState!.id);
+            this.sound.playRescueFlyby(bossSpatial, false);
+            this.particles.emitShockwaveRing(bossEnemy.position, 22);
+            this.showTransientBanner(`${bossState!.displayName}!`, 2.2);
+          }
+          if (!entering) this.endBossCinematic();
+        }
+      } else {
+        this.sound.setBossEngine(null);
+        this.lastBossDistance = null;
+        this.bossClosingSpeed = 0;
+        this.knownEnemyIds.clear();
+        if (this.bossCinematicActive && this.sim.levelDirector?.phase !== 'boss_intro') {
+          this.endBossCinematic();
         }
       }
     }
@@ -418,6 +515,7 @@ export class Presenter {
     if (!ejecting) {
       this.sound.setRescueJet(null);
       this.lastRescueDistance = null;
+      this.smoothRescueDistance = null;
       this.rescueClosingSpeed = 0;
       this.prevEjectionPhase = null;
     }
@@ -510,6 +608,31 @@ export class Presenter {
       case 'missileLaunched':
         this.sound.playMissileLaunch(!ev.enemy && !mine(ev.ownerId) ? this.spatialAudio(ev.position) : undefined);
         break;
+      case 'levelPhase': {
+        if (ev.phase === 'boss_intro') {
+          // Telegraph beat: letterbox on, distant approach rumble.
+          this.bossCinematicActive = true;
+          this.bossStingPlayed = false;
+          this.sound.playRescueFlyby(undefined, false);
+        } else if (ev.phase === 'boss') {
+          this.bossCinematicActive = true;
+          const bossState = this.sim.boss.getState();
+          const bossEnemy = bossState?.alive
+            ? this.sim.enemies.getEnemyById(bossState.enemyId)
+            : undefined;
+          if (bossEnemy) {
+            this.particles.emitShockwaveRing(bossEnemy.position, 26);
+            this.particles.emitSpark(bossEnemy.position, 18);
+          }
+          if (!this.camera.isCinematic()) {
+            this.camera.beginCinematic(this.bossCam);
+            this.bossCamActive = true;
+          }
+        } else if (this.bossCinematicActive) {
+          this.endBossCinematic();
+        }
+        break;
+      }
       case 'explosion':
         this.particles.emitExplosion(ev.position, ev.size);
         if (ev.size !== 18 && ev.size !== 34) this.sound.playExplosion();
@@ -676,6 +799,9 @@ export class Presenter {
 
   private beginLocalCinematic(crashPos: Vector3, yaw: number): void {
     this.dilation.cancel();
+    // Rescue cinematic wins over any boss cinematic rig.
+    this.bossCamActive = false;
+    this.bossCinematicActive = false;
     const local = this.local;
     this.rescueCamera.reset(crashPos, yaw);
     this.rescueCamera.updateTimeline(
@@ -742,7 +868,7 @@ export class Presenter {
           invulnerable: this.sim.isBossShielded(),
         }
       : null;
-    const hudKey = `${cameraMode}|${cockpitHudVisible ? 1 : 0}|${this.renderer.quality}|${this.world.weather}|${this.sound.isMuted()}|${ejectionPhase}|${hitMarker}|${damageVisible}|${this.evadeFeedback}|${evadeReady}|${incoming.inEvadeWindow}|${incoming.count}|${local.score}|${local.deaths}|${local.progression.level}|${missionProg?.current ?? local.progression.killsInLevel}|${mission?.phase ?? ''}|${boss?.phase ?? 0}|${local.regen.active ? 1 : 0}|${laserWarning ? 1 : 0}|${this.sim.matchResult ? 1 : 0}|${lockedReady}|${local.weapons.cannonOverheated}|${this.objectiveHintTimer > 0 ? this.objectiveHint : ''}|${this.comboCount}|${this.grazeTimer > 0 ? 1 : 0}|${this.transientBanner ?? ''}|${this.evadeFeedback === 'perfect' ? this.perfectChain : 0}|${this.paused ? 1 : 0}`;
+    const hudKey = `${cameraMode}|${cockpitHudVisible ? 1 : 0}|${this.renderer.quality}|${this.world.weather}|${this.sound.isMuted()}|${ejectionPhase}|${hitMarker}|${damageVisible}|${this.evadeFeedback}|${evadeReady}|${incoming.inEvadeWindow}|${incoming.count}|${local.score}|${local.deaths}|${local.progression.level}|${missionProg?.current ?? local.progression.killsInLevel}|${mission?.phase ?? ''}|${boss?.phase ?? 0}|${local.regen.active ? 1 : 0}|${laserWarning ? 1 : 0}|${this.sim.matchResult ? 1 : 0}|${lockedReady}|${local.weapons.cannonOverheated}|${this.objectiveHintTimer > 0 ? this.objectiveHint : ''}|${this.comboCount}|${this.grazeTimer > 0 ? 1 : 0}|${this.transientBanner ?? ''}|${this.evadeFeedback === 'perfect' ? this.perfectChain : 0}|${this.paused ? 1 : 0}|${this.bossCinematicActive ? 1 : 0}`;
 
     if (hudKey !== this.lastHudKey || nowMs - this.lastHudPushMs >= 50) {
       this.lastHudKey = hudKey;
@@ -785,6 +911,7 @@ export class Presenter {
         transientBanner: this.transientBanner,
         paused: this.paused,
         allowPause: this.deps.allowPause === true,
+        cinematicActive: this.bossCinematicActive,
         evadeReady,
         pvp: this.sim.mode.kind === 'pvp'
           ? {

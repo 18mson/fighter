@@ -11,13 +11,40 @@ export function comboPitch(comboCount: number): number {
 }
 
 /** Distance (world units) at which the rescue jet reaches half its peak volume. */
-export const RESCUE_VOLUME_REF_DISTANCE = 220;
-export const RESCUE_MAX_VOLUME = 0.85;
+export const RESCUE_VOLUME_REF_DISTANCE = 320;
+export const RESCUE_MAX_VOLUME = 1.0;
 
 /** Rescue-jet loudness by distance: near a flypast is loud, far away it fades out. */
 export function rescueJetVolume(distance: number): number {
   const d = Math.max(0, distance);
   return RESCUE_MAX_VOLUME / (1 + (d / RESCUE_VOLUME_REF_DISTANCE) ** 2);
+}
+
+/** Minimum approach volume so the incoming jet is never silent while closing in. */
+export const RESCUE_VOLUME_FLOOR = 0.18;
+
+/** Effective rescue-jet gain: distance curve with a floor, times the phase scale. */
+export function rescueEffectiveVolume(distance: number, gainScale = 1): number {
+  const scale = Math.max(0, Math.min(1, gainScale));
+  return Math.max(rescueJetVolume(distance), RESCUE_VOLUME_FLOOR) * scale;
+}
+
+function smoothstep01(t: number): number {
+  const x = Math.max(0, Math.min(1, t));
+  return x * x * (3 - 2 * x);
+}
+
+/**
+ * Phase gain over the ejection timeline: full until canopy closing, then an
+ * eased fade to RESCUE_DEPARTURE_FLOOR as the jet accelerates away, so the
+ * departure recedes even though the chase camera follows the jet.
+ */
+export const RESCUE_DEPARTURE_FLOOR = 0.22;
+export function rescueGainScale(elapsedSec: number, closingEndSec: number, totalSec: number): number {
+  if (elapsedSec <= closingEndSec) return 1;
+  const span = Math.max(0.01, totalSec - closingEndSec);
+  const t = smoothstep01((elapsedSec - closingEndSec) / span);
+  return 1 + (RESCUE_DEPARTURE_FLOOR - 1) * t;
 }
 
 /**
@@ -27,7 +54,7 @@ export function rescueJetVolume(distance: number): number {
 export function rescueJetRate(jetSpeed: number, closingSpeed: number): number {
   const speed = Math.max(0, Math.min(260, jetSpeed));
   const closing = Math.max(-160, Math.min(160, closingSpeed));
-  return Math.max(0.85, Math.min(1.5, 0.95 + (speed / 220) * 0.35 + closing * 0.0009));
+  return Math.max(0.9, Math.min(1.55, 1.02 + (speed / 220) * 0.4 + closing * 0.0009));
 }
 
 export class SoundEngine {
@@ -38,7 +65,12 @@ export class SoundEngine {
   private engineGain: GainNode | null = null;
   private rescueSource: AudioBufferSourceNode | null = null;
   private rescueGain: GainNode | null = null;
+  private rescueWindGain: GainNode | null = null;
   private rescuePanner: StereoPannerNode | null = null;
+  private bossSource: AudioBufferSourceNode | null = null;
+  private bossGain: GainNode | null = null;
+  private bossWindGain: GainNode | null = null;
+  private bossPanner: StereoPannerNode | null = null;
   private windGain: GainNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
   private effects = new Map<string, AudioBuffer>();
@@ -159,6 +191,52 @@ export class SoundEngine {
       this.rescuePanner.connect(this.masterGain!);
       rescueSrc.start(0);
       this.rescueSource = rescueSrc;
+
+      // Wind layer for the rescue jet, mirroring the player's own wind noise
+      // so the flypast body matches gameplay loudness at the same distance.
+      if (this.noiseBuffer) {
+        const rescueWindFilter = this.ctx.createBiquadFilter();
+        rescueWindFilter.type = 'bandpass';
+        rescueWindFilter.frequency.value = 620;
+        rescueWindFilter.Q.value = 0.8;
+        this.rescueWindGain = this.ctx.createGain();
+        this.rescueWindGain.gain.value = 0;
+        const rescueWindSrc = this.ctx.createBufferSource();
+        rescueWindSrc.buffer = this.noiseBuffer;
+        rescueWindSrc.loop = true;
+        rescueWindSrc.connect(rescueWindFilter);
+        rescueWindFilter.connect(this.rescueWindGain);
+        this.rescueWindGain.connect(this.rescuePanner);
+        rescueWindSrc.start(0);
+      }
+
+      // Third loop from the same recording: the boss engine during its fight.
+      const bossSrc = this.ctx.createBufferSource();
+      bossSrc.buffer = buffer;
+      bossSrc.loop = true;
+      this.bossGain = this.ctx.createGain();
+      this.bossGain.gain.value = 0;
+      this.bossPanner = this.ctx.createStereoPanner();
+      bossSrc.connect(this.bossGain);
+      this.bossGain.connect(this.bossPanner);
+      this.bossPanner.connect(this.masterGain!);
+      bossSrc.start(0);
+      this.bossSource = bossSrc;
+      if (this.noiseBuffer) {
+        const bossWindFilter = this.ctx.createBiquadFilter();
+        bossWindFilter.type = 'bandpass';
+        bossWindFilter.frequency.value = 700;
+        bossWindFilter.Q.value = 0.8;
+        this.bossWindGain = this.ctx.createGain();
+        this.bossWindGain.gain.value = 0;
+        const bossWindSrc = this.ctx.createBufferSource();
+        bossWindSrc.buffer = this.noiseBuffer;
+        bossWindSrc.loop = true;
+        bossWindSrc.connect(bossWindFilter);
+        bossWindFilter.connect(this.bossWindGain);
+        this.bossWindGain.connect(this.bossPanner);
+        bossWindSrc.start(0);
+      }
     } catch (err) {
       console.warn('Failed to load engine audio:', err);
     }
@@ -186,6 +264,9 @@ export class SoundEngine {
     this.engineGain?.gain.setTargetAtTime(0, now, 0.05);
     this.windGain?.gain.setTargetAtTime(0, now, 0.05);
     this.rescueGain?.gain.setTargetAtTime(0, now, 0.05);
+    this.rescueWindGain?.gain.setTargetAtTime(0, now, 0.05);
+    this.bossGain?.gain.setTargetAtTime(0, now, 0.05);
+    this.bossWindGain?.gain.setTargetAtTime(0, now, 0.05);
   }
 
   setMuted(muted: boolean): void {
@@ -238,16 +319,68 @@ export class SoundEngine {
    * as the player's boost, louder as the jet closes in and quieter as it pulls
    * away, panned to its side of the listener. Pass null to fade it out.
    */
-  setRescueJet(spatial: SpatialAudio | null, jetSpeed = 0, closingSpeed = 0): void {
+  setRescueJet(spatial: SpatialAudio | null, jetSpeed = 0, closingSpeed = 0, gainScale = 1): void {
     if (!this.ctx || !this.rescueGain || !this.rescueSource || !this.rescuePanner) return;
     const now = this.ctx.currentTime;
     if (!spatial) {
-      this.rescueGain.gain.setTargetAtTime(0, now, 0.12);
+      this.rescueGain.gain.setTargetAtTime(0, now, 0.35);
+      this.rescueWindGain?.gain.setTargetAtTime(0, now, 0.35);
       return;
     }
-    this.rescueGain.gain.setTargetAtTime(rescueJetVolume(spatial.distance), now, 0.06);
-    this.rescuePanner.pan.setTargetAtTime(Math.max(-1, Math.min(1, spatial.pan)), now, 0.06);
-    this.rescueSource.playbackRate.setTargetAtTime(rescueJetRate(jetSpeed, closingSpeed), now, 0.1);
+    // Longer time constants keep the swell gradual instead of jumping with
+    // every camera-distance change during the swoop and phase transitions.
+    const volume = rescueEffectiveVolume(spatial.distance, gainScale);
+    this.rescueGain.gain.setTargetAtTime(volume, now, 0.28);
+    this.rescueWindGain?.gain.setTargetAtTime(volume * 0.3, now, 0.28);
+    this.rescuePanner.pan.setTargetAtTime(Math.max(-1, Math.min(1, spatial.pan)), now, 0.12);
+    this.rescueSource.playbackRate.setTargetAtTime(rescueJetRate(jetSpeed, closingSpeed), now, 0.2);
+  }
+
+  /** Drives the boss engine loop by distance like the rescue jet. Null fades it out. */
+  setBossEngine(spatial: SpatialAudio | null, bossSpeed = 0, closingSpeed = 0): void {
+    if (!this.ctx || !this.bossGain || !this.bossSource || !this.bossPanner) return;
+    const now = this.ctx.currentTime;
+    if (!spatial) {
+      this.bossGain.gain.setTargetAtTime(0, now, 0.35);
+      this.bossWindGain?.gain.setTargetAtTime(0, now, 0.35);
+      return;
+    }
+    const volume = rescueEffectiveVolume(spatial.distance, 1);
+    this.bossGain.gain.setTargetAtTime(volume, now, 0.28);
+    this.bossWindGain?.gain.setTargetAtTime(volume * 0.3, now, 0.28);
+    this.bossPanner.pan.setTargetAtTime(Math.max(-1, Math.min(1, spatial.pan)), now, 0.12);
+    this.bossSource.playbackRate.setTargetAtTime(rescueJetRate(bossSpeed, closingSpeed), now, 0.2);
+  }
+
+  /** Per-boss reveal sting: layered low synth tones at the entrance reveal beat. */
+  playBossSting(bossId: string): void {
+    if (!this.ctx || this.muted) return;
+    const now = this.ctx.currentTime;
+    switch (bossId) {
+      case 'bulwark':
+        this.tone('square', 65, 65, now, 1.2, 0.3);
+        this.tone('square', 98, 98, now, 1.2, 0.2);
+        this.tone('sine', 130, 98, now, 0.8, 0.15);
+        break;
+      case 'carrier':
+        this.tone('sine', 49, 49, now, 1.6, 0.42);
+        this.tone('sine', 73.5, 73.5, now, 1.6, 0.22);
+        this.tone('sine', 98, 98, now, 1.2, 0.12);
+        break;
+      case 'specter':
+        this.tone('sine', 880, 660, now, 0.7, 0.12);
+        this.tone('sine', 1320, 990, now, 0.7, 0.07);
+        this.tone('square', 220, 110, now, 0.5, 0.1);
+        break;
+      case 'final':
+        this.tone('sawtooth', 110, 220, now, 1.0, 0.22);
+        this.tone('sine', 165, 330, now, 1.0, 0.12);
+        this.tone('square', 55, 55, now, 1.2, 0.28);
+        break;
+      default:
+        this.tone('sine', 65, 65, now, 1.2, 0.3);
+        break;
+    }
   }
 
   playShoot(spatial?: SpatialAudio, volume = 0.7, rate = 1.08): void {

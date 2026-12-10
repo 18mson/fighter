@@ -1,4 +1,4 @@
-import { SpriteStackRenderer, type SpriteStackRenderParams } from '../engine/SpriteStack';
+import { SpriteStackRenderer, spriteElevation, type SpriteStackRenderParams } from '../engine/SpriteStack';
 import {
   IM_JOINTS,
   createIronManArmAtlas,
@@ -25,7 +25,8 @@ export type IronManPose =
   | 'aim_dual'
   | 'missile_volley'
   | 'unibeam_charge'
-  | 'ram_dash';
+  | 'ram_dash'
+  | 'hero_descent';
 
 interface PoseTarget {
   bodyPitch: number;
@@ -50,6 +51,8 @@ const POSES: Record<IronManPose, PoseTarget> = {
   missile_volley: { bodyPitch: 0.05, armL: 'back', armR: 'back', handThrustL: 0.35, handThrustR: 0.35, footThrust: 0.7, podOpen: 1, chestGlow: 0.2 },
   unibeam_charge: { bodyPitch: 1.0, armL: 'out', armR: 'out', handThrustL: 0, handThrustR: 0, footThrust: 0.6, podOpen: 0, chestGlow: 1 },
   ram_dash: { bodyPitch: -0.04, armL: 'fwd', armR: 'fwd', handThrustL: 0, handThrustR: 0, footThrust: 1, podOpen: 0, chestGlow: 0.3 },
+  // Upright superhero descent from the sky, used for the boss entrance.
+  hero_descent: { bodyPitch: 1.35, armL: 'out', armR: 'out', handThrustL: 0.45, handThrustR: 0.45, footThrust: 1, podOpen: 0, chestGlow: 0.5 },
 };
 
 export interface IronManDrawParams {
@@ -169,7 +172,7 @@ export class IronManRig {
     const cr = Math.cos(p.roll), sr = Math.sin(p.roll);
     const cp = Math.cos(bodyPitch), sp = Math.sin(bodyPitch);
     const cy = Math.cos(p.relativeYaw), sy = Math.sin(p.relativeYaw);
-    const e = Math.min(1.5, Math.max(0.1, Math.abs(p.cameraPitch) + 0.1));
+    const e = spriteElevation(p.cameraPitch);
     const x1 = X * cr + Z * sr;
     const z1 = -X * sr + Z * cr;
     const f2 = F * cp - z1 * sp;

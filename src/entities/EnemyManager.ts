@@ -123,6 +123,10 @@ export interface EnemyAircraft {
   attackWindowOpen?: boolean;
   isBoss?: boolean;
   bossId?: BossId;
+  /** Boss cinematic entrance progress 0..1; undefined once the entrance completes. */
+  entranceT?: number;
+  /** World position where the boss entrance began. */
+  entranceFrom?: Vector3;
   protectedByEscort?: boolean;
   bossEscort?: boolean;
   renderScaleMul?: number;
@@ -351,16 +355,24 @@ export class EnemyManager {
     this.targetCount = this.enemies.length;
   }
 
-  /** Spawns a boss aircraft ~750m ahead of the player. */
+  /** Spawns a boss aircraft ~750m ahead of the player, entering cinematically. */
   spawnBoss(def: BossDef, playerPos: Vector3, playerYaw: number): EnemyAircraft {
     const dist = 750;
+    // Iron Man descends from high in the sky; other bosses arrive near player altitude.
+    const spawnZ =
+      def.id === 'final'
+        ? Math.max(playerPos.z + 120, Math.min(440, playerPos.z + 260))
+        : Math.max(120, playerPos.z + 30);
+    const spawnPos = {
+      x: playerPos.x + Math.sin(playerYaw) * dist,
+      y: playerPos.y + Math.cos(playerYaw) * dist,
+      z: spawnZ,
+    };
     const boss: EnemyAircraft = {
       id: this.ids.next(),
-      position: {
-        x: playerPos.x + Math.sin(playerYaw) * dist,
-        y: playerPos.y + Math.cos(playerYaw) * dist,
-        z: Math.max(120, playerPos.z + 30),
-      },
+      position: { ...spawnPos },
+      entranceT: 0,
+      entranceFrom: { ...spawnPos },
       yaw: wrapAngle(playerYaw + Math.PI),
       pitch: 0,
       roll: 0,
@@ -455,6 +467,8 @@ export class EnemyManager {
   damageEnemy(id: EntityId, amount: number, source: 'cannon' | 'missile' = 'cannon'): boolean {
     const e = this.getEnemyById(id);
     if (!e || !e.alive) return false;
+    // A boss in its cinematic entrance cannot be damaged (spark-only feedback).
+    if (e.isBoss && e.entranceT !== undefined && e.entranceT < 1) return false;
     let hpDamage = amount;
     if ((e.shield ?? 0) > 0) {
       if (e.kind === 'warder' && source !== 'missile') return false;
@@ -494,6 +508,8 @@ export class EnemyManager {
     enemy.flightTimer = 0;
     enemy.flightPoint = undefined;
     enemy.collisionEvadeTimer = 0;
+    enemy.entranceT = undefined;
+    enemy.entranceFrom = undefined;
   }
 
   /**
@@ -537,6 +553,9 @@ export class EnemyManager {
         }
         continue;
       }
+
+      // Boss cinematic entrance is driven by BossController, not flight AI.
+      if (e.isBoss && e.entranceT !== undefined && e.entranceT < 1) continue;
 
       const dxp = playerPos.x - e.position.x;
       const dyp = playerPos.y - e.position.y;

@@ -4,7 +4,7 @@ import type { EjectionPhase } from '../entities/EjectionSequence';
 import { useGameStore } from '../store/gameStore';
 import { radToDeg } from '../utils/MathUtils';
 
-export type HudAction = 'cam' | 'weather' | 'quality' | 'mute' | 'debug' | 'pause';
+export type HudAction = 'cam' | 'weather' | 'quality' | 'mute' | 'debug' | 'pause' | 'skipCinematic';
 
 interface HudOverlayProps {
   onAction: (action: HudAction) => void;
@@ -59,6 +59,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({ onAction }) => {
     transientBanner,
     paused,
     allowPause,
+    cinematicActive,
     evadeReady,
     pvp,
     hitMarker,
@@ -360,7 +361,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({ onAction }) => {
               <span className="hud-label">BST</span>{' '}
               <span className="hud-segs">
                 {Array.from({ length: bstSegsTotal }, (_, i) => (
-                  <span key={i} className={`hud-seg ${i < bstFilled ? 'bst' : ''}`} />
+                  <span key={i} className={`hud-seg ${i < bstFilled ? (aircraft.boostLockedOut ? 'crit' : 'bst') : ''}`} />
                 ))}
               </span>
             </span>
@@ -607,6 +608,22 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({ onAction }) => {
             </button>
           </div>
         </div>
+      )}
+
+      {cinematicActive && ejectionPhase === 'idle' && (
+        <>
+          <div className="absolute top-0 inset-x-0 h-[6vh] bg-black z-20 pointer-events-none" aria-hidden="true" />
+          <div className="absolute bottom-0 inset-x-0 h-[6vh] bg-black z-20 pointer-events-none" aria-hidden="true" />
+          <button
+            type="button"
+            className="hud-btn pointer-events-auto absolute bottom-[7vh] right-3 z-30"
+            onClick={() => onAction('skipCinematic')}
+            aria-label="Skip cinematic"
+            title="SKIP"
+          >
+            SKIP ▸▸
+          </button>
+        </>
       )}
 
       {missileBanner}

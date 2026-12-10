@@ -30,6 +30,7 @@ export class Aircraft {
     this.state.throttle = fresh.throttle;
     this.state.boost = fresh.boost;
     this.state.isBoosting = fresh.isBoosting;
+    this.state.boostLockedOut = fresh.boostLockedOut;
     this.state.health = fresh.health;
     this.state.altitudeAboveGround = fresh.altitudeAboveGround;
     this.state.barrelRollTimer = fresh.barrelRollTimer;

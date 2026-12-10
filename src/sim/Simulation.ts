@@ -12,6 +12,7 @@ import { intentToFlightInput, NEUTRAL_INTENT, type InputIntent } from './InputIn
 import { BossController } from './boss/BossController';
 import { BOSS_DEFS } from './boss/BossDefs';
 import { LaserSystem } from './enemies/LaserSystem';
+import type { EnemyKindId } from './enemies/EnemyKinds';
 import { LevelDirector } from './LevelDirector';
 import { findLockCandidate, type LockTarget } from './LockOn';
 import { PlayerSim } from './PlayerSim';
@@ -67,6 +68,11 @@ export class Simulation {
   /** Enemy count follows the number of pilots unless a fixed count was requested (tests, replicas). */
   private readonly autoScaleEnemies: boolean;
   private events: SimEvent[] = [];
+  /** Escorts held back until the boss entrance reveal beat. */
+  private pendingEntranceEscorts: {
+    roster: readonly { kind: EnemyKindId; count: number }[];
+    bossEnemyId: EntityId;
+  } | null = null;
   private nextPlayerId = 1;
   private matchStarted = false;
   enemiesCanFire = true;
@@ -302,14 +308,10 @@ export class Simulation {
           const def = BOSS_DEFS[dirRes.spawnBoss.bossId];
           const bossEnemy = this.enemies.spawnBoss(def, firstPlayer.state.position, firstPlayer.state.yaw);
           this.boss.spawn(dirRes.spawnBoss.bossId, bossEnemy.id);
-          if (dirRes.spawnBoss.escortRoster.length > 0) {
-            this.enemies.spawnAdditionalRoster(
-              dirRes.spawnBoss.escortRoster,
-              firstPlayer.state.position,
-              firstPlayer.state.yaw,
-              true
-            );
-          }
+          this.pendingEntranceEscorts =
+            dirRes.spawnBoss.escortRoster.length > 0
+              ? { roster: dirRes.spawnBoss.escortRoster, bossEnemyId: bossEnemy.id }
+              : null;
           this.refreshBossEscortShield();
           this.events.push({
             type: 'levelPhase',
@@ -384,9 +386,19 @@ export class Simulation {
       this.mode.enemiesEnabled &&
       (!this.levelDirector || this.levelDirector.phase === 'combat' || this.levelDirector.phase === 'boss')
     ) {
+      const bossStateForGate = this.boss.getState();
+      const bossEnemyForGate = bossStateForGate?.alive
+        ? this.enemies.getEnemyById(bossStateForGate.enemyId)
+        : undefined;
+      const bossEntering =
+        bossEnemyForGate?.entranceT !== undefined && bossEnemyForGate.entranceT < 1;
       const targets: EnemyTarget[] = [];
       for (const p of this.players.values()) {
-        targets.push({ id: p.id, position: p.state.position, active: p.phase === 'alive' && this.enemiesCanFire });
+        targets.push({
+          id: p.id,
+          position: p.state.position,
+          active: p.phase === 'alive' && this.enemiesCanFire && !bossEntering,
+        });
       }
       this.enemies.update(dt, targets, this.missiles, this.events, this.projectiles, this.lasers);
       const bossSt = this.boss.getState();
@@ -414,8 +426,26 @@ export class Simulation {
               }
             },
             this.events,
-            bossEnemy.attackWindowOpen ?? true
+            !bossEntering && (bossEnemy.attackWindowOpen ?? true)
           );
+        }
+      }
+      // Escorts warp in at the entrance reveal beat, not at spawn.
+      if (this.pendingEntranceEscorts) {
+        const pending = this.pendingEntranceEscorts;
+        const bossEnemy = this.enemies.getEnemyById(pending.bossEnemyId);
+        const progress = bossEnemy?.entranceT;
+        if (bossEnemy?.alive && (progress === undefined || progress >= 0.55)) {
+          this.enemies.spawnAdditionalRoster(
+            pending.roster,
+            bossEnemy.position,
+            bossEnemy.yaw,
+            true
+          );
+          this.pendingEntranceEscorts = null;
+          this.refreshBossEscortShield();
+        } else if (!bossEnemy?.alive) {
+          this.pendingEntranceEscorts = null;
         }
       }
       this.lasers.update(

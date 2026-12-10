@@ -52,6 +52,19 @@ interface FlameVoxel {
 }
 
 /**
+ * Signed sprite elevation (radians) from the camera pitch, following the same
+ * convention as Projection.worldToCameraSpace: camera pitch is negative when
+ * looking down (chase/overhead), positive when looking up (cockpit climbing,
+ * or any view from below the aircraft). Positive elevation = viewed from
+ * above, negative = viewed from below (belly visible, nose-up reads as climb).
+ * The previous implementation used |cameraPitch|, which discarded the sign and
+ * drew every view from above.
+ */
+export function spriteElevation(cameraPitch: number): number {
+  return Math.max(-1.5, Math.min(1.5, -cameraPitch)) + 0;
+}
+
+/**
  * 1:1 pixel-grid voxel-splat sprite stack renderer.
  * Draws rotated voxels + optional 3D twin afterburner cones into an integer offscreen buffer
  * and applies a crisp 1px silhouette outline pass before blitting onto the main canvas.
@@ -261,7 +274,7 @@ export class SpriteStackRenderer {
     px.fill(0);
 
     const unit = Math.max(0.2, p.scale) * (32 / this.data.sliceWidth);
-    const e = Math.min(1.5, Math.max(0.1, Math.abs(p.cameraPitch) + 0.1));
+    const e = spriteElevation(p.cameraPitch);
     const se = Math.sin(e);
     const ce = Math.cos(e);
     const cr = Math.cos(p.aircraftRoll);
@@ -510,6 +523,8 @@ export class SpriteStackRenderer {
     px.fill(0);
 
     const unit = Math.min(2.2, Math.max(0.2, p.scale) * (32 / this.data.sliceWidth));
+    // Ground shadows are a top-down projection by nature: keep the absolute
+    // elevation here even though the sprite itself now supports from-below.
     const e = Math.min(1.5, Math.max(0.1, Math.abs(p.cameraPitch) + 0.1));
     const se = Math.sin(e);
     const cr = Math.cos(p.aircraftRoll);

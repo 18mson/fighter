@@ -231,6 +231,10 @@ export class Game {
 
     if (!this.frozen) {
       const intent = readLocalIntent(this.input);
+      // Edge inputs (evade / fire missile) skip the boss entrance camera.
+      if (this.presenter.isBossCinematic() && (intent.evade || intent.fireMissile)) {
+        this.presenter.endBossCinematic();
+      }
       const events = this.driver.step(dt, intent);
       this.presenter.onSimStep(dt, events);
       this.practiceDirector?.onTick(dt, intent, events, this.presenter.camera.getMode());

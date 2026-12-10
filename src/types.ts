@@ -16,6 +16,8 @@ export interface AircraftState {
   throttle: number;
   boost: number;
   isBoosting: boolean;
+  /** Latched when boost empties; clears once the meter recovers to the unlock threshold. */
+  boostLockedOut?: boolean;
   health: number;
   altitudeAboveGround: number;
   barrelRollTimer: number;

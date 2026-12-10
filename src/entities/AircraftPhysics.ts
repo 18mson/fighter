@@ -10,6 +10,9 @@ export interface FlightInput {
   brakePressed: boolean;
 }
 
+/** Boost meter level that clears the empty lockout. */
+export const BOOST_LOCKOUT_RECOVERY = 0.3;
+
 export function createInitialAircraftState(): AircraftState {
   return {
     position: { x: 0, y: -480, z: 95 },
@@ -21,6 +24,7 @@ export function createInitialAircraftState(): AircraftState {
     throttle: 1.0,
     boost: 1.0,
     isBoosting: false,
+    boostLockedOut: false,
     health: 100,
     altitudeAboveGround: 95,
     barrelRollTimer: 0,
@@ -50,10 +54,21 @@ export function stepAircraftPhysics(
 ): PhysicsStepResult {
   state.throttle = 1.0;
 
-  const canBoost = input.boostPressed && state.boost > 0.04;
+  // Boost lockout hysteresis: emptying the meter latches the lockout until it
+  // recovers to BOOST_LOCKOUT_RECOVERY, so holding boost at empty cannot pulse.
+  if (state.boostLockedOut && state.boost >= BOOST_LOCKOUT_RECOVERY) {
+    state.boostLockedOut = false;
+  }
+  const canBoost = input.boostPressed && !state.boostLockedOut && state.boost > 0.04;
   state.isBoosting = canBoost;
   if (canBoost) {
     state.boost = clamp(state.boost - 0.34 * dt, 0, 1);
+    // Reaching the empty threshold latches the lockout (the >0.04 gate above
+    // means the meter itself never quite reaches zero while draining).
+    if (state.boost <= 0.04) {
+      state.boostLockedOut = true;
+      state.isBoosting = false;
+    }
   } else {
     state.boost = clamp(state.boost + 0.16 * boostRegenMul * dt, 0, 1);
   }

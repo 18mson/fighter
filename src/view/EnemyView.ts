@@ -154,8 +154,12 @@ export class EnemyView {
             : Math.max(0.001, Math.min(0.1, timeSec - this.lastIronManTime));
         this.lastIronManTime = timeSec;
         const bp = e.bossPose;
-        const pose: IronManPose =
-          (bp?.unibeamTimer ?? 0) > 0
+        const entering = e.entranceT !== undefined && e.entranceT < 1;
+        const pose: IronManPose = entering
+          ? e.entranceT! < 0.55
+            ? 'hero_descent'
+            : 'boost_chase'
+          : (bp?.unibeamTimer ?? 0) > 0
             ? 'unibeam_charge'
             : (bp?.missilePodTimer ?? 0) > 0
               ? 'missile_volley'

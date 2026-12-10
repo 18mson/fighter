@@ -80,6 +80,7 @@ function encodePlayer(p: PlayerSnapshot): unknown[] {
       s.barrelRollTimer,
       s.barrelRollDuration,
       s.barrelRollDir,
+      bit(s.boostLockedOut === true),
     ],
     [bit(e.active), e.elapsed, ...vec(e.origin), e.yaw],
     [
@@ -126,6 +127,7 @@ function decodePlayer(t: unknown[]): PlayerSnapshot {
     barrelRollTimer: s[15],
     barrelRollDuration: s[16],
     barrelRollDir: s[17] === -1 ? -1 : 1,
+    boostLockedOut: s[18] === 1,
   };
   return {
     id: t[0] as number,

@@ -84,6 +84,70 @@ describe('BossController & Boss levels (G7-G8)', () => {
     expect(boss.isCloaked()).toBe(true);
   });
 
+  it('boss entrance: invulnerable and inactive for 5s, then damageable', () => {
+    const sim = new Simulation({ seed: 91, mode: GAME_MODES.single, terrain: FLAT });
+    const p = sim.addPlayer('Ace');
+    const dir = sim.levelDirector!;
+    dir.startLevel(4);
+    const intents = new Map([[p.id, createNeutralIntent()]]);
+    for (let i = 0; i < Math.ceil((BRIEFING_DURATION + BOSS_INTRO_DURATION) / DT) + 2; i++) {
+      sim.step(DT, intents);
+    }
+    expect(dir.phase).toBe('boss');
+    const bossSt = sim.boss.getState()!;
+    const bossEnemy = sim.enemies.getEnemyById(bossSt.enemyId)!;
+    expect(bossEnemy.entranceT).toBeDefined();
+    expect(bossEnemy.entranceT).toBeLessThan(1);
+    expect(sim.boss.isInvulnerable()).toBe(true);
+
+    const spawnDist = Math.hypot(
+      bossEnemy.position.x - p.state.position.x,
+      bossEnemy.position.y - p.state.position.y,
+      bossEnemy.position.z - p.state.position.z
+    );
+
+    // Damage is refused while entering.
+    sim.enemies.damageEnemy(bossSt.enemyId, 100, 'cannon');
+    expect(bossEnemy.health).toBe(bossSt.maxHealth);
+
+    // No boss attacks during the entrance.
+    const events: unknown[] = [];
+    for (let i = 0; i < Math.ceil(2.5 / DT); i++) events.push(...sim.step(DT, intents));
+    expect(events.some((e) => (e as { type: string }).type === 'missileLaunched')).toBe(false);
+    expect(sim.projectiles.getActiveProjectiles().some((b) => b.ownerTeam < 0)).toBe(false);
+    expect(bossEnemy.entranceT).toBeGreaterThan(0.3);
+    expect(bossEnemy.entranceT).toBeLessThan(0.8);
+
+    const midDist = Math.hypot(
+      bossEnemy.position.x - p.state.position.x,
+      bossEnemy.position.y - p.state.position.y,
+      bossEnemy.position.z - p.state.position.z
+    );
+    expect(midDist).toBeLessThan(spawnDist);
+
+    // Finish the entrance: flag clears, vulnerability returns.
+    for (let i = 0; i < Math.ceil(3 / DT); i++) sim.step(DT, intents);
+    expect(bossEnemy.entranceT).toBeUndefined();
+    expect(sim.boss.isInvulnerable()).toBe(false);
+    sim.enemies.damageEnemy(bossSt.enemyId, 100, 'cannon');
+    expect(bossEnemy.health).toBeLessThan(bossSt.maxHealth);
+  });
+
+  it('Iron Man spawns high above the player for its descending entrance', () => {
+    const sim = new Simulation({ seed: 100, mode: GAME_MODES.single, terrain: FLAT });
+    const p = sim.addPlayer('Ace');
+    const dir = sim.levelDirector!;
+    dir.startLevel(10);
+    const intents = new Map([[p.id, createNeutralIntent()]]);
+    for (let i = 0; i < Math.ceil((BRIEFING_DURATION + BOSS_INTRO_DURATION) / DT) + 2; i++) {
+      sim.step(DT, intents);
+    }
+    const bossEnemy = sim.enemies.getEnemyById(sim.boss.getState()!.enemyId)!;
+    expect(bossEnemy.bossId).toBe('final');
+    expect(bossEnemy.position.z).toBeGreaterThanOrEqual(p.state.position.z + 120);
+    expect(bossEnemy.entranceFrom?.z).toBeGreaterThanOrEqual(bossEnemy.position.z);
+  });
+
   it('LevelDirector runs briefing -> boss_intro -> boss -> cleared on boss defeat', () => {
     const sim = new Simulation({ seed: 91, mode: GAME_MODES.single, terrain: FLAT });
     const p = sim.addPlayer('Ace');
@@ -102,7 +166,8 @@ describe('BossController & Boss levels (G7-G8)', () => {
     expect(bossSt!.id).toBe('bulwark');
     expect(sim.enemies.getAliveCount()).toBe(1); // solo boss at L4
 
-    // Defeat boss
+    // Ride out the cinematic entrance (invulnerable + inactive), then defeat boss.
+    for (let i = 0; i < Math.ceil(5 / DT) + 2; i++) sim.step(DT, intents);
     sim.enemies.damageEnemy(bossSt!.enemyId, 9999);
     (sim as unknown as { onEnemyKilled: (pos: typeof p.state.position, id: number, k: number) => void }).onEnemyKilled(
       p.state.position,
@@ -158,6 +223,7 @@ describe('BossController & Boss levels (G7-G8)', () => {
     const finalSt = sim.boss.getState()!;
     expect(finalSt.id).toBe('final');
 
+    for (let i = 0; i < Math.ceil(5 / DT) + 2; i++) sim.step(DT, intents);
     sim.enemies.damageEnemy(finalSt.enemyId, 9999);
     (sim as unknown as { onEnemyKilled: (pos: typeof p.state.position, id: number, k: number) => void }).onEnemyKilled(
       p.state.position,
@@ -180,6 +246,9 @@ describe('BossController & Boss levels (G7-G8)', () => {
     const carrierSt = sim.boss.getState()!;
     const carrierEnemy = sim.enemies.getEnemyById(carrierSt.enemyId)!;
     const origId = carrierEnemy.id;
+
+    // Ride out the entrance first (invulnerable while entering).
+    for (let i = 0; i < Math.ceil(5 / DT) + 2; i++) sim.step(DT, intents);
 
     // Damage Carrier to 750 HP, then move player 3000m away to trigger re-centering
     sim.enemies.damageEnemy(origId, 250, 'cannon');
