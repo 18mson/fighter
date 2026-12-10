@@ -479,8 +479,15 @@ export class Simulation {
           clearance: ev.clearance ?? 0,
           roll: ev.roll ?? 0,
         });
+      } else if (ev.type === 'graze') {
+        this.events.push({
+          type: 'missileGraze',
+          playerId: ev.playerId ?? NO_ID,
+          position: ev.position,
+          clearance: ev.clearance ?? 0,
+        });
       } else {
-        this.events.push({ type: 'missileDetonate', position: ev.position });
+        this.events.push({ type: 'missileDetonate', position: ev.position, intercept: ev.intercept });
       }
     }
 
@@ -642,11 +649,19 @@ export class Simulation {
       const count = player.progression.modifiers.wingmanCount;
       if (count <= 0 || player.phase !== 'alive') continue;
 
+      // Muzzle point of the lead wingman in formation (matches WingmanRenderer).
+      const wy = player.state.yaw;
+      const muzzle = {
+        x: player.state.position.x - Math.cos(wy) * 21 - Math.sin(wy) * 6,
+        y: player.state.position.y + Math.sin(wy) * 21 - Math.cos(wy) * 6,
+        z: player.state.position.z + 6,
+      };
+
       player.wingmanShotTimer = Math.max(0, player.wingmanShotTimer - dt);
       player.wingmanInterceptTimer = Math.max(0, player.wingmanInterceptTimer - dt);
       if (player.wingmanInterceptTimer <= 0) {
         const pos = this.missiles.interceptNearestIncoming(player.id, player.state.position, 420);
-        if (pos) this.events.push({ type: 'spark', position: pos, count: 10 });
+        if (pos) this.events.push({ type: 'wingmanShot', from: { ...muzzle }, to: pos });
         player.wingmanInterceptTimer = 2.4;
       }
 
@@ -674,12 +689,12 @@ export class Simulation {
       if (!target) continue;
       const damage = 8 * count;
       if (target.isBoss && this.isBossShielded()) {
-        this.events.push({ type: 'spark', position: { ...target.position }, count: 4 });
+        this.events.push({ type: 'wingmanShot', from: { ...muzzle }, to: { ...target.position } });
         player.wingmanShotTimer = 1.2;
         continue;
       }
       const destroyed = this.enemies.damageEnemy(targetId, damage, 'cannon');
-      this.events.push({ type: 'spark', position: { ...target.position }, count: 4 });
+      this.events.push({ type: 'wingmanShot', from: { ...muzzle }, to: { ...target.position } });
       if (destroyed) this.onEnemyKilled({ ...target.position }, targetId, player.id);
       player.wingmanShotTimer = 1.2;
     }

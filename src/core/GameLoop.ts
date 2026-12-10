@@ -26,7 +26,7 @@ export class GameLoop {
   private readonly maxDelta: number;
   private readonly onUpdate: (dt: number) => void;
   private readonly onRender: () => void;
-  /** Optional presentation slow-mo: scales real elapsed time fed to the accumulator. */
+  /** Optional presentation slow-mo: scales both elapsed time and the sim step size. */
   private timeScaleProvider: (() => number) | null = null;
 
   setTimeScaleProvider(provider: (() => number) | null): void {
@@ -84,22 +84,26 @@ export class GameLoop {
     } else if (Math.abs(clampedDelta - this.fixedDt * 0.5) < 0.001) {
       clampedDelta = this.fixedDt * 0.5;
     }
-    // Slow-mo scales the time fed in, never the fixed step itself, so the
-    // simulation stays deterministic at 60Hz regardless of presentation.
+    // Slow-mo shrinks the step itself instead of starving the sim of steps:
+    // at 0.25x the sim advances in 1/240s sub-steps every rendered frame, so
+    // motion stays at display rate while sim-time flows slower. Feeding fewer
+    // full steps looked like lag (world updated ~15x/s). At scale 1 this is
+    // exactly the classic fixed step.
     const timeScale = this.timeScaleProvider
       ? Math.max(0.05, Math.min(1, this.timeScaleProvider()))
       : 1;
+    const stepDt = this.fixedDt * timeScale;
     this.accumulator += clampedDelta * timeScale;
 
     const updateStart = performance.now();
     let steps = 0;
-    while (this.accumulator >= this.fixedDt && steps < MAX_CATCH_UP_STEPS) {
-      this.onUpdate(this.fixedDt);
-      this.accumulator -= this.fixedDt;
+    while (this.accumulator >= stepDt && steps < MAX_CATCH_UP_STEPS) {
+      this.onUpdate(stepDt);
+      this.accumulator -= stepDt;
       steps++;
     }
-    if (steps === MAX_CATCH_UP_STEPS && this.accumulator >= this.fixedDt) {
-      this.accumulator %= this.fixedDt;
+    if (steps === MAX_CATCH_UP_STEPS && this.accumulator >= stepDt) {
+      this.accumulator %= stepDt;
     }
     this.lastUpdateTimeMs = performance.now() - updateStart;
 

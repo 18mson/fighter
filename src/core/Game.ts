@@ -11,6 +11,7 @@ import { InputManager } from './InputManager';
 import { OfflineDriver, type MatchDriver } from './MatchDriver';
 import { PracticeDirector } from './PracticeDirector';
 import { readLocalIntent } from './LocalInputSource';
+import { pollGamepadPausePressed, readGamepadIntent } from './GamepadSource';
 import { parseQueryHarness, type QueryHarnessParams } from './QueryHarness';
 import { useGameStore } from '../store/gameStore';
 import { usePracticeStore } from '../store/practiceStore';
@@ -115,6 +116,7 @@ export class Game {
       getNetworkQuality: () => this.driver.getNetworkQuality?.() ?? null,
       debugEnabled: import.meta.env.DEV,
       slowMoEnabled: settings.perfectEvadeSlowMo,
+      allowPause: this.driver.kind === 'offline',
     });
 
     // Sim-rate slow-mo is offline-only: online the host owns the tick rate, so
@@ -217,6 +219,15 @@ export class Game {
     }
 
     this.presenter.handleUiKeys(this.input);
+    if (pollGamepadPausePressed()) this.presenter.togglePause();
+
+    // Offline pause (ESC / controller Start / HUD button): world and
+    // presentation timers freeze, render continues.
+    if (this.presenter.isPaused()) {
+      readGamepadIntent(); // keep just-pressed edge tracking fresh while paused
+      this.input.endFrame();
+      return;
+    }
 
     if (!this.frozen) {
       const intent = readLocalIntent(this.input);

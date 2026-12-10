@@ -785,6 +785,92 @@ describe('Barrel Roll & MissileSystem', () => {
     expect(killed).toBe(true);
   });
 
+  it('an unguided near-miss inside the graze band reports a graze once, a hit does not', () => {
+    const straightMissile = (x: number) => ({
+      owner: 'enemy' as const,
+      position: { x, y: 300, z: 100 },
+      velocity: { x: 0, y: -235, z: 0 },
+      speed: 235,
+      cruiseSpeed: 235,
+      launchSpeed: 235,
+      rampTime: 0.1,
+      turnRate: 0,
+      age: 0,
+      life: 5,
+      evaded: false,
+      targetId: 0,
+      targetKind: 'player' as const,
+      ownerId: -1,
+      ownerTeam: -1,
+      lateralOffset: 0,
+    });
+    const playerPos = { x: 0, y: 0, z: 100 };
+    const playerVel = { x: 0, y: 0, z: 0 };
+
+    // Passes 45 units abeam: graze, no hit.
+    const grazed = new MissileSystem();
+    grazed.importState([straightMissile(45)]);
+    let grazeCount = 0;
+    let hit = false;
+    for (let i = 0; i < 240; i++) {
+      grazed.update(1 / 60, playerPos, [], () => undefined, () => {
+        hit = true;
+      });
+      grazeCount += grazed.drainEvents().filter((e) => e.type === 'graze').length;
+    }
+    expect(grazeCount).toBe(1);
+    expect(hit).toBe(false);
+
+    // Passes 140 units abeam: outside the band, nothing reported.
+    const far = new MissileSystem();
+    far.importState([straightMissile(140)]);
+    let farGraze = 0;
+    for (let i = 0; i < 240; i++) {
+      far.update(1 / 60, playerPos, [], () => undefined, () => undefined);
+      farGraze += far.drainEvents().filter((e) => e.type === 'graze').length;
+    }
+    expect(farGraze).toBe(0);
+
+    // Straight at the player: hits, and no graze is reported first.
+    const direct = new MissileSystem();
+    direct.importState([straightMissile(0)]);
+    let directHit = false;
+    let directGraze = 0;
+    for (let i = 0; i < 240 && !directHit; i++) {
+      direct.update(1 / 60, playerPos, [], () => undefined, () => {
+        directHit = true;
+      });
+      directGraze += direct.drainEvents().filter((e) => e.type === 'graze').length;
+    }
+    expect(directHit).toBe(true);
+    expect(directGraze).toBe(0);
+    void playerVel;
+  });
+
+  it('EMP-cleared missiles detonate on a staggered fuse and cannot hit', () => {
+    const missiles = new MissileSystem();
+    const playerPos = { x: 0, y: 0, z: 100 };
+    const playerVel = { x: 0, y: 0, z: 0 };
+    missiles.launchEnemyTwinSalvo({ x: 0, y: 700, z: 100 }, playerPos);
+    expect(missiles.clearAllIncomingEnemyMissiles()).toBe(2);
+    // Guidance is gone immediately even though the warheads pop a few ticks later.
+    expect(missiles.getIncomingStatus(playerPos, playerVel).count).toBe(0);
+
+    let hit = false;
+    const detonateTicks: number[] = [];
+    for (let i = 0; i < 120; i++) {
+      missiles.update(1 / 60, playerPos, [], () => undefined, () => {
+        hit = true;
+      });
+      for (const ev of missiles.drainEvents()) {
+        if (ev.type === 'detonate') detonateTicks.push(i);
+      }
+    }
+    expect(hit).toBe(false);
+    expect(detonateTicks).toHaveLength(2);
+    expect(detonateTicks[1] - detonateTicks[0]).toBeGreaterThanOrEqual(3);
+  });
+
   it('rear unguided missile flies straight back and intercepts incoming enemy missiles', () => {
     const missiles = new MissileSystem();
     const playerPos = { x: 0, y: 0, z: 100 };
@@ -799,6 +885,7 @@ describe('Barrel Roll & MissileSystem', () => {
 
     const events = missiles.drainEvents();
     expect(events.some((e) => e.type === 'detonate')).toBe(true);
+    expect(events.some((e) => e.type === 'detonate' && e.intercept === true)).toBe(true);
     expect(missiles.getIncomingStatus(playerPos, { x: 0, y: 0, z: 0 }).count).toBeLessThan(2);
   });
 });

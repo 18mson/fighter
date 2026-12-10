@@ -49,6 +49,18 @@ export interface HudState {
   evadeFeedback: EvadeFeedback;
   /** HP granted by the latest perfect evade (for the banner), 0 when none. */
   perfectHealAmount?: number;
+  /** Consecutive perfect evades within the chain window (1 = single). */
+  perfectChain?: number;
+  /** Kill combo count within its window (shown from 2 up). */
+  comboCount?: number;
+  /** True briefly after an unguided near-miss (graze). */
+  grazeActive?: boolean;
+  /** One-shot center banner text (CLUTCH KILL!, INTERCEPT!, …). */
+  transientBanner?: string | null;
+  /** Offline ESC pause overlay. */
+  paused?: boolean;
+  /** Whether pause is available here (offline only); gates the HUD pause button. */
+  allowPause?: boolean;
   evadeReady: boolean;
   pvp: null | {
     localPlayerId: number;

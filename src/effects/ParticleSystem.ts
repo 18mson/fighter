@@ -11,10 +11,31 @@ interface Particle {
   color: string;
 }
 
+interface Tracer {
+  active: boolean;
+  from: Vector3;
+  to: Vector3;
+  age: number;
+  life: number;
+}
+
+interface DelayedSpark {
+  active: boolean;
+  position: Vector3;
+  timer: number;
+  count: number;
+}
+
 const MAX_PARTICLES = 240;
+const MAX_TRACERS = 24;
+const MAX_DELAYED_SPARKS = 16;
+/** World units per second a wingman tracer streaks toward its target. */
+export const TRACER_SPEED = 720;
 
 export class ParticleSystem {
   private readonly pool: Particle[] = [];
+  private readonly tracers: Tracer[] = [];
+  private readonly delayedSparks: DelayedSpark[] = [];
   private emitTimer = 0;
   private readonly remoteExhaustTimers = new Map<number, number>();
 
@@ -29,6 +50,36 @@ export class ParticleSystem {
         size: 2,
         color: '#ffffff',
       });
+    }
+    for (let i = 0; i < MAX_TRACERS; i++) {
+      this.tracers.push({ active: false, from: { x: 0, y: 0, z: 0 }, to: { x: 0, y: 0, z: 0 }, age: 0, life: 1 });
+    }
+    for (let i = 0; i < MAX_DELAYED_SPARKS; i++) {
+      this.delayedSparks.push({ active: false, position: { x: 0, y: 0, z: 0 }, timer: 0, count: 0 });
+    }
+  }
+
+  /**
+   * Streaks a tracer bolt from `from` to `to` and schedules the impact spark
+   * for the moment it arrives, so damage feedback lands on visual contact.
+   */
+  fireTracer(from: Vector3, to: Vector3, sparkCount = 6): void {
+    const dist = Math.hypot(to.x - from.x, to.y - from.y, to.z - from.z);
+    const life = Math.max(0.05, dist / TRACER_SPEED);
+    const tracer = this.tracers.find((t) => !t.active);
+    if (tracer) {
+      tracer.active = true;
+      tracer.from = { ...from };
+      tracer.to = { ...to };
+      tracer.age = 0;
+      tracer.life = life;
+    }
+    const delayed = this.delayedSparks.find((d) => !d.active);
+    if (delayed) {
+      delayed.active = true;
+      delayed.position = { ...to };
+      delayed.timer = life;
+      delayed.count = sparkCount;
     }
   }
 
@@ -198,6 +249,50 @@ export class ParticleSystem {
     }
   }
 
+  /** Flat ring of sparks expanding outward (reactive armor, big kills). */
+  emitShockwaveRing(center: Vector3, count = 18): void {
+    const colors = ['#a5f3fc', '#ffffff', '#bae6fd'];
+    for (let i = 0; i < count; i++) {
+      const angle = (i / count) * Math.PI * 2;
+      const spd = 95 + (i % 3) * 22;
+      this.spawn(
+        { ...center },
+        { x: Math.cos(angle) * spd, y: Math.sin(angle) * spd, z: 6 },
+        0.34,
+        2.2,
+        colors[i % colors.length]
+      );
+    }
+  }
+
+  /** Backward cone burst from the exhaust when afterburner ignites. */
+  emitBoostBurst(state: AircraftState): void {
+    const sinYaw = Math.sin(state.yaw);
+    const cosYaw = Math.cos(state.yaw);
+    const cp = Math.cos(state.pitch);
+    const fwd = { x: sinYaw * cp, y: cosYaw * cp, z: Math.sin(state.pitch) };
+    const tail = {
+      x: state.position.x - fwd.x * 17,
+      y: state.position.y - fwd.y * 17,
+      z: state.position.z - fwd.z * 17,
+    };
+    const colors = ['#fef9c3', '#fb923c', '#f8fafc'];
+    for (let i = 0; i < 10; i++) {
+      const spread = (i - 4.5) * 9;
+      this.spawn(
+        { ...tail },
+        {
+          x: -fwd.x * 55 + cosYaw * spread,
+          y: -fwd.y * 55 - sinYaw * spread,
+          z: -fwd.z * 55 + spread * 0.3,
+        },
+        0.28,
+        2.4,
+        colors[i % colors.length]
+      );
+    }
+  }
+
   emitMuzzleFlash(position: Vector3, yaw: number, pitch: number): void {
     const cosPitch = Math.cos(pitch);
     const flash = {
@@ -327,6 +422,20 @@ export class ParticleSystem {
       p.position.y += p.velocity.y * dt;
       p.position.z += p.velocity.z * dt;
     }
+
+    for (const t of this.tracers) {
+      if (!t.active) continue;
+      t.age += dt;
+      if (t.age >= t.life) t.active = false;
+    }
+    for (const d of this.delayedSparks) {
+      if (!d.active) continue;
+      d.timer -= dt;
+      if (d.timer <= 0) {
+        d.active = false;
+        this.emitSpark(d.position, d.count);
+      }
+    }
   }
 
   collectRenderables(
@@ -364,6 +473,49 @@ export class ParticleSystem {
             pxSize,
             pxSize
           );
+        },
+      });
+    }
+
+    // Wingman tracers: short bright streak from the muzzle to the impact point.
+    for (const t of this.tracers) {
+      if (!t.active) continue;
+      const headT = Math.min(1, t.age / t.life);
+      const tailT = Math.max(0, (t.age - 0.07) / t.life);
+      const headPos = {
+        x: t.from.x + (t.to.x - t.from.x) * headT,
+        y: t.from.y + (t.to.y - t.from.y) * headT,
+        z: t.from.z + (t.to.z - t.from.z) * headT,
+      };
+      const tailPos = {
+        x: t.from.x + (t.to.x - t.from.x) * tailT,
+        y: t.from.y + (t.to.y - t.from.y) * tailT,
+        z: t.from.z + (t.to.z - t.from.z) * tailT,
+      };
+      const head = projectPoint(headPos, camera, { width, height });
+      const tail = projectPoint(tailPos, camera, { width, height });
+      if (!head.visible) continue;
+      if (depthBuffer) {
+        const px = Math.min(width - 1, Math.max(0, Math.round(head.screenX)));
+        const py = Math.min(height - 1, Math.max(0, Math.round(head.screenY)));
+        if (head.depth > depthBuffer[py * width + px] + 10) continue;
+      }
+      const hx = head.screenX;
+      const hy = head.screenY;
+      const tx = tail.visible ? tail.screenX : hx;
+      const ty = tail.visible ? tail.screenY : hy;
+      out.push({
+        depth: head.depth,
+        draw: (ctx) => {
+          ctx.strokeStyle = '#fde68a';
+          ctx.lineWidth = 1.5;
+          ctx.lineCap = 'square';
+          ctx.beginPath();
+          ctx.moveTo(Math.round(tx), Math.round(ty));
+          ctx.lineTo(Math.round(hx), Math.round(hy));
+          ctx.stroke();
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(Math.round(hx - 1), Math.round(hy - 1), 2, 2);
         },
       });
     }

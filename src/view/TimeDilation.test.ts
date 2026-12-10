@@ -48,6 +48,24 @@ describe('TimeDilation', () => {
     expect(dilation.trigger(endMs + 16)).toBe(true);
   });
 
+  it('custom pulses shape the envelope (hitstop-style micro pulse)', () => {
+    const hitstop = { minScale: 0.12, attackSec: 0.016, holdEndSec: 0.05, totalSec: 0.18 };
+    expect(dilationEnvelope(0.008, hitstop)).toBeGreaterThan(0.12);
+    expect(dilationEnvelope(0.008, hitstop)).toBeLessThan(1);
+    expect(dilationEnvelope(0.03, hitstop)).toBe(0.12);
+    expect(dilationEnvelope(0.18, hitstop)).toBe(1);
+
+    const dilation = new TimeDilation();
+    expect(dilation.trigger(0, hitstop)).toBe(true);
+    expect(dilation.getScale(30)).toBe(0.12);
+    // A second trigger while active is still rejected, whatever the pulse.
+    expect(dilation.trigger(40)).toBe(false);
+    expect(dilation.getScale(180)).toBe(1);
+    // After it ends, a different pulse can start.
+    expect(dilation.trigger(200)).toBe(true);
+    expect(dilation.getScale(400)).toBeLessThan(1);
+  });
+
   it('cancel ends the pulse immediately', () => {
     const dilation = new TimeDilation();
     dilation.trigger(0);

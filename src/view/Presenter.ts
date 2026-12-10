@@ -1,4 +1,4 @@
-import { SoundEngine, type SpatialAudio } from '../audio/SoundEngine';
+import { comboPitch, SoundEngine, type SpatialAudio } from '../audio/SoundEngine';
 import { CameraController } from '../camera/CameraController';
 import { RescueCamera } from '../camera/RescueCamera';
 import type { InputManager } from '../core/InputManager';
@@ -25,7 +25,14 @@ import type { Vector3 } from '../types';
 import { CARRIER_CARVE_PROFILE, JET_CARVE_PROFILE } from '../world/CloudCarve';
 import type { World } from '../world/World';
 import { EnemyView } from './EnemyView';
-import { TimeDilation } from './TimeDilation';
+import { TimeDilation, type DilationPulse } from './TimeDilation';
+
+/** Micro freeze-frame on kills: near-stop for a blink, then release. */
+const HITSTOP_PULSE: DilationPulse = { minScale: 0.12, attackSec: 0.016, holdEndSec: 0.05, totalSec: 0.18 };
+/** Longer beat for boss kills and clutch finishes. */
+const BIG_MOMENT_PULSE: DilationPulse = { minScale: 0.3, attackSec: 0.05, holdEndSec: 0.7, totalSec: 1.4 };
+const COMBO_WINDOW_SEC = 4;
+const PERFECT_CHAIN_WINDOW_MS = 25000;
 
 export interface PresenterDeps {
   canvas: HTMLCanvasElement;
@@ -43,6 +50,8 @@ export interface PresenterDeps {
   onChooseBuff: (id: BuffId) => void;
   /** Master switch for the perfect-evade slow-mo pulse (setting). Default true. */
   slowMoEnabled?: boolean;
+  /** ESC pause is offline-only: online the host owns the tick rate. */
+  allowPause?: boolean;
   /** Optional one-line network status for the debug panel. */
   getNetStatus?: () => string | null;
   getNetworkQuality?: () => NetworkQuality | null;
@@ -62,6 +71,7 @@ export class Presenter {
   private wingVaporTimer = 0;
   private lastRescueDistance: number | null = null;
   private rescueClosingSpeed = 0;
+  private prevEjectionPhase: string | null = null;
   private readonly rescueCamera = new RescueCamera();
   private readonly particles = new ParticleSystem();
   private readonly sound = new SoundEngine();
@@ -83,6 +93,18 @@ export class Presenter {
   private evadeFeedback: EvadeFeedback = 'none';
   private evadeFeedbackTimer = 0;
   private perfectHealAmount = 0;
+  private comboCount = 0;
+  private comboTimer = 0;
+  private perfectChain = 0;
+  private lastPerfectAtMs = 0;
+  private grazeTimer = 0;
+  private transientBanner: string | null = null;
+  private transientBannerTimer = 0;
+  private prevBoosting = false;
+  private prevLockReady = false;
+  private paused = false;
+  private lastLevel = 0;
+  private heartbeatTimer = 0;
   private hitMarkerTimer = 0;
   private damageDirectionTimer = 0;
   private damageDirectionDegrees = 0;
@@ -114,6 +136,8 @@ export class Presenter {
       saveSettings(this.settings);
     } else if (action === 'debug') {
       useGameStore.getState().toggleDebug();
+    } else if (action === 'pause') {
+      this.togglePause();
     }
   }
 
@@ -153,6 +177,19 @@ export class Presenter {
     return useGameStore.getState().buffModal.open;
   }
 
+  isPaused(): boolean {
+    return this.paused;
+  }
+
+  togglePause(): void {
+    if (this.deps.allowPause !== true) return;
+    this.paused = !this.paused;
+    if (this.paused) {
+      this.dilation.cancel();
+      this.sound.setPaused(true);
+    }
+  }
+
   pickBuffIndex(index: number): void {
     useGameStore.getState().pickBuffIndex(index);
   }
@@ -172,9 +209,21 @@ export class Presenter {
     return this.dilation.getScale();
   }
 
+  /** Starts a slow-mo pulse if enabled and none is running. Returns whether it started. */
+  private triggerDilation(pulse?: DilationPulse): boolean {
+    if (this.deps.slowMoEnabled === false) return false;
+    return this.dilation.trigger(performance.now(), pulse);
+  }
+
+  private showTransientBanner(text: string, durationSec: number): void {
+    this.transientBanner = text;
+    this.transientBannerTimer = durationSec;
+  }
+
   // ───────────────────────────── UI keys (never touch the simulation) ─────────────────────────────
 
   handleUiKeys(input: InputManager): void {
+    if (input.wasJustPressed('Escape')) this.togglePause();
     if (input.wasJustPressed('KeyV')) this.camera.cycleMode();
     const debugEnabled = this.deps.debugEnabled ?? import.meta.env.DEV;
     if (debugEnabled && (input.wasJustPressed('F1') || input.wasJustPressed('Backquote'))) {
@@ -250,6 +299,49 @@ export class Presenter {
     }
     this.hitMarkerTimer = Math.max(0, this.hitMarkerTimer - dt);
     this.damageDirectionTimer = Math.max(0, this.damageDirectionTimer - dt);
+    if (this.comboTimer > 0) {
+      this.comboTimer = Math.max(0, this.comboTimer - dt);
+      if (this.comboTimer === 0) this.comboCount = 0;
+    }
+    this.grazeTimer = Math.max(0, this.grazeTimer - dt);
+    if (this.transientBannerTimer > 0) {
+      this.transientBannerTimer = Math.max(0, this.transientBannerTimer - dt);
+      if (this.transientBannerTimer === 0) this.transientBanner = null;
+    }
+
+    if (!ejecting) {
+      // Afterburner ignition edge: burst + whoosh + a touch of shake.
+      const boosting = local.state.isBoosting;
+      if (boosting && !this.prevBoosting) {
+        this.particles.emitBoostBurst(local.state);
+        this.sound.playBoostIgnite();
+        this.shakeIntensity = Math.max(this.shakeIntensity, 1.2);
+      }
+      this.prevBoosting = boosting;
+
+      // Level-up edge: rising chord + spark burst at the aircraft.
+      const level = local.progression.level;
+      if (this.lastLevel === 0) {
+        this.lastLevel = level;
+      } else if (level > this.lastLevel) {
+        this.sound.playBuffChord();
+        this.particles.emitSpark(local.state.position, 18);
+        this.shakeIntensity = Math.max(this.shakeIntensity, 1.5);
+      }
+      this.lastLevel = level;
+
+      // Critical hull heartbeat.
+      const maxHp = Math.max(1, local.progression.modifiers.maxHealth);
+      if (local.phase === 'alive' && local.state.health / maxHp <= 0.25) {
+        this.heartbeatTimer -= dt;
+        if (this.heartbeatTimer <= 0) {
+          this.heartbeatTimer = 0.95;
+          this.sound.playHeartbeat();
+        }
+      } else {
+        this.heartbeatTimer = 0.15;
+      }
+    }
 
     if (ejecting) {
       this.rescueCamera.updateTimeline(
@@ -267,6 +359,12 @@ export class Presenter {
       }
       this.lastRescueDistance = jetSpatial.distance;
       this.sound.setRescueJet(jetSpatial, local.ejection.getJetSpeed(), this.rescueClosingSpeed);
+      const phase = local.ejection.getPhase();
+      if (this.prevEjectionPhase !== null && phase !== this.prevEjectionPhase) {
+        if (phase === 'rendezvous') this.sound.playRescueFlyby(jetSpatial, false);
+        else if (phase === 'departure') this.sound.playRescueFlyby(jetSpatial, true);
+      }
+      this.prevEjectionPhase = phase;
       if (local.ejection.getPhase() === 'departure') {
         this.departureVaporTimer -= dt;
         if (this.departureVaporTimer <= 0) {
@@ -321,6 +419,7 @@ export class Presenter {
       this.sound.setRescueJet(null);
       this.lastRescueDistance = null;
       this.rescueClosingSpeed = 0;
+      this.prevEjectionPhase = null;
     }
 
     this.camera.update(local.state, dt);
@@ -397,6 +496,17 @@ export class Presenter {
           }
         }
         break;
+      case 'wingmanShot': {
+        this.particles.fireTracer(ev.from, ev.to, 8);
+        const dx = ev.to.x - ev.from.x;
+        const dy = ev.to.y - ev.from.y;
+        const dz = ev.to.z - ev.from.z;
+        const yawTo = Math.atan2(dx, dy);
+        const pitchTo = Math.atan2(dz, Math.hypot(dx, dy));
+        this.particles.emitMuzzleFlash(ev.from, yawTo, pitchTo);
+        this.sound.playShoot(this.spatialAudio(ev.from), 0.32, 0.92);
+        break;
+      }
       case 'missileLaunched':
         this.sound.playMissileLaunch(!ev.enemy && !mine(ev.ownerId) ? this.spatialAudio(ev.position) : undefined);
         break;
@@ -409,6 +519,7 @@ export class Presenter {
         break;
       case 'emp':
         this.particles.emitSpark(ev.position, 22);
+        this.particles.emitShockwaveRing(ev.position, 22);
         if (mine(ev.playerId)) this.sound.playEvadeWhoosh();
         break;
       case 'repair':
@@ -422,6 +533,7 @@ export class Presenter {
         break;
       case 'reactiveArmor':
         this.particles.emitArmorFlash(ev.position);
+        this.particles.emitShockwaveRing(ev.position, 14);
         break;
       case 'evade':
         if (!mine(ev.playerId)) break;
@@ -429,8 +541,16 @@ export class Presenter {
         if (ev.result === 'perfect') {
           this.evadeFeedback = 'perfect';
           this.evadeFeedbackTimer = 1.4;
+          const nowMs = performance.now();
+          this.perfectChain =
+            nowMs - this.lastPerfectAtMs < PERFECT_CHAIN_WINDOW_MS ? this.perfectChain + 1 : 1;
+          this.lastPerfectAtMs = nowMs;
           if (this.deps.slowMoEnabled !== false) {
-            this.dilation.trigger();
+            const pulse =
+              this.perfectChain >= 2
+                ? { minScale: 0.22, attackSec: 0.05, holdEndSec: 0.9, totalSec: 1.5 }
+                : undefined;
+            this.dilation.trigger(nowMs, pulse);
             this.sound.playPerfectEvade();
           }
         } else if (ev.result === 'evaded') {
@@ -451,8 +571,20 @@ export class Presenter {
       case 'missileDodge':
         this.particles.emitSpark(ev.position, 12);
         break;
+      case 'missileGraze':
+        if (!mine(ev.playerId)) break;
+        this.grazeTimer = 0.9;
+        this.particles.emitSpark(ev.position, 10);
+        this.sound.playMissilePass(0);
+        break;
       case 'missileDetonate':
-        this.particles.emitExplosion(ev.position, 10);
+        this.particles.emitExplosion(ev.position, ev.intercept ? 16 : 10);
+        this.sound.playExplosion(this.spatialAudio(ev.position), 0.9);
+        if (ev.intercept) {
+          this.triggerDilation(HITSTOP_PULSE);
+          this.shakeIntensity = Math.max(this.shakeIntensity, 2);
+          this.showTransientBanner('INTERCEPT!', 0.9);
+        }
         break;
       case 'wreckSmoke':
         this.particles.emitFireSmoke(ev.position);
@@ -484,6 +616,8 @@ export class Presenter {
         if (ev.playerId === this.localId) {
           this.sound.playPlayerCrash();
           this.shakeIntensity = 6.5;
+          this.comboCount = 0;
+          this.comboTimer = 0;
         } else {
           this.sound.playExplosion(this.spatialAudio(ev.position));
         }
@@ -500,6 +634,23 @@ export class Presenter {
           if (score > this.settings.bestScore) {
             this.settings.bestScore = score;
             saveSettings(this.settings);
+          }
+          this.comboCount += 1;
+          this.comboTimer = COMBO_WINDOW_SEC;
+          this.sound.playExplosion(undefined, comboPitch(this.comboCount));
+          this.particles.emitShockwaveRing(ev.position, 18);
+          const destroyed = this.sim.enemies.getEnemyById(ev.enemyId);
+          const isBossKill = destroyed?.isBoss === true;
+          const localPilot = this.local;
+          const clutch =
+            localPilot.state.health / Math.max(1, localPilot.progression.modifiers.maxHealth) <= 0.2;
+          if (isBossKill || clutch) {
+            this.triggerDilation(BIG_MOMENT_PULSE);
+            this.shakeIntensity = Math.max(this.shakeIntensity, 4);
+            this.showTransientBanner(isBossKill ? 'BOSS DOWN!' : 'CLUTCH KILL!', 1.6);
+          } else {
+            this.triggerDilation(HITSTOP_PULSE);
+            this.shakeIntensity = Math.max(this.shakeIntensity, 1.6);
           }
         }
         break;
@@ -546,12 +697,13 @@ export class Presenter {
   // ───────────────────────────── per frame ─────────────────────────────
 
   render(): void {
-    // Slow-mo framing: stronger roll follow, pulled back, wider focal length.
+    // Slow-mo framing: stronger roll follow and a slight telephoto zoom-in
+    // (longer focal, only a touch further back) for a compressed cinematic feel.
     const dilationAmount = 1 - this.dilation.getScale();
     this.camera.setChaseEffects({
       rollFollow: dilationAmount * 0.38,
-      distanceBoost: dilationAmount * 16,
-      focalOffset: -dilationAmount * 26,
+      distanceBoost: dilationAmount * 6,
+      focalOffset: dilationAmount * 36,
     });
     const local = this.local;
     const mods = local.progression.modifiers;
@@ -590,7 +742,7 @@ export class Presenter {
           invulnerable: this.sim.isBossShielded(),
         }
       : null;
-    const hudKey = `${cameraMode}|${cockpitHudVisible ? 1 : 0}|${this.renderer.quality}|${this.world.weather}|${this.sound.isMuted()}|${ejectionPhase}|${hitMarker}|${damageVisible}|${this.evadeFeedback}|${evadeReady}|${incoming.inEvadeWindow}|${incoming.count}|${local.score}|${local.deaths}|${local.progression.level}|${missionProg?.current ?? local.progression.killsInLevel}|${mission?.phase ?? ''}|${boss?.phase ?? 0}|${local.regen.active ? 1 : 0}|${laserWarning ? 1 : 0}|${this.sim.matchResult ? 1 : 0}|${lockedReady}|${local.weapons.cannonOverheated}|${this.objectiveHintTimer > 0 ? this.objectiveHint : ''}`;
+    const hudKey = `${cameraMode}|${cockpitHudVisible ? 1 : 0}|${this.renderer.quality}|${this.world.weather}|${this.sound.isMuted()}|${ejectionPhase}|${hitMarker}|${damageVisible}|${this.evadeFeedback}|${evadeReady}|${incoming.inEvadeWindow}|${incoming.count}|${local.score}|${local.deaths}|${local.progression.level}|${missionProg?.current ?? local.progression.killsInLevel}|${mission?.phase ?? ''}|${boss?.phase ?? 0}|${local.regen.active ? 1 : 0}|${laserWarning ? 1 : 0}|${this.sim.matchResult ? 1 : 0}|${lockedReady}|${local.weapons.cannonOverheated}|${this.objectiveHintTimer > 0 ? this.objectiveHint : ''}|${this.comboCount}|${this.grazeTimer > 0 ? 1 : 0}|${this.transientBanner ?? ''}|${this.evadeFeedback === 'perfect' ? this.perfectChain : 0}|${this.paused ? 1 : 0}`;
 
     if (hudKey !== this.lastHudKey || nowMs - this.lastHudPushMs >= 50) {
       this.lastHudKey = hudKey;
@@ -627,6 +779,12 @@ export class Presenter {
         incoming,
         evadeFeedback: this.evadeFeedback,
         perfectHealAmount: this.perfectHealAmount,
+        perfectChain: this.evadeFeedback === 'perfect' ? this.perfectChain : 0,
+        comboCount: this.comboTimer > 0 ? this.comboCount : 0,
+        grazeActive: this.grazeTimer > 0,
+        transientBanner: this.transientBanner,
+        paused: this.paused,
+        allowPause: this.deps.allowPause === true,
         evadeReady,
         pvp: this.sim.mode.kind === 'pvp'
           ? {
@@ -702,6 +860,14 @@ export class Presenter {
         if (t && t.phase === 'alive') lockTargetPosition = t.state.position;
       }
     }
+
+    // Lock-on completion edge: snap sound + spark at the target, once per lock.
+    if (lockedReady && !this.prevLockReady && lockTargetPosition) {
+      this.sound.playLockSnap();
+      this.particles.emitSpark(lockTargetPosition, 6);
+      this.shakeIntensity = Math.max(this.shakeIntensity, 1);
+    }
+    this.prevLockReady = lockedReady;
 
     this.pipeline.render(this.renderer, {
       camera: this.camera.getState(),

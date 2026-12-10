@@ -304,6 +304,47 @@ describe('Perfect evade heal', () => {
   });
 });
 
+describe('Wingman shots', () => {
+  it('a wingman fires tracer events from its formation position at the enemy', () => {
+    const sim = new Simulation({ seed: 7, mode: GAME_MODES.coop, terrain: FLAT, enemyCount: 1 });
+    const p = sim.addPlayer('solo');
+    p.progression.applyBuff('wingman_drone');
+    p.invulnerabilityTimer = 999;
+    const enemy = sim.enemies.getEnemies()[0];
+    expect(enemy).toBeTruthy();
+
+    const events: SimEvent[] = [];
+    let fromDistAtShot = Infinity;
+    for (let t = 0; t < 180; t++) {
+      if (enemy?.alive) {
+        enemy.position = {
+          x: p.state.position.x + 120,
+          y: p.state.position.y + 200,
+          z: p.state.position.z,
+        };
+      }
+      const stepEvents = sim.step(DT, new Map([[p.id, createNeutralIntent()]]));
+      for (const ev of stepEvents) {
+        if (ev.type === 'wingmanShot' && !Number.isFinite(fromDistAtShot)) {
+          fromDistAtShot = Math.hypot(
+            ev.from.x - p.state.position.x,
+            ev.from.y - p.state.position.y
+          );
+        }
+      }
+      events.push(...stepEvents);
+    }
+
+    const shots = events.filter((e) => e.type === 'wingmanShot');
+    expect(shots.length).toBeGreaterThan(0);
+    expect(fromDistAtShot).toBeLessThan(60);
+    const first = shots[0];
+    if (first.type === 'wingmanShot') {
+      expect(Math.hypot(first.to.x - first.from.x, first.to.y - first.from.y)).toBeGreaterThan(50);
+    }
+  });
+});
+
 describe('Wrecks', () => {
   it('spawn identically for identical inputs (no hidden randomness)', () => {
     const a = new Simulation({ seed: 1, mode: GAME_MODES.coop, terrain: FLAT, enemyCount: 0 });

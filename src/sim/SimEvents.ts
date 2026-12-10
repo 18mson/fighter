@@ -27,6 +27,7 @@ export type SimEvent =
   | { type: 'ejectionFinished'; playerId: PlayerId }
   | { type: 'explosion'; position: Vector3; size: number }
   | { type: 'spark'; position: Vector3; count: number }
+  | { type: 'wingmanShot'; from: Vector3; to: Vector3 }
   | { type: 'evade'; playerId: PlayerId; result: 'perfect' | 'evaded' | 'early' | 'none'; count: number }
   | {
       type: 'missilePass';
@@ -41,7 +42,8 @@ export type SimEvent =
   | { type: 'repair'; playerId: PlayerId }
   | { type: 'reactiveArmor'; position: Vector3 }
   | { type: 'missileDodge'; position: Vector3 }
-  | { type: 'missileDetonate'; position: Vector3 }
+  | { type: 'missileDetonate'; position: Vector3; intercept?: boolean }
+  | { type: 'missileGraze'; playerId: PlayerId; position: Vector3; clearance: number }
   | { type: 'wreckSmoke'; position: Vector3 }
   | { type: 'wreckImpact'; position: Vector3 }
   | { type: 'buffOffer'; playerId: PlayerId; level: number; cards: readonly BuffDefinition[] }

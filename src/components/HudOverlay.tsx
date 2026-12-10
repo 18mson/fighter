@@ -4,7 +4,7 @@ import type { EjectionPhase } from '../entities/EjectionSequence';
 import { useGameStore } from '../store/gameStore';
 import { radToDeg } from '../utils/MathUtils';
 
-export type HudAction = 'cam' | 'weather' | 'quality' | 'mute' | 'debug';
+export type HudAction = 'cam' | 'weather' | 'quality' | 'mute' | 'debug' | 'pause';
 
 interface HudOverlayProps {
   onAction: (action: HudAction) => void;
@@ -53,6 +53,12 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({ onAction }) => {
     incoming,
     evadeFeedback,
     perfectHealAmount,
+    perfectChain,
+    comboCount,
+    grazeActive,
+    transientBanner,
+    paused,
+    allowPause,
     evadeReady,
     pvp,
     hitMarker,
@@ -125,7 +131,8 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({ onAction }) => {
     if (evadeFeedback === 'perfect') {
       missileBanner = (
         <div className="absolute top-[24%] left-1/2 -translate-x-1/2 -translate-y-1/2 whitespace-nowrap font-bold tracking-widest px-3.5 py-1.5 bg-amber-950/90 border border-yellow-300 text-yellow-200 text-xs">
-          PERFECT EVADE!{perfectHealAmount ? ` +${Math.round(perfectHealAmount)} HP` : ''}
+          PERFECT EVADE!{perfectChain && perfectChain > 1 ? ` x${perfectChain}` : ''}
+          {perfectHealAmount ? ` +${Math.round(perfectHealAmount)} HP` : ''}
         </div>
       );
     } else if (evadeFeedback === 'evaded') {
@@ -207,6 +214,16 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({ onAction }) => {
               <span className="hidden md:inline">{quality.toUpperCase()}</span>
               <span className="md:hidden font-bold">{quality[0].toUpperCase()}</span>
             </button>
+            {allowPause && (
+              <button type="button" className="hud-btn" onClick={() => onAction('pause')} aria-label={paused ? 'Resume' : 'Pause'} title={paused ? 'RESUME' : 'PAUSE'}>
+                <span className="hidden md:inline">{paused ? 'RESUME' : 'PAUSE'}</span>
+                {paused ? (
+                  <svg className="w-3.5 h-3.5 md:hidden" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4 2l9 6-9 6z"/></svg>
+                ) : (
+                  <svg className="w-3.5 h-3.5 md:hidden" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M3 2h4v12H3zM9 2h4v12H9z"/></svg>
+                )}
+              </button>
+            )}
             {debugEnabled && (
               <button type="button" className="hud-btn" onClick={() => onAction('debug')} aria-label="Debug Intel" title="INTEL">
                 <span className="hidden md:inline">INTEL</span>
@@ -315,6 +332,16 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({ onAction }) => {
                   <svg className="w-3.5 h-3.5 md:hidden" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M2 6h3l4-3v10L5 10H2V6zm9.5-.8a4 4 0 010 5.6l-.8-.8a2.8 2.8 0 000-4l.8-.8z"/></svg>
                 )}
               </button>
+              {allowPause && (
+                <button type="button" className="hud-btn" onClick={() => onAction('pause')} aria-label={paused ? 'Resume' : 'Pause'} title={paused ? 'RESUME' : 'PAUSE'}>
+                  <span className="hidden md:inline">{paused ? 'RESUME' : 'PAUSE'}</span>
+                  {paused ? (
+                    <svg className="w-3.5 h-3.5 md:hidden" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4 2l9 6-9 6z"/></svg>
+                  ) : (
+                    <svg className="w-3.5 h-3.5 md:hidden" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M3 2h4v12H3zM9 2h4v12H9z"/></svg>
+                  )}
+                </button>
+              )}
               {debugEnabled && (
                 <button type="button" className="hud-btn" onClick={() => onAction('debug')} aria-label="Debug Intel" title="INTEL">
                   <span className="hidden md:inline">INTEL</span>
@@ -539,6 +566,46 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({ onAction }) => {
               RESPAWN IN {ejectionRemainingSec!.toFixed(1)}S
             </div>
           )}
+        </div>
+      )}
+
+      {hullRatio <= 0.25 && ejectionPhase === 'idle' && <div className="hud-lowhp-vignette" aria-hidden="true" />}
+      {!isCockpit && ejectionPhase === 'idle' && aircraft.altitudeAboveGround < 22 && aircraft.speed > 150 && (
+        <>
+          <div className="hud-speedline hud-speedline-left" aria-hidden="true" />
+          <div className="hud-speedline hud-speedline-right" aria-hidden="true" />
+        </>
+      )}
+      {transientBanner && ejectionPhase === 'idle' && (
+        <div className="absolute top-[16%] left-1/2 -translate-x-1/2 -translate-y-1/2 whitespace-nowrap font-bold tracking-[0.2em] px-4 py-2 bg-amber-950/90 border-2 border-yellow-300 text-yellow-200 text-sm z-10">
+          {transientBanner}
+        </div>
+      )}
+      {grazeActive && ejectionPhase === 'idle' && (
+        <div className="absolute top-[31%] left-1/2 -translate-x-1/2 -translate-y-1/2 whitespace-nowrap font-bold tracking-widest px-2.5 py-1 bg-cyan-950/85 border border-cyan-300 text-cyan-200 text-[11px]">
+          GRAZE!
+        </div>
+      )}
+      {comboCount !== undefined && comboCount >= 2 && ejectionPhase === 'idle' && (
+        <div className="absolute top-[76px] left-3 font-bold tracking-widest text-amber-300 text-sm drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)]">
+          x{comboCount} COMBO
+        </div>
+      )}
+
+      {paused && (
+        <div className="absolute inset-0 flex items-center justify-center bg-black/45" aria-label="Paused">
+          <div className="px-6 py-4 bg-slate-900/95 border-2 border-cyan-300 text-center">
+            <div className="font-bold tracking-[0.3em] text-cyan-200 text-lg">PAUSED</div>
+            <div className="text-[11px] tracking-widest text-slate-300 mt-1">PRESS ESC TO RESUME</div>
+            <button
+              type="button"
+              className="hud-btn pointer-events-auto mt-3"
+              onClick={() => onAction('pause')}
+              aria-label="Resume"
+            >
+              RESUME
+            </button>
+          </div>
         </div>
       )}
 

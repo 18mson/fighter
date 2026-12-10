@@ -14,22 +14,22 @@ function isPressed(pad: Gamepad, index: number): boolean {
   return Boolean(b && (b.pressed || b.value > 0.5));
 }
 
+function firstConnectedPad(): Gamepad | null {
+  if (typeof navigator === 'undefined' || typeof navigator.getGamepads !== 'function') {
+    return null;
+  }
+  const pads = navigator.getGamepads();
+  if (!pads) return null;
+  for (let i = 0; i < pads.length; i++) {
+    if (pads[i] && pads[i]!.connected) return pads[i]!;
+  }
+  return null;
+}
+
 /** Polls the first connected HTML5 Gamepad and returns an InputIntent. */
 export function readGamepadIntent(): InputIntent {
   const intent = createNeutralIntent();
-  if (typeof navigator === 'undefined' || typeof navigator.getGamepads !== 'function') {
-    return intent;
-  }
-  const pads = navigator.getGamepads();
-  if (!pads) return intent;
-
-  let pad: Gamepad | null = null;
-  for (let i = 0; i < pads.length; i++) {
-    if (pads[i] && pads[i]!.connected) {
-      pad = pads[i];
-      break;
-    }
-  }
+  const pad = firstConnectedPad();
   if (!pad) return intent;
 
   const prev = prevButtons.get(pad.index) ?? [];
@@ -52,4 +52,24 @@ export function readGamepadIntent(): InputIntent {
     pad.buttons.map((_, idx) => isPressed(pad!, idx))
   );
   return intent;
+}
+
+let prevPauseButton = false;
+
+/**
+ * Edge-detects the Start button (index 9) for pause toggling. Uses its own
+ * tracker so polling it alongside readGamepadIntent() never consumes the
+ * just-pressed edges of the gameplay buttons. Call once per tick, including
+ * while paused (when no intent is read).
+ */
+export function pollGamepadPausePressed(): boolean {
+  const pad = firstConnectedPad();
+  if (!pad) {
+    prevPauseButton = false;
+    return false;
+  }
+  const pressed = isPressed(pad, 9); // Start / Menu
+  const justPressed = pressed && !prevPauseButton;
+  prevPauseButton = pressed;
+  return justPressed;
 }

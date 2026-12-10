@@ -1,5 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import { RESCUE_MAX_VOLUME, rescueJetRate, rescueJetVolume } from './SoundEngine';
+import { RESCUE_MAX_VOLUME, comboPitch, rescueJetRate, rescueJetVolume } from './SoundEngine';
+
+describe('comboPitch', () => {
+  it('rises with the combo and caps at 1.5', () => {
+    expect(comboPitch(0)).toBe(1);
+    expect(comboPitch(1)).toBe(1);
+    expect(comboPitch(2)).toBeGreaterThan(comboPitch(1));
+    expect(comboPitch(5)).toBeGreaterThan(comboPitch(2));
+    expect(comboPitch(99)).toBe(1.5);
+  });
+});
 
 describe('rescue jet volume by distance', () => {
   it('is loudest up close and fades as the jet pulls away', () => {

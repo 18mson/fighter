@@ -5,9 +5,14 @@ export interface SpatialAudio {
   pan: number;
 }
 
+/** Explosion playback pitch for a kill combo: rises with the chain, capped. */
+export function comboPitch(comboCount: number): number {
+  return Math.min(1.5, 1 + Math.max(0, comboCount - 1) * 0.07);
+}
+
 /** Distance (world units) at which the rescue jet reaches half its peak volume. */
-export const RESCUE_VOLUME_REF_DISTANCE = 150;
-export const RESCUE_MAX_VOLUME = 0.55;
+export const RESCUE_VOLUME_REF_DISTANCE = 220;
+export const RESCUE_MAX_VOLUME = 0.85;
 
 /** Rescue-jet loudness by distance: near a flypast is loud, far away it fades out. */
 export function rescueJetVolume(distance: number): number {
@@ -174,6 +179,15 @@ export class SoundEngine {
     panner.connect(this.masterGain);
   }
 
+  /** Silences the looping engines while paused; update()/setRescueJet restore them on resume. */
+  setPaused(paused: boolean): void {
+    if (!this.ctx || !paused) return;
+    const now = this.ctx.currentTime;
+    this.engineGain?.gain.setTargetAtTime(0, now, 0.05);
+    this.windGain?.gain.setTargetAtTime(0, now, 0.05);
+    this.rescueGain?.gain.setTargetAtTime(0, now, 0.05);
+  }
+
   setMuted(muted: boolean): void {
     this.muted = muted;
     if (this.masterGain && this.ctx) {
@@ -236,9 +250,9 @@ export class SoundEngine {
     this.rescueSource.playbackRate.setTargetAtTime(rescueJetRate(jetSpeed, closingSpeed), now, 0.1);
   }
 
-  playShoot(spatial?: SpatialAudio): void {
+  playShoot(spatial?: SpatialAudio, volume = 0.7, rate = 1.08): void {
     if (!this.ctx || !this.masterGain || this.muted) return;
-    if (this.playEffect('laser', spatial, 0.7, 1.08)) return;
+    if (this.playEffect('laser', spatial, volume, rate)) return;
     const now = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
     const gain = this.ctx.createGain();
@@ -255,10 +269,10 @@ export class SoundEngine {
     osc.stop(now + 0.1);
   }
 
-  playExplosion(spatial?: SpatialAudio): void {
+  playExplosion(spatial?: SpatialAudio, rate = 1): void {
     if (!this.ctx || !this.masterGain || !this.noiseBuffer || this.muted) return;
     const vol = spatial ? 0.85 : 1.1;
-    if (this.playEffect('impact', spatial, vol)) return;
+    if (this.playEffect('impact', spatial, vol, rate)) return;
     this.playSynthExplosion(spatial, spatial ? 0.42 : 0.55);
   }
 
@@ -352,6 +366,110 @@ export class SoundEngine {
     gain.connect(this.masterGain);
     osc.start(now);
     osc.stop(now + 0.09);
+  }
+
+  private tone(
+    type: OscillatorType,
+    fromHz: number,
+    toHz: number,
+    startAt: number,
+    durationSec: number,
+    peakGain: number
+  ): void {
+    if (!this.ctx || !this.masterGain) return;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(Math.max(20, fromHz), startAt);
+    osc.frequency.exponentialRampToValueAtTime(Math.max(20, toHz), startAt + durationSec);
+    gain.gain.setValueAtTime(0.001, startAt);
+    gain.gain.exponentialRampToValueAtTime(peakGain, startAt + 0.015);
+    gain.gain.exponentialRampToValueAtTime(0.001, startAt + durationSec);
+    osc.connect(gain);
+    gain.connect(this.masterGain);
+    osc.start(startAt);
+    osc.stop(startAt + durationSec + 0.02);
+  }
+
+  /**
+   * Avionics-style lock confirmation: three short radar pulses, then a steady
+   * higher tone once the lock is solid.
+   */
+  playLockSnap(): void {
+    if (!this.ctx || this.muted) return;
+    const now = this.ctx.currentTime;
+    this.tone('sine', 1250, 1250, now, 0.045, 0.12);
+    this.tone('sine', 1250, 1250, now + 0.07, 0.045, 0.12);
+    this.tone('sine', 1250, 1250, now + 0.14, 0.045, 0.12);
+    this.tone('sine', 1568, 1568, now + 0.21, 0.16, 0.17);
+  }
+
+  /** Air-rush sweep as the rescue jet streaks past at rendezvous / departure. */
+  playRescueFlyby(spatial?: SpatialAudio, departing = false): void {
+    if (!this.ctx || !this.masterGain || !this.noiseBuffer || this.muted) return;
+    const now = this.ctx.currentTime;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    const dur = departing ? 0.9 : 0.55;
+    if (departing) {
+      filter.frequency.setValueAtTime(1800, now);
+      filter.frequency.exponentialRampToValueAtTime(420, now + dur);
+    } else {
+      filter.frequency.setValueAtTime(420, now);
+      filter.frequency.exponentialRampToValueAtTime(2300, now + dur * 0.45);
+      filter.frequency.exponentialRampToValueAtTime(700, now + dur);
+    }
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.exponentialRampToValueAtTime(departing ? 0.3 : 0.38, now + dur * 0.4);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + dur);
+    src.connect(filter);
+    filter.connect(gain);
+    this.connectOneShot(gain, spatial);
+    src.start(now);
+    src.stop(now + dur + 0.02);
+    this.tone('sine', departing ? 95 : 70, departing ? 48 : 110, now, dur * 0.7, 0.18);
+  }
+
+  /** Air whoosh with a low thump when afterburner ignites. */
+  playBoostIgnite(): void {
+    if (!this.ctx || !this.masterGain || !this.noiseBuffer || this.muted) return;
+    const now = this.ctx.currentTime;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(280, now);
+    filter.frequency.exponentialRampToValueAtTime(950, now + 0.22);
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.exponentialRampToValueAtTime(0.22, now + 0.08);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.3);
+    src.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.masterGain);
+    src.start(now);
+    src.stop(now + 0.31);
+    this.tone('sine', 85, 46, now, 0.28, 0.3);
+  }
+
+  /** Rising three-note chord when a buff is taken / level rises. */
+  playBuffChord(): void {
+    if (!this.ctx || this.muted) return;
+    const now = this.ctx.currentTime;
+    this.tone('sine', 523, 523, now, 0.32, 0.12);
+    this.tone('sine', 659, 659, now + 0.06, 0.32, 0.12);
+    this.tone('sine', 784, 784, now + 0.12, 0.4, 0.14);
+  }
+
+  /** Double low thump, scheduled roughly once a second at critical hull. */
+  playHeartbeat(): void {
+    if (!this.ctx || this.muted) return;
+    const now = this.ctx.currentTime;
+    this.tone('sine', 62, 40, now, 0.14, 0.4);
+    this.tone('sine', 58, 38, now + 0.18, 0.12, 0.28);
   }
 
   /** Quick rising charge chirp when a perfect evade refills hull HP. */

@@ -30,8 +30,10 @@ export interface MissileOwnerInfo {
 }
 
 export interface MissileEvent {
-  type: 'dodge' | 'detonate' | 'pass';
+  type: 'dodge' | 'detonate' | 'pass' | 'graze';
   position: Vector3;
+  /** Present on 'detonate' when a friendly missile intercepted this one mid-air. */
+  intercept?: boolean;
   /** Present on 'pass': the player the evaded missile just streaked past. */
   playerId?: PlayerId;
   /** Present on 'pass': which side of the aircraft the missile passed (+1 right, -1 left). */
@@ -56,6 +58,11 @@ export interface EvasionOutcome {
  */
 export const PERFECT_TTI_MIN = 0.3;
 export const PERFECT_TTI_MAX = 0.42;
+
+/** Closest pass distance (world units) that still counts as a graze near-miss. */
+export const GRAZE_MAX_CLEARANCE = 70;
+/** Stagger between successive EMP-cleared missile detonations (seconds). */
+export const EMP_STAGGER_SEC = 0.08;
 
 /** True when an evade pressed at `tti` seconds-to-impact earns the perfect grade. */
 export function isPerfectTti(tti: number): boolean {
@@ -157,6 +164,10 @@ interface Missile {
   closestDistance: number;
   /** True once this missile's flypast has been reported. */
   passReported: boolean;
+  /** True once a graze (unguided near-miss) has been reported for this missile. */
+  grazeReported: boolean;
+  /** EMP detonation fuse in seconds; negative = not fused. */
+  fuseTimer: number;
 }
 
 interface SpawnParams {
@@ -243,6 +254,8 @@ export class MissileSystem {
         trailSeed: 0,
         closestDistance: Infinity,
         passReported: false,
+        grazeReported: false,
+        fuseTimer: -1,
       });
     }
   }
@@ -278,6 +291,8 @@ export class MissileSystem {
       m.trailCount = 0;
       m.passReported = false;
       m.closestDistance = Infinity;
+      m.grazeReported = false;
+      m.fuseTimer = -1;
     }
     list.slice(0, this.pool.length).forEach((st, i) => {
       const m = this.pool[i];
@@ -441,6 +456,8 @@ export class MissileSystem {
       m.trailSeed = (this.trailSeedCounter = (this.trailSeedCounter * 7 + 13) % 1000);
       m.closestDistance = Infinity;
       m.passReported = false;
+      m.grazeReported = false;
+      m.fuseTimer = -1;
       return;
     }
   }
@@ -515,14 +532,22 @@ export class MissileSystem {
     return { count: evadedCount, minTti };
   }
 
-  /** Detonates all active incoming enemy missiles (used by [Q] EMP Flare). */
+  /**
+   * Neutralizes all active incoming enemy missiles (used by [Q] EMP Flare).
+   * Missiles lose guidance immediately (evaded, so they cannot hit) and then
+   * detonate on a short staggered fuse instead of all at once.
+   */
   clearAllIncomingEnemyMissiles(playerId?: PlayerId): number {
     let cleared = 0;
     for (let i = 0; i < this.pool.length; i++) {
       const m = this.pool[i];
       if (!isIncoming(m, playerId)) continue;
-      m.alive = false;
-      this.events.push({ type: 'detonate', position: { ...m.position } });
+      m.evaded = true;
+      m.fuseTimer = cleared * EMP_STAGGER_SEC;
+      m.velocity.x *= 0.4;
+      m.velocity.y *= 0.4;
+      m.velocity.z *= 0.4;
+      m.life = Math.max(m.life, m.fuseTimer + 2);
       cleared++;
     }
     return cleared;
@@ -658,6 +683,15 @@ export class MissileSystem {
       // Motor ramp: slides off the rail, then accelerates to cruise speed.
       m.speed = lerp(m.launchSpeed, m.cruiseSpeed, smoothstep01(m.age / m.rampTime));
 
+      if (m.fuseTimer >= 0) {
+        m.fuseTimer -= dt;
+        if (m.fuseTimer <= 0) {
+          this.events.push({ type: 'detonate', position: { ...m.position } });
+          m.alive = false;
+          continue;
+        }
+      }
+
       if (m.targetKind !== 'player') {
         // Player-fired missile that hunts an enemy aircraft (or flies unguided).
         const target =
@@ -700,7 +734,7 @@ export class MissileSystem {
           if (mDist <= 28) {
             m.alive = false;
             em.alive = false;
-            this.events.push({ type: 'detonate', position: { ...m.position } });
+            this.events.push({ type: 'detonate', position: { ...m.position }, intercept: true });
             break;
           }
         }
@@ -815,14 +849,29 @@ export class MissileSystem {
         }
 
         if (!m.evaded && playerPos) {
-          const dist = Math.hypot(
-            m.position.x - playerPos.x,
-            m.position.y - playerPos.y,
-            m.position.z - playerPos.z
-          );
+          const dx = m.position.x - playerPos.x;
+          const dy = m.position.y - playerPos.y;
+          const dz = m.position.z - playerPos.z;
+          const dist = Math.hypot(dx, dy, dz);
+          if (dist < m.closestDistance) m.closestDistance = dist;
           if (dist <= HIT_RADIUS) {
             m.alive = false;
             ctx.onPlayerHit(m.targetId, m.ownerId, { ...m.position });
+          } else if (
+            !m.grazeReported &&
+            m.closestDistance > HIT_RADIUS &&
+            m.closestDistance <= GRAZE_MAX_CLEARANCE &&
+            dx * m.velocity.x + dy * m.velocity.y + dz * m.velocity.z > 0
+          ) {
+            // Unguided near-miss: the missile crossed the aircraft's plane
+            // within graze band without ever touching it.
+            m.grazeReported = true;
+            this.events.push({
+              type: 'graze',
+              position: { ...m.position },
+              playerId: m.targetId,
+              clearance: m.closestDistance,
+            });
           }
         }
       }

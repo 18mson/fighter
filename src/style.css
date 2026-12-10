@@ -64,6 +64,51 @@
   pointer-events: none;
 }
 
+/* Critical-hull vignette: pulsing red edges while hull is at or below 25%. */
+.hud-lowhp-vignette {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  box-shadow: inset 0 0 90px rgba(220, 38, 38, 0.55);
+  animation: hud-lowhp-pulse 1.1s ease-in-out infinite;
+}
+
+@keyframes hud-lowhp-pulse {
+  0%,
+  100% {
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+/* Low-altitude skim streaks at the screen edges. */
+.hud-speedline {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 72px;
+  pointer-events: none;
+  opacity: 0.55;
+}
+
+.hud-speedline-left {
+  left: 0;
+  background: linear-gradient(to right, rgba(255, 255, 255, 0.22), transparent);
+}
+
+.hud-speedline-right {
+  right: 0;
+  background: linear-gradient(to left, rgba(255, 255, 255, 0.22), transparent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hud-lowhp-vignette {
+    animation: none;
+  }
+}
+
 .hud-corner {
   position: absolute;
   padding: 5px 8px;
