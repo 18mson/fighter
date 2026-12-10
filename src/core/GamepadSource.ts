@@ -1,4 +1,5 @@
 import { createNeutralIntent, type InputIntent } from '../sim/InputIntent';
+import { sanitizeGamepadBindings, type GamepadBindingsMap } from './KeyBindings';
 
 const DEADZONE = 0.15;
 
@@ -8,6 +9,7 @@ function applyDeadzone(val: number): number {
 }
 
 const prevButtons = new Map<number, boolean[]>();
+const DEFAULT_PAD_BINDINGS = sanitizeGamepadBindings(undefined);
 
 function isPressed(pad: Gamepad, index: number): boolean {
   const b = pad.buttons[index];
@@ -27,25 +29,32 @@ function firstConnectedPad(): Gamepad | null {
 }
 
 /** Polls the first connected HTML5 Gamepad and returns an InputIntent. */
-export function readGamepadIntent(): InputIntent {
+export function readGamepadIntent(
+  gamepadBindings: GamepadBindingsMap = DEFAULT_PAD_BINDINGS
+): InputIntent {
   const intent = createNeutralIntent();
   const pad = firstConnectedPad();
   if (!pad) return intent;
 
   const prev = prevButtons.get(pad.index) ?? [];
-  const justPressed = (index: number): boolean => isPressed(pad!, index) && !prev[index];
+  const buttonsFor = (action: keyof GamepadBindingsMap): readonly number[] =>
+    gamepadBindings[action] ?? [];
+  const held = (action: keyof GamepadBindingsMap): boolean =>
+    buttonsFor(action).some((i) => i >= 0 && isPressed(pad, i));
+  const tapped = (action: keyof GamepadBindingsMap): boolean =>
+    buttonsFor(action).some((i) => i >= 0 && isPressed(pad, i) && !prev[i]);
 
   intent.yaw = applyDeadzone(pad.axes[0] ?? 0);
   intent.pitch = applyDeadzone(-(pad.axes[1] ?? 0));
 
-  intent.fireCannon = isPressed(pad, 7) || isPressed(pad, 0); // RT or A/Cross
-  intent.fireMissile = justPressed(5) || justPressed(1); // RB or B/Circle
-  intent.evade = justPressed(4) || justPressed(2); // LB or X/Square
-  intent.boost = isPressed(pad, 6) || isPressed(pad, 3); // LT or Y/Triangle
-  intent.brake = isPressed(pad, 12); // D-Pad Up
-  intent.rearMissile = justPressed(13) || justPressed(10); // D-Pad Down or L3
-  intent.emp = justPressed(14); // D-Pad Left
-  intent.repair = justPressed(15); // D-Pad Right
+  intent.fireCannon = held('fireCannon'); // RT or A/Cross by default
+  intent.fireMissile = tapped('fireMissile'); // RB or B/Circle
+  intent.evade = tapped('evade'); // LB or X/Square
+  intent.boost = held('boost'); // LT or Y/Triangle
+  intent.brake = held('brake'); // D-Pad Up
+  intent.rearMissile = tapped('rearMissile'); // D-Pad Down or L3
+  intent.emp = tapped('emp'); // D-Pad Left
+  intent.repair = tapped('repair'); // D-Pad Right
 
   prevButtons.set(
     pad.index,
@@ -72,4 +81,28 @@ export function pollGamepadPausePressed(): boolean {
   const justPressed = pressed && !prevPauseButton;
   prevPauseButton = pressed;
   return justPressed;
+}
+
+let prevCaptureButtons: boolean[] = [];
+
+/**
+ * Returns the index of the first newly pressed gamepad button, for the
+ * controls-remap capture flow. Independent edge tracker (like the pause
+ * poller) so capturing never consumes gameplay just-pressed edges.
+ */
+export function pollAnyGamepadButtonPressed(): number | null {
+  const pad = firstConnectedPad();
+  if (!pad) {
+    prevCaptureButtons = [];
+    return null;
+  }
+  let found: number | null = null;
+  const next: boolean[] = [];
+  for (let i = 0; i < pad.buttons.length; i++) {
+    const pressed = isPressed(pad, i);
+    next.push(pressed);
+    if (found === null && pressed && !prevCaptureButtons[i]) found = i;
+  }
+  prevCaptureButtons = next;
+  return found;
 }

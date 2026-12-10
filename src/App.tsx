@@ -21,6 +21,8 @@ import { GAME_MODES, type PvpRules } from './sim/GameMode';
 import { useAppStore } from './store/appStore';
 import { usePracticeStore } from './store/practiceStore';
 import { MENU_CSS } from './ui/menu/menuStyle';
+import { loadSettings, saveSettings } from './ui/SettingsPanel';
+import type { AllBindings } from './core/KeyBindings';
 
 export const App: React.FC = () => {
   const screen = useAppStore((s) => s.screen);
@@ -37,6 +39,23 @@ export const App: React.FC = () => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const gameRef = useRef<Game | null>(null);
   const [activeInput, setActiveInput] = useState<InputManager | null>(null);
+  const [bindings, setBindings] = useState<AllBindings>(() => {
+    const s = loadSettings();
+    return { keyboard: s.keyBindings, gamepad: s.gamepadBindings };
+  });
+
+  const updateBindings = useCallback((next: AllBindings): void => {
+    setBindings(next);
+    const s = loadSettings();
+    s.keyBindings = next.keyboard;
+    s.gamepadBindings = next.gamepad;
+    saveSettings(s);
+    gameRef.current?.setKeyBindings(next.keyboard, next.gamepad);
+  }, []);
+
+  const handleControlsPanelChange = useCallback((open: boolean): void => {
+    gameRef.current?.setControlsPanelOpen(open);
+  }, []);
   const iceServers = useMemo(() => buildIceServers(import.meta.env as IceEnv), []);
 
   useEffect(() => {
@@ -236,7 +255,12 @@ export const App: React.FC = () => {
     <div id="app" className="w-full h-full flex items-center justify-center">
       <div id="viewport" className="relative flex items-center justify-center w-full h-full overflow-hidden touch-none">
         <canvas ref={canvasRef} id="game-canvas" />
-        <HudOverlay onAction={handleHudAction} />
+        <HudOverlay
+          onAction={handleHudAction}
+          bindings={bindings}
+          onBindingsChange={updateBindings}
+          onControlsPanelChange={handleControlsPanelChange}
+        />
         <MobileControls input={activeInput} />
         <DebugPanel onSkipLevel={() => gameRef.current?.debugSkipLevel()} />
         <BuffModal />
@@ -248,7 +272,14 @@ export const App: React.FC = () => {
       </div>
 
       {screen === 'menu' && (
-        <OnlineMenu handlers={menuHandlers} error={menuError} lobby={lobby} lobbyNote={lobbyNote} />
+        <OnlineMenu
+          handlers={menuHandlers}
+          error={menuError}
+          lobby={lobby}
+          lobbyNote={lobbyNote}
+          bindings={bindings}
+          onBindingsChange={updateBindings}
+        />
       )}
 
       {screen === 'test' && <TestPage />}

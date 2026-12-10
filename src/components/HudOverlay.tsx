@@ -1,13 +1,19 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { BUFF_BY_ID, type BuffId } from '../core/RoguelikeManager';
 import type { EjectionPhase } from '../entities/EjectionSequence';
 import { useGameStore } from '../store/gameStore';
 import { radToDeg } from '../utils/MathUtils';
+import { ControlsPanel } from './ControlsPanel';
+import { loadSettings, saveSettings } from '../ui/SettingsPanel';
+import type { AllBindings } from '../core/KeyBindings';
 
 export type HudAction = 'cam' | 'weather' | 'quality' | 'mute' | 'debug' | 'pause' | 'skipCinematic';
 
 interface HudOverlayProps {
   onAction: (action: HudAction) => void;
+  bindings?: AllBindings;
+  onBindingsChange?: (next: AllBindings) => void;
+  onControlsPanelChange?: (open: boolean) => void;
 }
 
 const PHASE_MESSAGES: Record<EjectionPhase, string> = {
@@ -20,9 +26,41 @@ const PHASE_MESSAGES: Record<EjectionPhase, string> = {
   departure: 'RESCUE JET DEPARTING // STANDBY',
 };
 
-export const HudOverlay: React.FC<HudOverlayProps> = ({ onAction }) => {
+export const HudOverlay: React.FC<HudOverlayProps> = ({
+  onAction,
+  bindings: bindingsProp,
+  onBindingsChange,
+  onControlsPanelChange,
+}) => {
   const state = useGameStore((s) => s.hud);
+  const [controlsOpen, setControlsOpen] = useState(false);
+  const [internalBindings, setInternalBindings] = useState<AllBindings>(() => {
+    if (bindingsProp) return bindingsProp;
+    const s = loadSettings();
+    return { keyboard: s.keyBindings, gamepad: s.gamepadBindings };
+  });
+  useEffect(() => {
+    if (bindingsProp) setInternalBindings(bindingsProp);
+  }, [bindingsProp]);
+  useEffect(() => {
+    onControlsPanelChange?.(controlsOpen);
+  }, [controlsOpen, onControlsPanelChange]);
+  useEffect(
+    () => () => {
+      onControlsPanelChange?.(false);
+    },
+    []
+  );
   if (!state) return null;
+
+  const handleBindingsChange = (next: AllBindings): void => {
+    setInternalBindings(next);
+    const s = loadSettings();
+    s.keyBindings = next.keyboard;
+    s.gamepadBindings = next.gamepad;
+    saveSettings(s);
+    onBindingsChange?.(next);
+  };
 
   const {
     aircraft,
@@ -157,7 +195,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({ onAction }) => {
     } else if (incoming.inEvadeWindow) {
       missileBanner = (
         <div className="absolute top-[24%] left-1/2 -translate-x-1/2 -translate-y-1/2 whitespace-nowrap font-bold tracking-[0.12em] px-4 py-2 bg-red-950/95 border-2 border-red-400 text-yellow-200 text-[13px]">
-          {evadeReady ? 'EVADE NOW! PRESS [X]' : 'ROLL RECHARGING...'}
+          {evadeReady ? `EVADE NOW! PRESS [${state.evadeKeyLabel ?? 'X'}]` : 'ROLL RECHARGING...'}
         </div>
       );
     } else if (incoming.count > 0) {
@@ -405,9 +443,9 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({ onAction }) => {
           </div>
 
           <div className="hud-corner hud-bottom-right">
-            <span className="hud-label">WASD</span> FLY &nbsp; <span className="hud-label">SPC</span> LASER &nbsp;{' '}
-            <span className="hud-label">F</span> MSL &nbsp; <span className="hud-label">Z</span> REAR &nbsp;{' '}
-            <span className="hud-label">X</span> EVADE &nbsp; <span className="hud-label">V/T/P</span>
+            <span className="hud-label">WASD</span> FLY &nbsp; <span className="hud-label">{state.fireCannonKeyLabel ?? 'SPC'}</span> LASER &nbsp;{' '}
+            <span className="hud-label">{state.fireMissileKeyLabel ?? 'F'}</span> MSL &nbsp; <span className="hud-label">{state.rearMissileKeyLabel ?? 'Z'}</span> REAR &nbsp;{' '}
+            <span className="hud-label">{state.evadeKeyLabel ?? 'X'}</span> EVADE &nbsp; <span className="hud-label">V/T/P</span>
             {debugEnabled ? ' / F1 INTEL' : ''}
           </div>
         </>
@@ -598,17 +636,34 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({ onAction }) => {
           <div className="px-6 py-4 bg-slate-900/95 border-2 border-cyan-300 text-center">
             <div className="font-bold tracking-[0.3em] text-cyan-200 text-lg">PAUSED</div>
             <div className="text-[11px] tracking-widest text-slate-300 mt-1">PRESS ESC TO RESUME</div>
-            <button
-              type="button"
-              className="hud-btn pointer-events-auto mt-3"
-              onClick={() => onAction('pause')}
-              aria-label="Resume"
-            >
-              RESUME
-            </button>
+            <div className="flex items-center justify-center gap-2 mt-3">
+              <button
+                type="button"
+                className="hud-btn pointer-events-auto"
+                onClick={() => onAction('pause')}
+                aria-label="Resume"
+              >
+                RESUME
+              </button>
+              <button
+                type="button"
+                className="hud-btn pointer-events-auto"
+                onClick={() => setControlsOpen(true)}
+                aria-label="Controls"
+              >
+                CONTROLS
+              </button>
+            </div>
           </div>
         </div>
       )}
+
+      <ControlsPanel
+        open={controlsOpen}
+        bindings={internalBindings}
+        onChange={handleBindingsChange}
+        onClose={() => setControlsOpen(false)}
+      />
 
       {cinematicActive && ejectionPhase === 'idle' && (
         <>

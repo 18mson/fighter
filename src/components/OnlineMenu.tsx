@@ -4,6 +4,9 @@ import type { PvpRules } from '../sim/GameMode';
 import { drawPilot, SUITS } from '../ui/menu/avatar';
 import { STAGE_H, STAGE_W } from '../ui/menu/layout';
 import { MENU_CSS } from '../ui/menu/menuStyle';
+import { ControlsPanel } from './ControlsPanel';
+import { loadSettings, saveSettings } from '../ui/SettingsPanel';
+import type { AllBindings } from '../core/KeyBindings';
 
 export interface OnlineMenuHandlers {
   offline(): void;
@@ -18,6 +21,8 @@ interface OnlineMenuProps {
   error?: string;
   lobby?: LobbyService;
   lobbyNote?: string;
+  bindings?: AllBindings;
+  onBindingsChange?: (next: AllBindings) => void;
 }
 
 const KILLS = [5, 10, 15, 20, 25];
@@ -76,7 +81,31 @@ const TinyJet: React.FC<{ flip?: boolean; className?: string }> = ({ flip = fals
   </svg>
 );
 
-export const OnlineMenu: React.FC<OnlineMenuProps> = ({ handlers, error = '', lobby, lobbyNote = '' }) => {
+export const OnlineMenu: React.FC<OnlineMenuProps> = ({
+  handlers,
+  error = '',
+  lobby,
+  lobbyNote = '',
+  bindings: bindingsProp,
+  onBindingsChange,
+}) => {
+  const [controlsOpen, setControlsOpen] = useState(false);
+  const [internalBindings, setInternalBindings] = useState<AllBindings>(() => {
+    if (bindingsProp) return bindingsProp;
+    const s = loadSettings();
+    return { keyboard: s.keyBindings, gamepad: s.gamepadBindings };
+  });
+  useEffect(() => {
+    if (bindingsProp) setInternalBindings(bindingsProp);
+  }, [bindingsProp]);
+  const handleBindingsChange = (next: AllBindings): void => {
+    setInternalBindings(next);
+    const s = loadSettings();
+    s.keyBindings = next.keyboard;
+    s.gamepadBindings = next.gamepad;
+    saveSettings(s);
+    onBindingsChange?.(next);
+  };
   const reduced = useMemo(
     () => typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches,
     []
@@ -590,6 +619,17 @@ export const OnlineMenu: React.FC<OnlineMenuProps> = ({ handlers, error = '', lo
             >
               <span>[ PRACTICE ]</span>
             </button>
+            <button
+              type="button"
+              id="fm-controls"
+              onClick={() => {
+                blip(540);
+                setControlsOpen(true);
+              }}
+              className="w-full min-h-8 px-2.5 rounded-sm border border-cyan-300/70 bg-cyan-400/14 hover:bg-cyan-300/30 hover:border-white flex items-center justify-center text-xs tracking-wider whitespace-nowrap text-cyan-100 cursor-pointer transition active:translate-y-0.5 focus-visible:outline-3 focus-visible:outline-[#fff7b0]"
+            >
+              <span>[ CONTROLS ]</span>
+            </button>
           </div>
         </div>
 
@@ -840,6 +880,16 @@ export const OnlineMenu: React.FC<OnlineMenuProps> = ({ handlers, error = '', lo
           >
             <span>[ PRACTICE ]</span>
           </button>
+          <button
+            type="button"
+            onClick={() => {
+              blip(540);
+              setControlsOpen(true);
+            }}
+            className="w-full min-h-11 px-3 rounded-sm border-2 border-cyan-300/80 bg-cyan-950/90 active:translate-y-0.5 flex items-center justify-center text-sm tracking-wider whitespace-nowrap text-cyan-100"
+          >
+            <span>[ CONTROLS ]</span>
+          </button>
         </div>
 
         {/* Join with Code */}
@@ -963,6 +1013,13 @@ export const OnlineMenu: React.FC<OnlineMenuProps> = ({ handlers, error = '', lo
           )}
         </div>
       </div>
+
+      <ControlsPanel
+        open={controlsOpen}
+        bindings={internalBindings}
+        onChange={handleBindingsChange}
+        onClose={() => setControlsOpen(false)}
+      />
 
       {/* CRT scanline overlay */}
       <div className="fm-fx absolute inset-0 pointer-events-none z-5" />

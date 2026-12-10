@@ -1,4 +1,11 @@
 import type { QualityPreset } from '../core/GameConfig';
+import {
+  defaultBindings,
+  sanitizeGamepadBindings,
+  sanitizeKeyBindings,
+  type GamepadBindingsMap,
+  type KeyBindingsMap,
+} from '../core/KeyBindings';
 import type { WeatherMode } from '../world/Ocean';
 
 export interface GameSettings {
@@ -9,6 +16,10 @@ export interface GameSettings {
   quality: QualityPreset;
   /** Slow-motion pulse on a perfect evade (offline only; online keeps cosmetics). */
   perfectEvadeSlowMo: boolean;
+  /** Rebindable keyboard slots per action (primary + alternatives). */
+  keyBindings: KeyBindingsMap;
+  /** Rebindable gamepad buttons per action. */
+  gamepadBindings: GamepadBindingsMap;
 }
 
 const STORAGE_KEY = 'fighter_settings_v1';
@@ -20,12 +31,19 @@ const DEFAULT_SETTINGS: GameSettings = {
   bestScore: 0,
   quality: 'medium',
   perfectEvadeSlowMo: true,
+  keyBindings: {},
+  gamepadBindings: {},
 };
+
+function freshDefaults(): GameSettings {
+  const bindings = defaultBindings();
+  return { ...DEFAULT_SETTINGS, keyBindings: bindings.keyboard, gamepadBindings: bindings.gamepad };
+}
 
 export function loadSettings(): GameSettings {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return { ...DEFAULT_SETTINGS };
+    if (!raw) return freshDefaults();
     const parsed = JSON.parse(raw) as Partial<GameSettings>;
     return {
       muted: typeof parsed.muted === 'boolean' ? parsed.muted : DEFAULT_SETTINGS.muted,
@@ -49,9 +67,11 @@ export function loadSettings(): GameSettings {
         typeof parsed.perfectEvadeSlowMo === 'boolean'
           ? parsed.perfectEvadeSlowMo
           : DEFAULT_SETTINGS.perfectEvadeSlowMo,
+      keyBindings: sanitizeKeyBindings(parsed.keyBindings),
+      gamepadBindings: sanitizeGamepadBindings(parsed.gamepadBindings),
     };
   } catch {
-    return { ...DEFAULT_SETTINGS };
+    return freshDefaults();
   }
 }
 

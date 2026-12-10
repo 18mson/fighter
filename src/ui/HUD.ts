@@ -63,6 +63,11 @@ export interface HudState {
   allowPause?: boolean;
   /** Boss cinematic letterbox + skip affordance active. */
   cinematicActive?: boolean;
+  /** Display labels for the currently bound keys (HUD hints). */
+  evadeKeyLabel?: string;
+  fireCannonKeyLabel?: string;
+  fireMissileKeyLabel?: string;
+  rearMissileKeyLabel?: string;
   evadeReady: boolean;
   pvp: null | {
     localPlayerId: number;
@@ -223,7 +228,7 @@ export class HUD {
       } else if (evadeFeedback === 'early') {
         missileBanner = `<div style="${base}padding:6px 14px;background:rgba(30,41,59,0.9);border:1px solid #94a3b8;color:#e2e8f0;font-size:12px;">TOO EARLY! WAIT FOR THE RING</div>`;
       } else if (incoming.inEvadeWindow) {
-        const text = evadeReady ? 'EVADE NOW! PRESS [X]' : 'ROLL RECHARGING...';
+        const text = evadeReady ? `EVADE NOW! PRESS [${state.evadeKeyLabel ?? 'X'}]` : 'ROLL RECHARGING...';
         missileBanner = `<div style="${base}padding:8px 16px;background:rgba(127,29,29,0.92);border:2px solid #f87171;color:#fef08a;font-size:13px;letter-spacing:0.12em;">${text}</div>`;
       } else if (incoming.count > 0) {
         // Rounded to 50 m so the banner doesn't rebuild every frame
@@ -549,7 +554,8 @@ export class HUD {
     incoming: IncomingMissileStatus,
     ringProgress: number,
     timeSec: number,
-    evadeReady: boolean
+    evadeReady: boolean,
+    evadeKeyLabel = 'X'
   ): void {
     if (!incoming.ringVisible) return;
 
@@ -602,7 +608,7 @@ export class HUD {
       ctx.font = 'bold 7px monospace';
       ctx.textAlign = 'center';
       ctx.fillStyle = !evadeReady ? '#94a3b8' : '#fef08a';
-      ctx.fillText(evadeReady ? '[X] EVADE' : 'RECHARGING', cx, cy + ringGreenR + 11);
+      ctx.fillText(evadeReady ? `[${evadeKeyLabel}] EVADE` : 'RECHARGING', cx, cy + ringGreenR + 11);
     }
     ctx.restore();
   }

@@ -28,6 +28,11 @@ import { CARRIER_CARVE_PROFILE, JET_CARVE_PROFILE } from '../world/CloudCarve';
 import type { World } from '../world/World';
 import { EnemyView } from './EnemyView';
 import { TimeDilation, type DilationPulse } from './TimeDilation';
+import {
+  primaryKeyLabel,
+  sanitizeKeyBindings,
+  type KeyBindingsMap,
+} from '../core/KeyBindings';
 
 /** Micro freeze-frame on kills: near-stop for a blink, then release. */
 const HITSTOP_PULSE: DilationPulse = { minScale: 0.12, attackSec: 0.016, holdEndSec: 0.05, totalSec: 0.18 };
@@ -54,6 +59,8 @@ export interface PresenterDeps {
   slowMoEnabled?: boolean;
   /** ESC pause is offline-only: online the host owns the tick rate. */
   allowPause?: boolean;
+  /** Rebindable keyboard slots; updated live via setKeyBindings. */
+  keyBindings?: KeyBindingsMap;
   /** Optional one-line network status for the debug panel. */
   getNetStatus?: () => string | null;
   getNetworkQuality?: () => NetworkQuality | null;
@@ -115,6 +122,8 @@ export class Presenter {
   private paused = false;
   private lastLevel = 0;
   private heartbeatTimer = 0;
+  private keyBindings: KeyBindingsMap = sanitizeKeyBindings(undefined);
+  private controlsPanelOpen = false;
   private hitMarkerTimer = 0;
   private damageDirectionTimer = 0;
   private damageDirectionDegrees = 0;
@@ -172,6 +181,7 @@ export class Presenter {
     this.localId = deps.localPlayerId;
     this.settings = deps.settings;
     this.getLoopStats = deps.getLoopStats;
+    if (deps.keyBindings) this.keyBindings = deps.keyBindings;
 
     this.renderer = new CanvasRenderer(deps.canvas, deps.initialQuality);
     this.hud = new HUD(deps.hudContainer);
@@ -215,6 +225,15 @@ export class Presenter {
     }
   }
 
+  setKeyBindings(bindings: KeyBindingsMap): void {
+    this.keyBindings = bindings;
+  }
+
+  /** While the remap panel is open, UI keys (incl. Escape pause) are suppressed. */
+  setControlsPanelOpen(open: boolean): void {
+    this.controlsPanelOpen = open;
+  }
+
   pickBuffIndex(index: number): void {
     useGameStore.getState().pickBuffIndex(index);
   }
@@ -248,26 +267,30 @@ export class Presenter {
   // ───────────────────────────── UI keys (never touch the simulation) ─────────────────────────────
 
   handleUiKeys(input: InputManager): void {
+    if (this.controlsPanelOpen) return;
+    // Pause is fixed: Escape always toggles it (offline only via togglePause).
     if (input.wasJustPressed('Escape')) this.togglePause();
-    if (input.wasJustPressed('KeyV')) this.camera.cycleMode();
+    const pressed = (action: keyof KeyBindingsMap): boolean =>
+      (this.keyBindings[action] ?? []).some((code) => code !== '' && input.wasJustPressed(code));
+    if (pressed('cameraCycle')) this.camera.cycleMode();
     const debugEnabled = this.deps.debugEnabled ?? import.meta.env.DEV;
     if (debugEnabled && (input.wasJustPressed('F1') || input.wasJustPressed('Backquote'))) {
       useGameStore.getState().toggleDebug();
     }
     if (debugEnabled && input.wasJustPressed('KeyG')) this.showGrid = !this.showGrid;
     if (debugEnabled && input.wasJustPressed('KeyC')) this.showSliceDebug = !this.showSliceDebug;
-    if (input.wasJustPressed('KeyU')) input.toggleMouseSteer();
-    if (input.wasJustPressed('KeyN')) {
+    if (pressed('mouseSteer')) input.toggleMouseSteer();
+    if (pressed('mute')) {
       this.settings.muted = this.sound.toggleMute();
       saveSettings(this.settings);
     }
-    if (input.wasJustPressed('KeyT')) {
+    if (pressed('weather')) {
       this.settings.weather = this.world.cycleWeather();
       saveSettings(this.settings);
     }
-    if (input.wasJustPressed('KeyP')) this.cycleQuality();
+    if (pressed('qualityToggle')) this.cycleQuality();
     // Re-rolling the island is only allowed offline; online the host owns the seed.
-    if (input.wasJustPressed('KeyR') && this.sim.mode.kind === 'single') {
+    if (pressed('rerollSeed') && this.sim.mode.kind === 'single') {
       const nextSeed = Math.floor(Math.random() * 900000) + 100000;
       this.world.regenerate(nextSeed, this.local.state.position);
     }
@@ -912,6 +935,10 @@ export class Presenter {
         paused: this.paused,
         allowPause: this.deps.allowPause === true,
         cinematicActive: this.bossCinematicActive,
+        evadeKeyLabel: primaryKeyLabel(this.keyBindings, 'evade'),
+        fireCannonKeyLabel: primaryKeyLabel(this.keyBindings, 'fireCannon'),
+        fireMissileKeyLabel: primaryKeyLabel(this.keyBindings, 'fireMissile'),
+        rearMissileKeyLabel: primaryKeyLabel(this.keyBindings, 'rearMissile'),
         evadeReady,
         pvp: this.sim.mode.kind === 'pvp'
           ? {
@@ -1021,6 +1048,7 @@ export class Presenter {
       incoming: local.incoming ?? EMPTY_INCOMING_STATUS,
       ringSmooth: this.ringSmooth,
       evadeReady,
+      evadeKeyLabel: primaryKeyLabel(this.keyBindings, 'evade'),
       showGrid: this.showGrid,
       showSliceDebug: this.showSliceDebug,
       shakeIntensity: this.shakeIntensity,

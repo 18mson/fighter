@@ -163,4 +163,14 @@ export class InputManager {
     this.pressedKeys.clear();
     this.pressedVirtual.clear();
   }
+
+  /** Test/harness helper: feeds a synthetic key-down through the same path as a real event. */
+  simulateKeyDown(code: string): void {
+    this.onKeyDown({ code, preventDefault: () => undefined } as KeyboardEvent);
+  }
+
+  /** Test/harness helper: feeds a synthetic key-up. */
+  simulateKeyUp(code: string): void {
+    this.onKeyUp({ code } as KeyboardEvent);
+  }
 }

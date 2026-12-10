@@ -49,6 +49,7 @@ export interface RenderSceneInput {
   incoming: IncomingMissileStatus;
   ringSmooth: number;
   evadeReady: boolean;
+  evadeKeyLabel?: string;
   showGrid: boolean;
   showSliceDebug: boolean;
   shakeIntensity: number;
@@ -299,7 +300,8 @@ export class RenderPipeline {
         scene.incoming,
         scene.ringSmooth,
         performance.now() * 0.001,
-        scene.evadeReady
+        scene.evadeReady,
+        scene.evadeKeyLabel ?? 'X'
       );
     }
 

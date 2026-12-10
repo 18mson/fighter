@@ -57,6 +57,27 @@ describe('pollGamepadPausePressed', () => {
     readGamepadIntent();
   });
 
+  it('readGamepadIntent honors custom bindings', () => {
+    const buttons = makeButtons();
+    const pad = fakePad(buttons);
+    vi.stubGlobal('navigator', { getGamepads: () => [pad] });
+    const custom = { evade: [0], fireMissile: [3] };
+
+    buttons[4]!.pressed = true; // LB: default evade, not custom
+    expect(readGamepadIntent(custom).evade).toBe(false);
+    buttons[4]!.pressed = false;
+    readGamepadIntent(custom);
+
+    buttons[0]!.pressed = true; // A: custom evade
+    buttons[3]!.pressed = true; // Y: custom fireMissile
+    const intent = readGamepadIntent(custom);
+    expect(intent.evade).toBe(true);
+    expect(intent.fireMissile).toBe(true);
+    buttons[0]!.pressed = false;
+    buttons[3]!.pressed = false;
+    readGamepadIntent(custom);
+  });
+
   it('returns false with no gamepad connected', () => {
     vi.stubGlobal('navigator', { getGamepads: () => [null] });
     expect(pollGamepadPausePressed()).toBe(false);

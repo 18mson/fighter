@@ -11,6 +11,7 @@ import { InputManager } from './InputManager';
 import { OfflineDriver, type MatchDriver } from './MatchDriver';
 import { PracticeDirector } from './PracticeDirector';
 import { readLocalIntent } from './LocalInputSource';
+import type { GamepadBindingsMap, KeyBindingsMap } from './KeyBindings';
 import { BOSS_INTRO_DURATION, BRIEFING_DURATION } from '../sim/LevelDirector';
 import { LEVEL_DEFS } from '../sim/levels/LevelDefs';
 import type { BossId } from '../sim/boss/BossDefs';
@@ -45,6 +46,8 @@ export class Game {
   private readonly world: World;
   private readonly frozen: boolean;
   private readonly practiceDirector: PracticeDirector | null = null;
+  private keyBindings: KeyBindingsMap;
+  private gamepadBindings: GamepadBindingsMap;
 
   constructor(
     canvas: HTMLCanvasElement,
@@ -55,6 +58,8 @@ export class Game {
   ) {
     const harness = parseQueryHarness();
     const settings = loadSettings();
+    this.keyBindings = settings.keyBindings;
+    this.gamepadBindings = settings.gamepadBindings;
     const seed = options.seed ?? harness.seed ?? Math.floor(Math.random() * 900000) + 100000;
 
     this.world = new World(seed);
@@ -120,6 +125,7 @@ export class Game {
       debugEnabled: import.meta.env.DEV,
       slowMoEnabled: settings.perfectEvadeSlowMo,
       allowPause: this.driver.kind === 'offline',
+      keyBindings: this.keyBindings,
     });
 
     // Sim-rate slow-mo is offline-only: online the host owns the tick rate, so
@@ -155,6 +161,17 @@ export class Game {
 
   handleHudAction(action: HudAction): void {
     this.presenter.handleHudAction(action);
+  }
+
+  /** Applies remapped controls live (from Home or the pause menu). */
+  setKeyBindings(keyBindings: KeyBindingsMap, gamepadBindings: GamepadBindingsMap): void {
+    this.keyBindings = keyBindings;
+    this.gamepadBindings = gamepadBindings;
+    this.presenter.setKeyBindings(keyBindings);
+  }
+
+  setControlsPanelOpen(open: boolean): void {
+    this.presenter.setControlsPanelOpen(open);
   }
 
   retryRun(): void {
@@ -234,7 +251,7 @@ export class Game {
     }
 
     if (!this.frozen) {
-      const intent = readLocalIntent(this.input);
+      const intent = readLocalIntent(this.input, this.keyBindings, this.gamepadBindings);
       // Edge inputs (evade / fire missile) skip the boss entrance camera.
       if (this.presenter.isBossCinematic() && (intent.evade || intent.fireMissile)) {
         this.presenter.endBossCinematic();

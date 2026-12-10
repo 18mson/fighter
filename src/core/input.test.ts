@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { InputManager } from './InputManager';
 import { readLocalIntent } from './LocalInputSource';
+import { sanitizeKeyBindings } from './KeyBindings';
 
 describe('Virtual gamepad input', () => {
   it('maps virtual analog stick and buttons into InputIntent with edge-trigger clearing', () => {
@@ -49,6 +50,42 @@ describe('Virtual gamepad input', () => {
     expect(releasedTick.fireCannon).toBe(false);
     expect(releasedTick.boost).toBe(false);
     expect(releasedTick.brake).toBe(false);
+  });
+
+  it('reads gameplay keys from custom bindings instead of defaults', () => {
+    const input = new InputManager();
+    const bindings = sanitizeKeyBindings({
+      yawLeft: ['KeyJ'],
+      yawRight: ['KeyL'],
+      pitchUp: ['KeyI'],
+      pitchDown: ['KeyK'],
+      boost: ['CapsLock'],
+      evade: ['KeyU'],
+      fireMissile: ['KeyO'],
+    });
+
+    // Default keys no longer drive flight.
+    input.simulateKeyDown('KeyA');
+    input.simulateKeyDown('KeyX');
+    let intent = readLocalIntent(input, bindings);
+    expect(intent.yaw).toBe(0);
+    expect(intent.evade).toBe(false);
+    input.simulateKeyUp('KeyA');
+    input.simulateKeyUp('KeyX');
+    input.endFrame();
+
+    // Remapped keys do.
+    input.simulateKeyDown('KeyJ');
+    input.simulateKeyDown('KeyI');
+    input.simulateKeyDown('CapsLock');
+    input.simulateKeyDown('KeyU');
+    input.simulateKeyDown('KeyO');
+    intent = readLocalIntent(input, bindings);
+    expect(intent.yaw).toBeLessThan(0);
+    expect(intent.pitch).toBeGreaterThan(0);
+    expect(intent.boost).toBe(true);
+    expect(intent.evade).toBe(true);
+    expect(intent.fireMissile).toBe(true);
   });
 
   it('applies deadzone to virtual analog stick near center', () => {
