@@ -57,6 +57,8 @@ export class PlayerSim {
   invulnerabilityTimer = 0;
   /** Seconds added to this pilot's evade window to cover their network delay (set by the host). */
   lagCompensation = 0;
+  /** HP granted by perfect evades, draining into health at a fast charge rate. */
+  perfectHealPending = 0;
   incoming: IncomingMissileStatus = EMPTY_INCOMING_STATUS;
   /** Buff cards waiting for this player to pick one (null when none). */
   pendingBuffs: readonly BuffDefinition[] | null = null;

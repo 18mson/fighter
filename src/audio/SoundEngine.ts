@@ -5,11 +5,35 @@ export interface SpatialAudio {
   pan: number;
 }
 
+/** Distance (world units) at which the rescue jet reaches half its peak volume. */
+export const RESCUE_VOLUME_REF_DISTANCE = 150;
+export const RESCUE_MAX_VOLUME = 0.55;
+
+/** Rescue-jet loudness by distance: near a flypast is loud, far away it fades out. */
+export function rescueJetVolume(distance: number): number {
+  const d = Math.max(0, distance);
+  return RESCUE_MAX_VOLUME / (1 + (d / RESCUE_VOLUME_REF_DISTANCE) ** 2);
+}
+
+/**
+ * Playback rate for the rescue jet loop: faster jets sound like the player's
+ * boost, with a small doppler shift from the closing speed (positive = approaching).
+ */
+export function rescueJetRate(jetSpeed: number, closingSpeed: number): number {
+  const speed = Math.max(0, Math.min(260, jetSpeed));
+  const closing = Math.max(-160, Math.min(160, closingSpeed));
+  return Math.max(0.85, Math.min(1.5, 0.95 + (speed / 220) * 0.35 + closing * 0.0009));
+}
+
 export class SoundEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
+  private masterFilter: BiquadFilterNode | null = null;
   private engineSource: AudioBufferSourceNode | null = null;
   private engineGain: GainNode | null = null;
+  private rescueSource: AudioBufferSourceNode | null = null;
+  private rescueGain: GainNode | null = null;
+  private rescuePanner: StereoPannerNode | null = null;
   private windGain: GainNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
   private effects = new Map<string, AudioBuffer>();
@@ -29,7 +53,12 @@ export class SoundEngine {
     this.ctx = new AudioCtx();
     this.masterGain = this.ctx.createGain();
     this.masterGain.gain.value = this.muted ? 0 : 0.35;
-    this.masterGain.connect(this.ctx.destination);
+    // Lowpass at the end of the master chain so slow-mo can muffle the world.
+    this.masterFilter = this.ctx.createBiquadFilter();
+    this.masterFilter.type = 'lowpass';
+    this.masterFilter.frequency.value = 18000;
+    this.masterGain.connect(this.masterFilter);
+    this.masterFilter.connect(this.ctx.destination);
     void this.loadEffect('laser', '/audio/laser-fire.mp3');
     void this.loadEffect('rocket', '/audio/rocket-launch.mp3');
     void this.loadEffect('impact', '/audio/aircraft-impact.mp3');
@@ -111,6 +140,20 @@ export class SoundEngine {
       src.connect(this.engineGain);
       src.start(0);
       this.engineSource = src;
+
+      // Second loop from the same engine recording for the rescue jet, silent
+      // until setRescueJet() drives its gain/pan during the ejection sequence.
+      const rescueSrc = this.ctx.createBufferSource();
+      rescueSrc.buffer = buffer;
+      rescueSrc.loop = true;
+      this.rescueGain = this.ctx.createGain();
+      this.rescueGain.gain.value = 0;
+      this.rescuePanner = this.ctx.createStereoPanner();
+      rescueSrc.connect(this.rescueGain);
+      this.rescueGain.connect(this.rescuePanner);
+      this.rescuePanner.connect(this.masterGain!);
+      rescueSrc.start(0);
+      this.rescueSource = rescueSrc;
     } catch (err) {
       console.warn('Failed to load engine audio:', err);
     }
@@ -147,9 +190,16 @@ export class SoundEngine {
     return this.muted;
   }
 
-  update(aircraft: AircraftState, isCrashed: boolean): void {
+  update(aircraft: AircraftState, isCrashed: boolean, dilationScale = 1): void {
     if (!this.ctx || !this.engineGain || !this.windGain) return;
     const now = this.ctx.currentTime;
+    // Presentation slow-mo bends pitch down and muffles the master bus.
+    const pitchBend = 0.55 + 0.45 * dilationScale;
+    this.masterFilter?.frequency.setTargetAtTime(
+      dilationScale >= 0.99 ? 18000 : 900 + 5100 * dilationScale,
+      now,
+      0.05
+    );
 
     if (isCrashed) {
       this.engineGain.gain.setTargetAtTime(0, now, 0.08);
@@ -158,15 +208,32 @@ export class SoundEngine {
     }
 
     const normSpeed = Math.max(0, Math.min(1.5, (aircraft.speed - 60) / 220));
-    const playbackRate = 0.85 + normSpeed * 0.35 + (aircraft.isBoosting ? 0.2 : 0);
+    const playbackRate = (0.85 + normSpeed * 0.35 + (aircraft.isBoosting ? 0.2 : 0)) * pitchBend;
     const engVol = 0.22 + aircraft.throttle * 0.25 + (aircraft.isBoosting ? 0.18 : 0);
-    const windVol = 0.02 + normSpeed * 0.09 + (aircraft.isBoosting ? 0.08 : 0);
+    const windVol = (0.02 + normSpeed * 0.09 + (aircraft.isBoosting ? 0.08 : 0)) * pitchBend;
 
     if (this.engineSource) {
       this.engineSource.playbackRate.setTargetAtTime(playbackRate, now, 0.08);
     }
     this.engineGain.gain.setTargetAtTime(engVol, now, 0.08);
     this.windGain.gain.setTargetAtTime(windVol, now, 0.08);
+  }
+
+  /**
+   * Drives the rescue-jet loop during the ejection sequence: same engine sound
+   * as the player's boost, louder as the jet closes in and quieter as it pulls
+   * away, panned to its side of the listener. Pass null to fade it out.
+   */
+  setRescueJet(spatial: SpatialAudio | null, jetSpeed = 0, closingSpeed = 0): void {
+    if (!this.ctx || !this.rescueGain || !this.rescueSource || !this.rescuePanner) return;
+    const now = this.ctx.currentTime;
+    if (!spatial) {
+      this.rescueGain.gain.setTargetAtTime(0, now, 0.12);
+      return;
+    }
+    this.rescueGain.gain.setTargetAtTime(rescueJetVolume(spatial.distance), now, 0.06);
+    this.rescuePanner.pan.setTargetAtTime(Math.max(-1, Math.min(1, spatial.pan)), now, 0.06);
+    this.rescueSource.playbackRate.setTargetAtTime(rescueJetRate(jetSpeed, closingSpeed), now, 0.1);
   }
 
   playShoot(spatial?: SpatialAudio): void {
@@ -285,6 +352,66 @@ export class SoundEngine {
     gain.connect(this.masterGain);
     osc.start(now);
     osc.stop(now + 0.09);
+  }
+
+  /** Quick rising charge chirp when a perfect evade refills hull HP. */
+  playPerfectHeal(): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(520, now);
+    osc.frequency.exponentialRampToValueAtTime(1180, now + 0.16);
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.exponentialRampToValueAtTime(0.16, now + 0.04);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+    osc.connect(gain);
+    gain.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.23);
+  }
+
+  /** Deep thump layered under the evade whoosh when the roll was perfect. */
+  playPerfectEvade(): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const punchGain = this.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(120, now);
+    osc.frequency.exponentialRampToValueAtTime(42, now + 0.3);
+    punchGain.gain.setValueAtTime(0.5, now);
+    punchGain.gain.exponentialRampToValueAtTime(0.001, now + 0.34);
+    osc.connect(punchGain);
+    punchGain.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.35);
+  }
+
+  /** Short doppler-ish streak as a dodged missile passes, panned to its side. */
+  playMissilePass(side: number): void {
+    if (!this.ctx || !this.masterGain || !this.noiseBuffer || this.muted) return;
+    const now = this.ctx.currentTime;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(500, now);
+    filter.frequency.exponentialRampToValueAtTime(2400, now + 0.12);
+    filter.frequency.exponentialRampToValueAtTime(300, now + 0.24);
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.exponentialRampToValueAtTime(0.22, now + 0.1);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.25);
+    const panner = this.ctx.createStereoPanner();
+    panner.pan.value = Math.max(-1, Math.min(1, side));
+    src.connect(filter);
+    filter.connect(gain);
+    gain.connect(panner);
+    panner.connect(this.masterGain);
+    src.start(now);
+    src.stop(now + 0.26);
   }
 
   playEvadeWhoosh(): void {

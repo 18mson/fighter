@@ -2,7 +2,7 @@ import { GAME_CONFIG } from '../core/GameConfig';
 import type { AircraftState, CameraMode, CameraState } from '../types';
 import { expLerp, expLerpAngle, expLerpVec3, lerpAngle } from '../utils/MathUtils';
 import type { CameraRig } from './Camera';
-import { ChaseCamera } from './ChaseCamera';
+import { ChaseCamera, type ChaseCameraEffects } from './ChaseCamera';
 import { CockpitCamera } from './CockpitCamera';
 import { OverheadCamera } from './OverheadCamera';
 
@@ -63,6 +63,11 @@ export class CameraController {
 
   setTransitionSpeed(speed: number): void {
     this.transitionSpeed = Math.max(1, speed);
+  }
+
+  /** Presentation effects for the chase rig (e.g. perfect-evade slow-mo framing). */
+  setChaseEffects(effects: ChaseCameraEffects): void {
+    (this.rigs.chase as ChaseCamera).effects = { ...effects };
   }
 
   private captureBlendFrom(duration: number = CINEMATIC_BLEND_SECONDS): void {

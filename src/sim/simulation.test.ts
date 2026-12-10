@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { createNeutralIntent, type InputIntent } from './InputIntent';
 import { GAME_MODES } from './GameMode';
 import type { PlayerId } from './ids';
-import { Simulation } from './Simulation';
+import { PERFECT_HEAL_AMOUNT, Simulation } from './Simulation';
+import { isPerfectTti } from '../entities/MissileSystem';
 import type { SimEvent } from './SimEvents';
 
 const FLAT = { getGroundHeightAt: () => 0 };
@@ -248,6 +249,58 @@ describe('Lifecycle', () => {
     expect(dist).toBeGreaterThan(50);
     expect(dist).toBeLessThan(160);
     expect(forwardDot).toBeGreaterThan(0);
+  });
+});
+
+describe('Perfect evade heal', () => {
+  function perfectEvadeScenario(startHealth: number) {
+    const sim = new Simulation({ seed: 42, mode: GAME_MODES.coop, terrain: FLAT, enemyCount: 0 });
+    const p = sim.addPlayer('solo');
+    p.state.health = startHealth;
+    p.regen.onDamage(999); // freeze passive regen so only the perfect heal moves HP
+    const pos = { ...p.state.position };
+    sim.missiles.launchEnemyTwinSalvo({ x: pos.x, y: pos.y - 500, z: pos.z }, pos, p.id);
+
+    const events: SimEvent[] = [];
+    let pressed = false;
+    for (let t = 0; t < 900; t++) {
+      // Hold the pilot near-stationary so the salvo can actually reach the perfect band.
+      p.state.speed = 0;
+      p.state.velocity = { x: 0, y: 0, z: 0 };
+      const intent = createNeutralIntent();
+      if (!pressed && p.incoming.count > 0 && isPerfectTti(p.incoming.minTti)) {
+        intent.evade = true;
+        pressed = true;
+      }
+      events.push(...sim.step(DT, new Map([[p.id, intent]])));
+      if (pressed && t > 0 && p.perfectHealPending === 0 && events.some((e) => e.type === 'perfectHeal')) {
+        break;
+      }
+    }
+    // Let the charge finish draining.
+    for (let t = 0; t < 120; t++) {
+      p.state.speed = 0;
+      p.state.velocity = { x: 0, y: 0, z: 0 };
+      events.push(...sim.step(DT, new Map([[p.id, createNeutralIntent()]])));
+    }
+    return { p, events, pressed };
+  }
+
+  it('a perfect evade charges +50 HP fast', () => {
+    const { p, events, pressed } = perfectEvadeScenario(30);
+    expect(pressed).toBe(true);
+    expect(events.some((e) => e.type === 'evade' && e.result === 'perfect')).toBe(true);
+    const heal = events.find((e) => e.type === 'perfectHeal');
+    expect(heal?.type === 'perfectHeal' ? heal.amount : 0).toBe(PERFECT_HEAL_AMOUNT);
+    expect(p.state.health).toBeCloseTo(80, 0);
+    expect(p.perfectHealPending).toBe(0);
+  });
+
+  it('the heal is clamped to missing HP', () => {
+    const { p, events } = perfectEvadeScenario(90);
+    const heal = events.find((e) => e.type === 'perfectHeal');
+    expect(heal?.type === 'perfectHeal' ? heal.amount : 0).toBe(10);
+    expect(p.state.health).toBeLessThanOrEqual(100);
   });
 });
 

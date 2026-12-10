@@ -27,8 +27,17 @@ export type SimEvent =
   | { type: 'ejectionFinished'; playerId: PlayerId }
   | { type: 'explosion'; position: Vector3; size: number }
   | { type: 'spark'; position: Vector3; count: number }
-  | { type: 'evade'; playerId: PlayerId; result: 'evaded' | 'early' | 'none' }
+  | { type: 'evade'; playerId: PlayerId; result: 'perfect' | 'evaded' | 'early' | 'none'; count: number }
+  | {
+      type: 'missilePass';
+      playerId: PlayerId;
+      position: Vector3;
+      side: number;
+      clearance: number;
+      roll: number;
+    }
   | { type: 'emp'; playerId: PlayerId; position: Vector3 }
+  | { type: 'perfectHeal'; playerId: PlayerId; amount: number; position: Vector3 }
   | { type: 'repair'; playerId: PlayerId }
   | { type: 'reactiveArmor'; position: Vector3 }
   | { type: 'missileDodge'; position: Vector3 }

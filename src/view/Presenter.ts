@@ -25,6 +25,7 @@ import type { Vector3 } from '../types';
 import { CARRIER_CARVE_PROFILE, JET_CARVE_PROFILE } from '../world/CloudCarve';
 import type { World } from '../world/World';
 import { EnemyView } from './EnemyView';
+import { TimeDilation } from './TimeDilation';
 
 export interface PresenterDeps {
   canvas: HTMLCanvasElement;
@@ -40,6 +41,8 @@ export interface PresenterDeps {
   getLoopStats: () => LoopStats;
   /** Relays the player's buff pick to whoever owns the simulation (local sim or the host). */
   onChooseBuff: (id: BuffId) => void;
+  /** Master switch for the perfect-evade slow-mo pulse (setting). Default true. */
+  slowMoEnabled?: boolean;
   /** Optional one-line network status for the debug panel. */
   getNetStatus?: () => string | null;
   getNetworkQuality?: () => NetworkQuality | null;
@@ -55,6 +58,10 @@ export class Presenter {
   readonly renderer: CanvasRenderer;
   readonly camera = new CameraController();
 
+  private readonly dilation = new TimeDilation();
+  private wingVaporTimer = 0;
+  private lastRescueDistance: number | null = null;
+  private rescueClosingSpeed = 0;
   private readonly rescueCamera = new RescueCamera();
   private readonly particles = new ParticleSystem();
   private readonly sound = new SoundEngine();
@@ -75,6 +82,7 @@ export class Presenter {
   private departureVaporTimer = 0;
   private evadeFeedback: EvadeFeedback = 'none';
   private evadeFeedbackTimer = 0;
+  private perfectHealAmount = 0;
   private hitMarkerTimer = 0;
   private damageDirectionTimer = 0;
   private damageDirectionDegrees = 0;
@@ -159,6 +167,11 @@ export class Presenter {
     return this.renderer.quality;
   }
 
+  /** Current slow-mo scale (1 = normal). Cosmetic everywhere; Game gates sim use to offline. */
+  getDilationScale(): number {
+    return this.dilation.getScale();
+  }
+
   // ───────────────────────────── UI keys (never touch the simulation) ─────────────────────────────
 
   handleUiKeys(input: InputManager): void {
@@ -198,6 +211,7 @@ export class Presenter {
 
   /** Reacts to one simulation step: sounds, particles, camera, world animation. */
   onSimStep(dt: number, events: readonly SimEvent[]): void {
+    if (this.isBuffModalOpen()) this.dilation.cancel();
     for (const ev of events) this.handleEvent(ev);
     this.updateObjectiveHint(dt);
 
@@ -229,7 +243,10 @@ export class Presenter {
     if (this.shakeIntensity > 0) this.shakeIntensity = Math.max(0, this.shakeIntensity - 18 * dt);
     if (this.evadeFeedbackTimer > 0) {
       this.evadeFeedbackTimer = Math.max(0, this.evadeFeedbackTimer - dt);
-      if (this.evadeFeedbackTimer === 0) this.evadeFeedback = 'none';
+      if (this.evadeFeedbackTimer === 0) {
+        this.evadeFeedback = 'none';
+        this.perfectHealAmount = 0;
+      }
     }
     this.hitMarkerTimer = Math.max(0, this.hitMarkerTimer - dt);
     this.damageDirectionTimer = Math.max(0, this.damageDirectionTimer - dt);
@@ -241,6 +258,15 @@ export class Presenter {
         local.ejection.getPilotPosition(),
         local.ejection.getJetPosition()
       );
+      // Rescue jet audio: boost-like loop that swells as it swoops in close
+      // and recedes as it departs, panned to whichever side it passes on.
+      const jetSpatial = this.spatialAudio(local.ejection.getJetPosition());
+      if (this.lastRescueDistance !== null && dt > 0) {
+        const closing = (this.lastRescueDistance - jetSpatial.distance) / dt;
+        this.rescueClosingSpeed += (closing - this.rescueClosingSpeed) * 0.18;
+      }
+      this.lastRescueDistance = jetSpatial.distance;
+      this.sound.setRescueJet(jetSpatial, local.ejection.getJetSpeed(), this.rescueClosingSpeed);
       if (local.ejection.getPhase() === 'departure') {
         this.departureVaporTimer -= dt;
         if (this.departureVaporTimer <= 0) {
@@ -282,8 +308,23 @@ export class Presenter {
         this.particles.updateRemoteExhaust(pilot.id, pilot.state, dt);
       }
     }
+    // Wingtip vapor while the airframe hangs near a knife-edge attitude.
+    if (!ejecting && local.state.barrelRollTimer > 0 && Math.abs(Math.sin(local.state.roll)) > 0.82) {
+      this.wingVaporTimer -= dt;
+      if (this.wingVaporTimer <= 0) {
+        this.wingVaporTimer = 0.035;
+        this.particles.emitWingtipVapor(local.state);
+      }
+    }
+
+    if (!ejecting) {
+      this.sound.setRescueJet(null);
+      this.lastRescueDistance = null;
+      this.rescueClosingSpeed = 0;
+    }
+
     this.camera.update(local.state, dt);
-    this.sound.update(local.state, ejecting);
+    this.sound.update(local.state, ejecting, this.dilation.getScale());
   }
 
   private updateObjectiveHint(dt: number): void {
@@ -373,19 +414,39 @@ export class Presenter {
       case 'repair':
         if (mine(ev.playerId)) this.sound.playWarningBeep(false);
         break;
+      case 'perfectHeal':
+        if (!mine(ev.playerId)) break;
+        this.perfectHealAmount = ev.amount;
+        this.sound.playPerfectHeal();
+        this.particles.emitSpark(ev.position, 14);
+        break;
       case 'reactiveArmor':
         this.particles.emitArmorFlash(ev.position);
         break;
       case 'evade':
         if (!mine(ev.playerId)) break;
         this.sound.playEvadeWhoosh();
-        if (ev.result === 'evaded') {
+        if (ev.result === 'perfect') {
+          this.evadeFeedback = 'perfect';
+          this.evadeFeedbackTimer = 1.4;
+          if (this.deps.slowMoEnabled !== false) {
+            this.dilation.trigger();
+            this.sound.playPerfectEvade();
+          }
+        } else if (ev.result === 'evaded') {
           this.evadeFeedback = 'evaded';
           this.evadeFeedbackTimer = 1.25;
         } else if (ev.result === 'early') {
           this.evadeFeedback = 'early';
           this.evadeFeedbackTimer = 0.9;
         }
+        break;
+      case 'missilePass':
+        if (!mine(ev.playerId)) break;
+        this.sound.playMissilePass(ev.side);
+        this.particles.emitSpark(ev.position, 8);
+        this.particles.emitWingtipVapor(this.local.state);
+        this.shakeIntensity = Math.max(this.shakeIntensity, 2.5);
         break;
       case 'missileDodge':
         this.particles.emitSpark(ev.position, 12);
@@ -463,6 +524,7 @@ export class Presenter {
   }
 
   private beginLocalCinematic(crashPos: Vector3, yaw: number): void {
+    this.dilation.cancel();
     const local = this.local;
     this.rescueCamera.reset(crashPos, yaw);
     this.rescueCamera.updateTimeline(
@@ -484,6 +546,13 @@ export class Presenter {
   // ───────────────────────────── per frame ─────────────────────────────
 
   render(): void {
+    // Slow-mo framing: stronger roll follow, pulled back, wider focal length.
+    const dilationAmount = 1 - this.dilation.getScale();
+    this.camera.setChaseEffects({
+      rollFollow: dilationAmount * 0.38,
+      distanceBoost: dilationAmount * 16,
+      focalOffset: -dilationAmount * 26,
+    });
     const local = this.local;
     const mods = local.progression.modifiers;
     const lockProgress = local.weapons.lockTimer / Math.max(0.1, mods.lockTimeMul);
@@ -557,6 +626,7 @@ export class Presenter {
         cannonOverheated: local.weapons.cannonOverheated,
         incoming,
         evadeFeedback: this.evadeFeedback,
+        perfectHealAmount: this.perfectHealAmount,
         evadeReady,
         pvp: this.sim.mode.kind === 'pvp'
           ? {

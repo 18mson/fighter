@@ -3,7 +3,11 @@ import { BUFF_BY_ID, type BuffId } from '../core/RoguelikeManager';
 import { getProjectionViewport, projectPoint, worldToCameraSpace } from '../engine/Projection';
 import type { EjectionPhase } from '../entities/EjectionSequence';
 import type { EnemyAircraft } from '../entities/EnemyManager';
-import type { IncomingMissileStatus } from '../entities/MissileSystem';
+import {
+  PERFECT_TTI_MAX,
+  PERFECT_TTI_MIN,
+  type IncomingMissileStatus,
+} from '../entities/MissileSystem';
 import type { AircraftState, CameraMode, CameraState, Vector3 } from '../types';
 import { radToDeg } from '../utils/MathUtils';
 import type { WeatherMode } from '../world/Ocean';
@@ -43,6 +47,8 @@ export interface HudState {
   cannonOverheated: boolean;
   incoming: IncomingMissileStatus;
   evadeFeedback: EvadeFeedback;
+  /** HP granted by the latest perfect evade (for the banner), 0 when none. */
+  perfectHealAmount?: number;
   evadeReady: boolean;
   pvp: null | {
     localPlayerId: number;
@@ -71,7 +77,7 @@ const escapeHtml = (value: string): string => value.replace(/[&<>"']/g, (c) => H
 
 export type { CockpitRadarBlip } from './cockpit/CockpitRenderer';
 
-export type EvadeFeedback = 'none' | 'evaded' | 'early';
+export type EvadeFeedback = 'none' | 'perfect' | 'evaded' | 'early';
 
 const BASE_RING_GREEN_R = 14;
 const BASE_RING_MAX_R = 42;
@@ -140,6 +146,7 @@ export class HUD {
       lockProgress,
       incoming,
       evadeFeedback,
+      perfectHealAmount,
       evadeReady,
       pvp,
       hitMarker,
@@ -195,7 +202,9 @@ export class HUD {
     if (ejectionPhase === 'idle') {
       const base =
         'position:absolute;top:24%;left:50%;transform:translate(-50%,-50%);font-weight:700;letter-spacing:0.1em;white-space:nowrap;';
-      if (evadeFeedback === 'evaded') {
+      if (evadeFeedback === 'perfect') {
+        missileBanner = `<div style="${base}padding:6px 14px;background:rgba(69,39,2,0.9);border:1px solid #facc15;color:#fef08a;font-size:12px;">PERFECT EVADE!${perfectHealAmount ? ` +${Math.round(perfectHealAmount)} HP` : ''}</div>`;
+      } else if (evadeFeedback === 'evaded') {
         missileBanner = `<div style="${base}padding:6px 14px;background:rgba(6,78,59,0.88);border:1px solid #34d399;color:#a7f3d0;font-size:12px;">MISSILE EVADED!</div>`;
       } else if (evadeFeedback === 'early') {
         missileBanner = `<div style="${base}padding:6px 14px;background:rgba(30,41,59,0.9);border:1px solid #94a3b8;color:#e2e8f0;font-size:12px;">TOO EARLY! WAIT FOR THE RING</div>`;
@@ -551,8 +560,9 @@ export class HUD {
 
     ctx.save();
 
-    // Static target ring (green) with cardinal ticks
-    const greenColor = !evadeReady ? '#64748b' : locked ? '#4ade80' : '#22c55e';
+    // Static target ring (green) with cardinal ticks; gold once inside the perfect band
+    const inPerfectBand = incoming.minTti >= PERFECT_TTI_MIN && incoming.minTti <= PERFECT_TTI_MAX;
+    const greenColor = !evadeReady ? '#64748b' : locked && inPerfectBand ? '#facc15' : locked ? '#4ade80' : '#22c55e';
     ctx.globalAlpha = locked ? 1 : 0.85;
     ctx.fillStyle = greenColor;
     pixelCircle(ctx, cx, cy, ringGreenR, locked ? 2 : 1);

@@ -2,7 +2,7 @@ import { SeededRandom } from '../core/Random';
 import { type BuffDefinition, type BuffId } from '../core/RoguelikeManager';
 import { triggerBarrelRoll } from '../entities/AircraftPhysics';
 import { EnemyManager, type EnemyTarget } from '../entities/EnemyManager';
-import { MissileSystem } from '../entities/MissileSystem';
+import { isPerfectTti, MissileSystem } from '../entities/MissileSystem';
 import { CANNON_COOLDOWN, ProjectileSystem } from '../entities/ProjectileSystem';
 import { WreckSystem } from '../entities/WreckSystem';
 import type { Vector3 } from '../types';
@@ -35,6 +35,9 @@ const PLAYER_CANNON_HIT_RADIUS_SQ = 20 * 20;
 const CANNON_ENERGY_COST = 0.085;
 const CANNON_RECHARGE_RATE = 0.34;
 const CANNON_OVERHEAT_RECHARGE_RATE = 0.28;
+/** HP awarded for a perfect evade, charged into the hull at a fast rate. */
+export const PERFECT_HEAL_AMOUNT = 50;
+export const PERFECT_HEAL_RATE = 250; // HP per second, so the bonus lands in ~0.2s
 
 /**
  * The authoritative game simulation. No canvas, no audio, no HUD, no Math.random.
@@ -438,6 +441,7 @@ export class Simulation {
         id: p.id,
         position: p.state.position,
         velocity: p.state.velocity,
+        roll: p.state.roll,
       })),
       enemies: this.enemies.getEnemies(),
       getGroundHeight: (x, y) => this.terrain.getGroundHeightAt(x, y),
@@ -464,11 +468,20 @@ export class Simulation {
     this.wrecks.update(dt, (x, y) => this.terrain.getGroundHeightAt(x, y), this.events);
 
     for (const ev of this.missiles.drainEvents()) {
-      this.events.push(
-        ev.type === 'dodge'
-          ? { type: 'missileDodge', position: ev.position }
-          : { type: 'missileDetonate', position: ev.position }
-      );
+      if (ev.type === 'dodge') {
+        this.events.push({ type: 'missileDodge', position: ev.position });
+      } else if (ev.type === 'pass') {
+        this.events.push({
+          type: 'missilePass',
+          playerId: ev.playerId ?? NO_ID,
+          position: ev.position,
+          side: ev.side ?? 1,
+          clearance: ev.clearance ?? 0,
+          roll: ev.roll ?? 0,
+        });
+      } else {
+        this.events.push({ type: 'missileDetonate', position: ev.position });
+      }
     }
 
     for (const player of this.players.values()) {
@@ -535,6 +548,11 @@ export class Simulation {
         mods.regenCapRatio
       );
     }
+    if (p.perfectHealPending > 0) {
+      const drained = Math.min(p.perfectHealPending, PERFECT_HEAL_RATE * dt);
+      state.health = Math.min(mods.maxHealth, state.health + drained);
+      p.perfectHealPending -= drained;
+    }
     const owner = { ownerId: p.id, ownerTeam: p.team };
 
     // Laser / cannon firing with energy pool + 100% overheat lockout
@@ -586,14 +604,34 @@ export class Simulation {
     // Sideways 360 barrel roll evasion
     if (intent.evade && c.evade <= 0 && triggerBarrelRoll(state, intent.yaw)) {
       c.evade = 1.6 * mods.evadeCooldownMul;
-      const evaded = this.missiles.triggerEvasion(
+      const outcome = this.missiles.triggerEvasionDetailed(
         state.position,
         state.velocity,
         mods.evadeWindowBonus + p.lagCompensation,
         p.id
       );
-      const result = evaded > 0 ? 'evaded' : p.incoming.count > 0 ? 'early' : 'none';
-      this.events.push({ type: 'evade', playerId: p.id, result });
+      const result =
+        outcome.count > 0
+          ? isPerfectTti(outcome.minTti)
+            ? 'perfect'
+            : 'evaded'
+          : p.incoming.count > 0
+            ? 'early'
+            : 'none';
+      this.events.push({ type: 'evade', playerId: p.id, result, count: outcome.count });
+      if (result === 'perfect') {
+        const room = Math.max(0, mods.maxHealth - state.health - p.perfectHealPending);
+        const amount = Math.min(PERFECT_HEAL_AMOUNT, room);
+        if (amount > 0) {
+          p.perfectHealPending += amount;
+          this.events.push({
+            type: 'perfectHeal',
+            playerId: p.id,
+            amount,
+            position: { ...state.position },
+          });
+        }
+      }
     }
 
     this.stepLockOn(p, intent, dt);

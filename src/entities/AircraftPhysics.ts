@@ -75,8 +75,11 @@ export function stepAircraftPhysics(
   if (state.barrelRollTimer > 0) {
     state.barrelRollTimer = Math.max(0, state.barrelRollTimer - dt);
     const progress = 1 - state.barrelRollTimer / state.barrelRollDuration;
+    // Ease dwells near the 90/270 knife-edge attitudes so a missile pass timed
+    // with the roll reads clearly instead of flashing through.
+    const eased = progress + (0.35 * Math.sin(progress * Math.PI * 4)) / (Math.PI * 4);
     // Flip sideways left (-1) when turning left, or right (+1) when straight/turning right
-    state.roll = wrapAngle(state.barrelRollDir * progress * Math.PI * 2);
+    state.roll = wrapAngle(state.barrelRollDir * eased * Math.PI * 2);
   } else {
     state.yaw = wrapAngle(state.yaw + yawInput * GAME_CONFIG.YAW_RATE * dt);
     const targetRoll = yawInput * GAME_CONFIG.MAX_BANK;

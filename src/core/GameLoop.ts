@@ -26,6 +26,12 @@ export class GameLoop {
   private readonly maxDelta: number;
   private readonly onUpdate: (dt: number) => void;
   private readonly onRender: () => void;
+  /** Optional presentation slow-mo: scales real elapsed time fed to the accumulator. */
+  private timeScaleProvider: (() => number) | null = null;
+
+  setTimeScaleProvider(provider: (() => number) | null): void {
+    this.timeScaleProvider = provider;
+  }
 
   constructor(
     onUpdate: (dt: number) => void,
@@ -78,7 +84,12 @@ export class GameLoop {
     } else if (Math.abs(clampedDelta - this.fixedDt * 0.5) < 0.001) {
       clampedDelta = this.fixedDt * 0.5;
     }
-    this.accumulator += clampedDelta;
+    // Slow-mo scales the time fed in, never the fixed step itself, so the
+    // simulation stays deterministic at 60Hz regardless of presentation.
+    const timeScale = this.timeScaleProvider
+      ? Math.max(0.05, Math.min(1, this.timeScaleProvider()))
+      : 1;
+    this.accumulator += clampedDelta * timeScale;
 
     const updateStart = performance.now();
     let steps = 0;

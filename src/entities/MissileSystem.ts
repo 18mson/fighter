@@ -12,6 +12,8 @@ export interface MissileTargetPlayer {
   id: PlayerId;
   position: Vector3;
   velocity: Vector3;
+  /** Aircraft roll (radians), so a pass can be graded against the knife-edge moment. */
+  roll?: number;
 }
 
 export interface MissileUpdateContext {
@@ -28,9 +30,44 @@ export interface MissileOwnerInfo {
 }
 
 export interface MissileEvent {
-  type: 'dodge' | 'detonate';
+  type: 'dodge' | 'detonate' | 'pass';
   position: Vector3;
+  /** Present on 'pass': the player the evaded missile just streaked past. */
+  playerId?: PlayerId;
+  /** Present on 'pass': which side of the aircraft the missile passed (+1 right, -1 left). */
+  side?: number;
+  /** Present on 'pass': closest distance (world units) to the aircraft during the flypast. */
+  clearance?: number;
+  /** Present on 'pass': aircraft roll (radians) at the moment of passing. */
+  roll?: number;
 }
+
+export interface EvasionOutcome {
+  count: number;
+  /** TTI of the most urgent missile at the moment evade was pressed (Infinity if none dodged). */
+  minTti: number;
+}
+
+/**
+ * Perfect band: press evade with this much time-to-impact left (seconds).
+ * Tuned so the dodged missiles reach the aircraft's plane as the barrel roll
+ * passes its second knife-edge attitude (~270°): travel time from press to
+ * crossing is roughly TTI + HIT_RADIUS/closing, i.e. ~0.49s into the 0.65s roll.
+ */
+export const PERFECT_TTI_MIN = 0.3;
+export const PERFECT_TTI_MAX = 0.42;
+
+/** True when an evade pressed at `tti` seconds-to-impact earns the perfect grade. */
+export function isPerfectTti(tti: number): boolean {
+  return tti >= PERFECT_TTI_MIN && tti <= PERFECT_TTI_MAX;
+}
+
+/**
+ * Lateral distance (world units) an evaded missile aims to pass from the aircraft.
+ * Sized for the knife-edge moment: narrow enough to read as "between the missiles",
+ * wider than the thin profile of a banked-90 aircraft.
+ */
+export const EVADED_PASS_OFFSET = 32;
 
 export interface IncomingMissileStatus {
   count: number;
@@ -116,6 +153,10 @@ interface Missile {
   trailCount: number;
   trailTimer: number;
   trailSeed: number;
+  /** Closest distance to the target player seen while evaded (for pass grading). */
+  closestDistance: number;
+  /** True once this missile's flypast has been reported. */
+  passReported: boolean;
 }
 
 interface SpawnParams {
@@ -200,6 +241,8 @@ export class MissileSystem {
         trailCount: 0,
         trailTimer: 0,
         trailSeed: 0,
+        closestDistance: Infinity,
+        passReported: false,
       });
     }
   }
@@ -233,6 +276,8 @@ export class MissileSystem {
       m.active = false;
       m.alive = false;
       m.trailCount = 0;
+      m.passReported = false;
+      m.closestDistance = Infinity;
     }
     list.slice(0, this.pool.length).forEach((st, i) => {
       const m = this.pool[i];
@@ -394,6 +439,8 @@ export class MissileSystem {
       m.trailCount = 0;
       m.trailTimer = TRAIL_INTERVAL; // first puff right at the rail
       m.trailSeed = (this.trailSeedCounter = (this.trailSeedCounter * 7 + 13) % 1000);
+      m.closestDistance = Infinity;
+      m.passReported = false;
       return;
     }
   }
@@ -409,35 +456,63 @@ export class MissileSystem {
     evadeBonus = 0,
     playerId?: PlayerId
   ): number {
+    return this.triggerEvasionDetailed(playerPos, playerVel, evadeBonus, playerId).count;
+  }
+
+  /**
+   * Like {@link triggerEvasion}, but also reports the TTI at press time so callers
+   * can grade a perfect evade. Each dodged missile is aimed at a point beside the
+   * aircraft (its salvo side), so a twin pair streaks past on opposite flanks of
+   * the rolling airframe instead of converging through it.
+   */
+  triggerEvasionDetailed(
+    playerPos: Vector3,
+    playerVel: Vector3,
+    evadeBonus = 0,
+    playerId?: PlayerId
+  ): EvasionOutcome {
     let evadedCount = 0;
+    let minTti = Infinity;
     const maxTti = EVADE_TTI_MAX + evadeBonus;
+
+    // Aircraft right vector (ahead is +Y at yaw 0, so right is +X): (vy, -vx).
+    const velLen = Math.hypot(playerVel.x, playerVel.y);
+    const rightX = velLen > 1 ? playerVel.y / velLen : 1;
+    const rightY = velLen > 1 ? -playerVel.x / velLen : 0;
+
     for (let i = 0; i < this.pool.length; i++) {
       const m = this.pool[i];
       if (!isIncoming(m, playerId)) continue;
-      if (timeToImpact(m, playerPos, playerVel) > maxTti) continue;
+      const tti = timeToImpact(m, playerPos, playerVel);
+      if (tti > maxTti) continue;
+      if (tti < minTti) minTti = tti;
 
       m.evaded = true;
       // Keep evaded missile alive long enough to fly past and fall all the way to the ocean/ground.
       m.life = Math.max(m.life, 12.0);
+      m.closestDistance = Infinity;
+      m.passReported = false;
 
-      // Keep heading straight toward the aircraft with only a tiny pass clearance
-      // so the missiles visibly approach, streak past the front, and then drop.
-      const side = m.lateralOffset >= 0 ? 1 : -1;
-      const ang = 0.05 * side;
-      const c = Math.cos(ang);
-      const s = Math.sin(ang);
-      const vx = m.velocity.x * c - m.velocity.y * s;
-      const vy = m.velocity.x * s + m.velocity.y * c;
-      const vz = m.velocity.z - m.speed * 0.04;
-      const len = Math.hypot(vx, vy, vz) || 1;
-      m.velocity.x = (vx / len) * m.speed;
-      m.velocity.y = (vy / len) * m.speed;
-      m.velocity.z = (vz / len) * m.speed;
+      const side = m.lateralOffset < 0 ? -1 : 1;
+      // Aim at where the aircraft will be, offset to this missile's flank.
+      const lead = clamp(tti, 0, 0.6);
+      const aim = {
+        x: playerPos.x + playerVel.x * lead + rightX * side * EVADED_PASS_OFFSET,
+        y: playerPos.y + playerVel.y * lead + rightY * side * EVADED_PASS_OFFSET,
+        z: playerPos.z,
+      };
+      const dx = aim.x - m.position.x;
+      const dy = aim.y - m.position.y;
+      const dz = aim.z - m.position.z;
+      const len = Math.hypot(dx, dy, dz) || 1;
+      m.velocity.x = (dx / len) * m.speed;
+      m.velocity.y = (dy / len) * m.speed;
+      m.velocity.z = (dz / len) * m.speed;
 
       this.events.push({ type: 'dodge', position: { ...m.position } });
       evadedCount++;
     }
-    return evadedCount;
+    return { count: evadedCount, minTti };
   }
 
   /** Detonates all active incoming enemy missiles (used by [Q] EMP Flare). */
@@ -678,7 +753,9 @@ export class MissileSystem {
             // Twin formation offset, measured from the line of sight so it never feeds back
             // into the heading. Fades out so both missiles converge on the aircraft.
             const lenXY = Math.hypot(lx, ly) || 1;
-            const offsetScale = clamp((distToPlayer - 60) / 160, 0, 1);
+            // Floor keeps the salvo visibly separated on final approach; still well
+            // inside HIT_RADIUS, so an undodged pair converges and hits as before.
+            const offsetScale = 0.35 + 0.65 * clamp((distToPlayer - 60) / 160, 0, 1);
             this.steer(
               m,
               {
@@ -711,6 +788,25 @@ export class MissileSystem {
         this.advance(m, dt);
 
         if (m.evaded) {
+          if (playerPos) {
+            const rx = m.position.x - playerPos.x;
+            const ry = m.position.y - playerPos.y;
+            const rz = m.position.z - playerPos.z;
+            const distNow = Math.hypot(rx, ry, rz);
+            if (distNow < m.closestDistance) m.closestDistance = distNow;
+            const along = rx * m.velocity.x + ry * m.velocity.y + rz * m.velocity.z;
+            if (!m.passReported && along > 0) {
+              m.passReported = true;
+              this.events.push({
+                type: 'pass',
+                position: { ...m.position },
+                playerId: m.targetId,
+                side: m.lateralOffset < 0 ? -1 : 1,
+                clearance: Number.isFinite(m.closestDistance) ? m.closestDistance : distNow,
+                roll: tp.roll ?? 0,
+              });
+            }
+          }
           const groundZ = getGroundHeight(m.position.x, m.position.y);
           if (m.position.z <= groundZ) {
             this.events.push({ type: 'detonate', position: { ...m.position, z: groundZ } });

@@ -77,8 +77,8 @@ export const PRACTICE_STEPS: readonly PracticeStepDef[] = [
   {
     id: 'evade',
     title: 'Barrel Roll Evade',
-    description: 'Musuh akan menembakkan rudal ke arahmu! Tunggu indikator EVADE NOW lalu tekan X untuk menghindar.',
-    objective: 'Lakukan manuver barrel roll dengan X saat ada rudal datang',
+    description: 'Musuh akan menembakkan rudal ke arahmu! Tunggu indikator EVADE NOW lalu tekan X untuk menghindar. Tekan di saat ring menyala emas untuk PERFECT EVADE dan slow-mo.',
+    objective: 'Lakukan barrel roll dengan X saat rudal datang, sedekat mungkin dengan dampak',
     keys: ['X'],
     enemyCount: 3,
     enemiesCanFire: true,

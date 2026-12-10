@@ -20,7 +20,13 @@ import {
 } from '../entities/EjectionSequence';
 import { WreckSystem } from '../entities/WreckSystem';
 import { ProjectileSystem } from '../entities/ProjectileSystem';
-import { EVADE_TTI_MAX, MissileSystem } from '../entities/MissileSystem';
+import {
+  EVADE_TTI_MAX,
+  PERFECT_TTI_MAX,
+  PERFECT_TTI_MIN,
+  MissileSystem,
+  isPerfectTti,
+} from '../entities/MissileSystem';
 import { computeFogFactor } from '../rendering/AtmosphereRenderer';
 import {
   bayer4,
@@ -673,6 +679,60 @@ describe('Barrel Roll & MissileSystem', () => {
     }
     expect(dodged).toBe(true);
     expect(hit).toBe(false);
+  });
+
+  it('perfect evade: twin missiles pass on opposite flanks at the knife-edge roll', () => {
+    const missiles = new MissileSystem();
+    const playerPos = { x: 0, y: 0, z: 100 };
+    const playerVel = { x: 0, y: 0, z: 0 };
+    missiles.launchEnemyTwinSalvo({ x: 0, y: 700, z: 100 }, playerPos);
+
+    let hit = false;
+    let pressed = false;
+    let pressTick = -1;
+    let roll = 0;
+    const passes: { side: number; clearance: number; roll: number }[] = [];
+    const dt = 1 / 60;
+    for (let i = 0; i < 600; i++) {
+      // Nominal barrel-roll attitude after the press (easing only widens the dwell).
+      if (pressed) roll = Math.min(1, ((i - pressTick) * dt) / 0.65) * Math.PI * 2;
+      const st = missiles.getIncomingStatus(playerPos, playerVel);
+      if (!pressed && st.count > 0 && isPerfectTti(st.minTti)) {
+        const outcome = missiles.triggerEvasionDetailed(playerPos, playerVel);
+        expect(outcome.count).toBe(2);
+        expect(isPerfectTti(outcome.minTti)).toBe(true);
+        pressed = true;
+        pressTick = i;
+      }
+      missiles.step(dt, {
+        players: [{ id: 0, position: playerPos, velocity: playerVel, roll }],
+        enemies: [],
+        getGroundHeight: () => 0,
+        onEnemyHit: () => undefined,
+        onPlayerHit: () => {
+          hit = true;
+        },
+      });
+      for (const ev of missiles.drainEvents()) {
+        if (ev.type === 'pass') {
+          passes.push({ side: ev.side ?? 0, clearance: ev.clearance ?? 0, roll: ev.roll ?? 0 });
+        }
+      }
+    }
+
+    expect(pressed).toBe(true);
+    expect(hit).toBe(false);
+    expect(passes).toHaveLength(2);
+    expect([...new Set(passes.map((p) => p.side))].sort()).toEqual([-1, 1]);
+    for (const pass of passes) {
+      expect(pass.clearance).toBeGreaterThan(18);
+      expect(pass.clearance).toBeLessThan(48);
+      const wrapped = ((pass.roll % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
+      const toKnife = Math.min(Math.abs(wrapped - Math.PI / 2), Math.abs(wrapped - (3 * Math.PI) / 2));
+      expect(toKnife).toBeLessThan(0.7);
+    }
+    expect(PERFECT_TTI_MIN).toBeLessThan(EVADE_TTI_MAX);
+    expect(PERFECT_TTI_MAX).toBeLessThanOrEqual(EVADE_TTI_MAX);
   });
 
   it('an undodged enemy missile reaches and hits a stationary player', () => {

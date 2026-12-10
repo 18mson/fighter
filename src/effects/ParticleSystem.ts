@@ -169,6 +169,35 @@ export class ParticleSystem {
     );
   }
 
+  /** Vapor shed from both wingtips while the airframe hangs at a knife-edge attitude. */
+  emitWingtipVapor(state: AircraftState): void {
+    const sinYaw = Math.sin(state.yaw);
+    const cosYaw = Math.cos(state.yaw);
+    const cp = Math.cos(state.pitch);
+    const fwd = { x: sinYaw * cp, y: cosYaw * cp, z: Math.sin(state.pitch) };
+    // Right vector in the horizontal plane, matching the sprite's bank axis.
+    const rx = cosYaw;
+    const ry = -sinYaw;
+    for (const side of [-1, 1]) {
+      const tip = {
+        x: state.position.x + rx * side * 20 - fwd.x * 6,
+        y: state.position.y + ry * side * 20 - fwd.y * 6,
+        z: state.position.z - fwd.z * 6,
+      };
+      this.spawn(
+        tip,
+        {
+          x: -fwd.x * 26 + rx * side * 10,
+          y: -fwd.y * 26 + ry * side * 10,
+          z: -fwd.z * 26 + 6,
+        },
+        0.3,
+        2.2,
+        side > 0 ? '#e2e8f0' : '#bae6fd'
+      );
+    }
+  }
+
   emitMuzzleFlash(position: Vector3, yaw: number, pitch: number): void {
     const cosPitch = Math.cos(pitch);
     const flash = {

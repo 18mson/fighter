@@ -9,7 +9,7 @@ export interface QueryHarnessParams {
   time?: number;
   freeze: boolean;
   quality?: QualityPreset;
-  pose?: 'low' | 'dive' | 'bank';
+  pose?: 'low' | 'dive' | 'bank' | 'knife';
   eject: boolean;
   et?: number;
 }
@@ -41,8 +41,10 @@ export function parseQueryHarness(
   const time = timeRaw !== null && !Number.isNaN(Number(timeRaw)) ? Number(timeRaw) : undefined;
   const quality: QualityPreset | undefined =
     qualityRaw === 'low' || qualityRaw === 'medium' || qualityRaw === 'high' ? qualityRaw : undefined;
-  const pose: 'low' | 'dive' | 'bank' | undefined =
-    poseRaw === 'low' || poseRaw === 'dive' || poseRaw === 'bank' ? poseRaw : undefined;
+  const pose: 'low' | 'dive' | 'bank' | 'knife' | undefined =
+    poseRaw === 'low' || poseRaw === 'dive' || poseRaw === 'bank' || poseRaw === 'knife'
+      ? poseRaw
+      : undefined;
   const et = etRaw !== null && !Number.isNaN(Number(etRaw)) ? Math.max(0, Number(etRaw)) : undefined;
 
   return { seed, cam, weather, time, freeze, quality, pose, eject, et };

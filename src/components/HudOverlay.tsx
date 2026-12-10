@@ -52,6 +52,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({ onAction }) => {
     cannonOverheated,
     incoming,
     evadeFeedback,
+    perfectHealAmount,
     evadeReady,
     pvp,
     hitMarker,
@@ -121,7 +122,13 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({ onAction }) => {
 
   let missileBanner: React.ReactNode = null;
   if (ejectionPhase === 'idle') {
-    if (evadeFeedback === 'evaded') {
+    if (evadeFeedback === 'perfect') {
+      missileBanner = (
+        <div className="absolute top-[24%] left-1/2 -translate-x-1/2 -translate-y-1/2 whitespace-nowrap font-bold tracking-widest px-3.5 py-1.5 bg-amber-950/90 border border-yellow-300 text-yellow-200 text-xs">
+          PERFECT EVADE!{perfectHealAmount ? ` +${Math.round(perfectHealAmount)} HP` : ''}
+        </div>
+      );
+    } else if (evadeFeedback === 'evaded') {
       missileBanner = (
         <div className="absolute top-[24%] left-1/2 -translate-x-1/2 -translate-y-1/2 whitespace-nowrap font-bold tracking-widest px-3.5 py-1.5 bg-emerald-950/90 border border-emerald-400 text-emerald-200 text-xs">
           MISSILE EVADED!

@@ -114,7 +114,16 @@ export class Game {
       getNetStatus: () => this.driver.netStatus(),
       getNetworkQuality: () => this.driver.getNetworkQuality?.() ?? null,
       debugEnabled: import.meta.env.DEV,
+      slowMoEnabled: settings.perfectEvadeSlowMo,
     });
+
+    // Sim-rate slow-mo is offline-only: online the host owns the tick rate, so
+    // the dilation envelope drives cosmetics there but never the loop scale.
+    this.loop.setTimeScaleProvider(() =>
+      this.driver.kind === 'offline' && settings.perfectEvadeSlowMo
+        ? this.presenter.getDilationScale()
+        : 1
+    );
 
     this.world.update(harness.time ?? 0, local.state.position);
     if (harness.time !== undefined) this.world.time = harness.time;
@@ -248,5 +257,8 @@ function applyHarnessPose(
   } else if (harness.pose === 'bank') {
     state.roll = 0.72;
     state.pitch = 0.08;
+  } else if (harness.pose === 'knife') {
+    state.roll = Math.PI / 2;
+    state.pitch = 0.04;
   }
 }

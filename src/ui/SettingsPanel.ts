@@ -7,6 +7,8 @@ export interface GameSettings {
   cloudCount: number;
   bestScore: number;
   quality: QualityPreset;
+  /** Slow-motion pulse on a perfect evade (offline only; online keeps cosmetics). */
+  perfectEvadeSlowMo: boolean;
 }
 
 const STORAGE_KEY = 'fighter_settings_v1';
@@ -17,6 +19,7 @@ const DEFAULT_SETTINGS: GameSettings = {
   cloudCount: 30,
   bestScore: 0,
   quality: 'medium',
+  perfectEvadeSlowMo: true,
 };
 
 export function loadSettings(): GameSettings {
@@ -42,6 +45,10 @@ export function loadSettings(): GameSettings {
         parsed.quality === 'low' || parsed.quality === 'medium' || parsed.quality === 'high'
           ? parsed.quality
           : DEFAULT_SETTINGS.quality,
+      perfectEvadeSlowMo:
+        typeof parsed.perfectEvadeSlowMo === 'boolean'
+          ? parsed.perfectEvadeSlowMo
+          : DEFAULT_SETTINGS.perfectEvadeSlowMo,
     };
   } catch {
     return { ...DEFAULT_SETTINGS };
