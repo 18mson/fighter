@@ -7,6 +7,7 @@ import { createNeutralIntent } from '../InputIntent';
 import { BOSS_INTRO_DURATION, BRIEFING_DURATION } from '../LevelDirector';
 import { Simulation } from '../Simulation';
 import { BossController } from './BossController';
+import type { EnemyAircraft } from '../../entities/EnemyManager';
 
 const FLAT = { getGroundHeightAt: () => 0 };
 const DT = 1 / 60;
@@ -271,6 +272,57 @@ describe('BossController & Boss levels (G7-G8)', () => {
     expect(sim.chooseBuff(p.id, offer!.cards[0].id)).toBe(true);
     expect(dir.level).toBe(8);
     expect(dir.phase).toBe('briefing');
+  });
+
+  it('Iron Man repulsor bolts spawn at the FK hand positions from solved aim joints', async () => {
+    const { armChain, bodyVecToWorld, SHOULDER_POS } = await import('../../entities/IronManKinematics');
+    const boss = new BossController();
+    boss.spawn('final', 400);
+    const missiles = new MissileSystem();
+    const projectiles = new ProjectileSystem();
+    const lasers = new LaserSystem();
+    const enemy: EnemyAircraft = {
+      id: 400,
+      position: { x: 0, y: 500, z: 160 },
+      yaw: 0,
+      pitch: 0,
+      roll: 0,
+      speed: 148,
+      turnRate: 1.15,
+      missileCooldown: 99,
+      respawnTimer: 0,
+      alive: true,
+      health: 1800,
+      isBoss: true,
+      bossId: 'final' as const,
+      bossPose: { aimTimer: 0, missilePodTimer: 0, phase: 1 },
+    };
+    boss.update(2.5, enemy, { x: 0, y: 0, z: 160 }, 1, missiles, projectiles, lasers, () => {}, []);
+
+    // Aim joints were solved for both arms.
+    expect(enemy.bossPose?.shPitchR).toBeDefined();
+    expect(enemy.bossPose?.shPitchL).toBeDefined();
+
+    const bolts = projectiles.getActiveProjectiles().filter((b) => b.ownerTeam < 0);
+    expect(bolts.length).toBeGreaterThanOrEqual(2);
+    for (const side of [-1, 1] as const) {
+      const shoulder = { x: side * SHOULDER_POS.x, f: SHOULDER_POS.f, z: SHOULDER_POS.z };
+      const joints =
+        side < 0
+          ? { pitch: enemy.bossPose!.shPitchL!, abduct: enemy.bossPose!.shAbductL!, elbow: enemy.bossPose!.elbowL! }
+          : { pitch: enemy.bossPose!.shPitchR!, abduct: enemy.bossPose!.shAbductR!, elbow: enemy.bossPose!.elbowR! };
+      const handBody = armChain(shoulder, side, joints.pitch, joints.abduct, joints.elbow).hand;
+      const handWorld = bodyVecToWorld(handBody, enemy.yaw, enemy.pitch, enemy.roll);
+      const expected = {
+        x: enemy.position.x + handWorld.x,
+        y: enemy.position.y + handWorld.y,
+        z: enemy.position.z + handWorld.z,
+      };
+      const nearest = Math.min(
+        ...bolts.map((b) => Math.hypot(b.position.x - expected.x, b.position.y - expected.y, b.position.z - expected.z))
+      );
+      expect(nearest).toBeLessThan(1);
+    }
   });
 
   it('Iron Man updates bossPose aimTimer on dual-palm repulsor and missilePodTimer on back pod launch', () => {

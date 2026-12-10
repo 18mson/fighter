@@ -1,6 +1,7 @@
 import type { CameraMode } from '../types';
 import type { WeatherMode } from '../world/Ocean';
 import type { QualityPreset } from './GameConfig';
+import type { BossId } from '../sim/boss/BossDefs';
 
 export interface QueryHarnessParams {
   seed?: number;
@@ -12,6 +13,8 @@ export interface QueryHarnessParams {
   pose?: 'low' | 'dive' | 'bank' | 'knife';
   eject: boolean;
   et?: number;
+  /** Stage a boss entrance for visual QA (?boss=final). */
+  boss?: BossId;
 }
 
 export function parseQueryHarness(
@@ -46,6 +49,11 @@ export function parseQueryHarness(
       ? poseRaw
       : undefined;
   const et = etRaw !== null && !Number.isNaN(Number(etRaw)) ? Math.max(0, Number(etRaw)) : undefined;
+  const bossRaw = params.get('boss');
+  const boss: BossId | undefined =
+    bossRaw === 'bulwark' || bossRaw === 'carrier' || bossRaw === 'specter' || bossRaw === 'final'
+      ? bossRaw
+      : undefined;
 
-  return { seed, cam, weather, time, freeze, quality, pose, eject, et };
+  return { seed, cam, weather, time, freeze, quality, pose, eject, et, boss };
 }

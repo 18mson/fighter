@@ -139,6 +139,12 @@ export interface EnemyAircraft {
     unibeamTimer?: number;
     firePulseSeq?: number;
     volleySeq?: number;
+    shPitchL?: number;
+    shAbductL?: number;
+    elbowL?: number;
+    shPitchR?: number;
+    shAbductR?: number;
+    elbowR?: number;
   };
 }
 

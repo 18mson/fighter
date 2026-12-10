@@ -158,7 +158,7 @@ export class EnemyView {
         const pose: IronManPose = entering
           ? e.entranceT! < 0.55
             ? 'hero_descent'
-            : 'boost_chase'
+            : 'aim_dual'
           : (bp?.unibeamTimer ?? 0) > 0
             ? 'unibeam_charge'
             : (bp?.missilePodTimer ?? 0) > 0
@@ -178,7 +178,17 @@ export class EnemyView {
           this.ironManRig.fireVolley();
         }
         const armor = Math.min(2, Math.max(0, (bp?.phase ?? 1) - 1)) as 0 | 1 | 2;
-        this.ironManRig.update(dt, { aimPitch: bp?.aimPitch ?? 0, armor });
+        this.ironManRig.update(dt, {
+          aimPitch: bp?.aimPitch ?? 0,
+          armor,
+          joints:
+            bp?.shPitchL !== undefined && bp?.shPitchR !== undefined
+              ? {
+                  left: { pitch: bp.shPitchL, abduct: bp.shAbductL ?? 0, elbow: bp.elbowL ?? 0 },
+                  right: { pitch: bp.shPitchR, abduct: bp.shAbductR ?? 0, elbow: bp.elbowR ?? 0 },
+                }
+              : undefined,
+        });
       }
       const renderer = isCarrier
         ? this.getCarrierRenderer()

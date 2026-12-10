@@ -20,6 +20,8 @@ export interface SpriteStackRenderParams {
   /** Rotate/offset the model in local voxel units before aircraft rotation (e.g. hinged canopy, seated pilot offset). */
   part?: {
     pitch: number;
+    /** Rotation about Z (in the X-F plane) applied before pitch; 0 = unchanged legacy behavior. */
+    yaw?: number;
     hingeF: number;
     hingeZ: number;
     slideF: number;
@@ -296,10 +298,21 @@ export class SpriteStackRenderer {
       let X = this.vx[i];
       let F = this.vf[i];
       let Z = this.vz[i];
-      const NX = this.nx[i];
+      let NX = this.nx[i];
       let NF = this.nf[i];
       let NZ = this.nz[i];
       if (part) {
+        if (part.yaw) {
+          const cyaw = Math.cos(part.yaw);
+          const syaw = Math.sin(part.yaw);
+          const df0 = F - part.hingeF;
+          const rx = X * cyaw - df0 * syaw;
+          F = part.hingeF + X * syaw + df0 * cyaw;
+          X = rx;
+          const nnx = NX * cyaw - NF * syaw;
+          NF = NX * syaw + NF * cyaw;
+          NX = nnx;
+        }
         if (part.pitch !== 0 || part.slideF !== 0) {
           const dF = F - part.hingeF;
           const dZ = Z - part.hingeZ;

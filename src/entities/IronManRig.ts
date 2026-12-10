@@ -1,20 +1,26 @@
 import { SpriteStackRenderer, spriteElevation, type SpriteStackRenderParams } from '../engine/SpriteStack';
+import { clamp, wrapAngle } from '../utils/MathUtils';
 import {
-  IM_JOINTS,
-  createIronManArmAtlas,
   createIronManBodyAtlas,
   createIronManFlameAtlas,
+  createIronManForearmAtlas,
   createIronManGlowAtlas,
   createIronManMissileAtlas,
   createIronManPackAtlas,
+  createIronManShinAtlas,
+  createIronManThighAtlas,
+  createIronManUpperArmAtlas,
+  IM_JOINTS,
 } from '../sprites/IronManSprite';
-import { clamp } from '../utils/MathUtils';
-
-/**
- * Pose + animation layer for the final boss voxel model.
- * The whole body is oriented like the jet (yaw/pitch/roll). The rig only animates the parts:
- * arms (aim / swept back / T-pose), hand + boot thrusters, backpack pods and micro-missile volley, chest charge.
- */
+import {
+  armChain,
+  legChain,
+  SHOULDER_POS,
+  HIP_POS,
+  type ArmJointAngles,
+  type LegJointAngles,
+  type LimbVec,
+} from './IronManKinematics';
 
 export type IronManPose =
   | 'hover'
@@ -30,29 +36,96 @@ export type IronManPose =
 
 interface PoseTarget {
   bodyPitch: number;
-  armL: 'aim' | 'back' | 'out' | 'fwd';
-  armR: 'aim' | 'back' | 'out' | 'fwd';
+  shL: ArmJointAngles;
+  shR: ArmJointAngles;
+  hipL: LegJointAngles;
+  hipR: LegJointAngles;
   handThrustL: number;
   handThrustR: number;
-  footThrust: number;
+  footThrustL: number;
+  footThrustR: number;
   podOpen: number;
   chestGlow: number;
 }
 
 const BACK = Math.PI - 0.1;
+const armBack: ArmJointAngles = { pitch: BACK, abduct: 0.08, elbow: 0.12 };
+const armBackBoost: ArmJointAngles = { pitch: BACK, abduct: 0.05, elbow: 0.08 };
+const legsStraight: LegJointAngles = { hipPitch: 0, hipAbduct: 0.03, knee: 0.04 };
+const legsBoost: LegJointAngles = { hipPitch: 0, hipAbduct: 0.02, knee: 0.02 };
+const armAimFallback: ArmJointAngles = { pitch: 0.1, abduct: 0.3, elbow: 0.15 };
 
 const POSES: Record<IronManPose, PoseTarget> = {
-  hover: { bodyPitch: 1.25, armL: 'back', armR: 'back', handThrustL: 0.5, handThrustR: 0.5, footThrust: 0.5, podOpen: 0, chestGlow: 0.15 },
-  cruise: { bodyPitch: 0, armL: 'back', armR: 'back', handThrustL: 0.3, handThrustR: 0.3, footThrust: 0.5, podOpen: 0, chestGlow: 0.1 },
-  boost_chase: { bodyPitch: -0.06, armL: 'back', armR: 'back', handThrustL: 1, handThrustR: 1, footThrust: 1, podOpen: 0, chestGlow: 0.2 },
-  aim: { bodyPitch: 0.12, armL: 'back', armR: 'aim', handThrustL: 0.6, handThrustR: 0, footThrust: 0.7, podOpen: 0, chestGlow: 0.25 },
-  repulsor_fire: { bodyPitch: 0.12, armL: 'back', armR: 'aim', handThrustL: 0.6, handThrustR: 0, footThrust: 0.7, podOpen: 0, chestGlow: 0.25 },
-  aim_dual: { bodyPitch: 0.1, armL: 'aim', armR: 'aim', handThrustL: 0, handThrustR: 0, footThrust: 1, podOpen: 0, chestGlow: 0.35 },
-  missile_volley: { bodyPitch: 0.05, armL: 'back', armR: 'back', handThrustL: 0.35, handThrustR: 0.35, footThrust: 0.7, podOpen: 1, chestGlow: 0.2 },
-  unibeam_charge: { bodyPitch: 1.0, armL: 'out', armR: 'out', handThrustL: 0, handThrustR: 0, footThrust: 0.6, podOpen: 0, chestGlow: 1 },
-  ram_dash: { bodyPitch: -0.04, armL: 'fwd', armR: 'fwd', handThrustL: 0, handThrustR: 0, footThrust: 1, podOpen: 0, chestGlow: 0.3 },
-  // Upright superhero descent from the sky, used for the boss entrance.
-  hero_descent: { bodyPitch: 1.35, armL: 'out', armR: 'out', handThrustL: 0.45, handThrustR: 0.45, footThrust: 1, podOpen: 0, chestGlow: 0.5 },
+  hover: {
+    bodyPitch: 1.25,
+    shL: { pitch: 3.0, abduct: 0.3, elbow: 0.4 },
+    shR: { pitch: 3.0, abduct: 0.3, elbow: 0.4 },
+    hipL: { hipPitch: 0.35, hipAbduct: 0.15, knee: 0.5 },
+    hipR: { hipPitch: 0.35, hipAbduct: 0.15, knee: 0.5 },
+    handThrustL: 0.5, handThrustR: 0.5, footThrustL: 0.6, footThrustR: 0.6, podOpen: 0, chestGlow: 0.15,
+  },
+  cruise: {
+    bodyPitch: 0,
+    shL: armBack, shR: armBack,
+    hipL: legsStraight, hipR: legsStraight,
+    handThrustL: 0.3, handThrustR: 0.3, footThrustL: 0.5, footThrustR: 0.5, podOpen: 0, chestGlow: 0.1,
+  },
+  boost_chase: {
+    bodyPitch: -0.06,
+    shL: armBackBoost, shR: armBackBoost,
+    hipL: legsBoost, hipR: legsBoost,
+    handThrustL: 1, handThrustR: 1, footThrustL: 1, footThrustR: 1, podOpen: 0, chestGlow: 0.2,
+  },
+  aim: {
+    bodyPitch: 0.12,
+    shL: armBack, shR: armAimFallback,
+    hipL: legsStraight, hipR: legsStraight,
+    handThrustL: 0.6, handThrustR: 0, footThrustL: 0.7, footThrustR: 0.7, podOpen: 0, chestGlow: 0.25,
+  },
+  repulsor_fire: {
+    bodyPitch: 0.12,
+    shL: armBack, shR: armAimFallback,
+    hipL: legsStraight, hipR: legsStraight,
+    handThrustL: 0.6, handThrustR: 0, footThrustL: 0.7, footThrustR: 0.7, podOpen: 0, chestGlow: 0.25,
+  },
+  aim_dual: {
+    bodyPitch: 0.1,
+    shL: armAimFallback, shR: armAimFallback,
+    hipL: legsStraight, hipR: legsStraight,
+    handThrustL: 0, handThrustR: 0, footThrustL: 1, footThrustR: 1, podOpen: 0, chestGlow: 0.35,
+  },
+  missile_volley: {
+    bodyPitch: 0.05,
+    shL: armBack, shR: armBack,
+    hipL: legsStraight, hipR: legsStraight,
+    handThrustL: 0.35, handThrustR: 0.35, footThrustL: 0.7, footThrustR: 0.7, podOpen: 1, chestGlow: 0.2,
+  },
+  unibeam_charge: {
+    bodyPitch: 1.0,
+    shL: { pitch: 0, abduct: 1.5, elbow: 0.1 },
+    shR: { pitch: 0, abduct: 1.5, elbow: 0.1 },
+    hipL: { hipPitch: 0.3, hipAbduct: 0.12, knee: 0.3 },
+    hipR: { hipPitch: 0.3, hipAbduct: 0.12, knee: 0.3 },
+    handThrustL: 0, handThrustR: 0, footThrustL: 0.6, footThrustR: 0.6, podOpen: 0, chestGlow: 1,
+  },
+  ram_dash: {
+    bodyPitch: -0.04,
+    shL: { pitch: 0, abduct: 0.12, elbow: 0.05 },
+    shR: { pitch: 0, abduct: 0.12, elbow: 0.05 },
+    hipL: { hipPitch: -0.08, hipAbduct: 0.02, knee: 0.02 },
+    hipR: { hipPitch: -0.08, hipAbduct: 0.02, knee: 0.02 },
+    handThrustL: 0, handThrustR: 0, footThrustL: 1, footThrustR: 1, podOpen: 0, chestGlow: 0.3,
+  },
+  // Relaxed free-fall descent: arms hang bent at the sides, legs dangle with
+  // one knee bent, one boot firing — deliberately asymmetric, not a statue.
+  hero_descent: {
+    bodyPitch: 1.35,
+    shL: { pitch: 3.38, abduct: 0.62, elbow: 0.55 },
+    shR: { pitch: 3.48, abduct: 0.48, elbow: 0.35 },
+    hipL: { hipPitch: 0.18, hipAbduct: 0.16, knee: 0.38 },
+    hipR: { hipPitch: 0.05, hipAbduct: 0.1, knee: 0.1 },
+    handThrustL: 0.25, handThrustR: 0.55, footThrustL: 0.35, footThrustR: 0.85, podOpen: 0, chestGlow: 0.5,
+  },
 };
 
 export interface IronManDrawParams {
@@ -73,6 +146,8 @@ export interface IronManUpdateInput {
   /** Elevation of the target above the body's forward axis, radians (positive = above). */
   aimPitch: number;
   armor: 0 | 1 | 2;
+  /** Solved aim joints from the simulation; override pose-table arms when present. */
+  joints?: { left?: ArmJointAngles; right?: ArmJointAngles };
 }
 
 interface Part {
@@ -83,16 +158,22 @@ interface Part {
 const FLAME_LEVELS = [0, 8, 11, 16, 22] as const;
 const MISSILE_LIFE = 0.7;
 
+function lerpAngle(current: number, target: number, k: number): number {
+  return current + wrapAngle(target - current) * k;
+}
+
 export class IronManRig {
   private pose: IronManPose = 'cruise';
+  private clock = 0;
   private bodyPitch = 0;
-  private armPitchL = BACK;
-  private armPitchR = BACK;
-  private armVarL: 'fwd' | 'out' = 'fwd';
-  private armVarR: 'fwd' | 'out' = 'fwd';
+  private shL: ArmJointAngles = { ...armBack };
+  private shR: ArmJointAngles = { ...armBack };
+  private hipL: LegJointAngles = { ...legsStraight };
+  private hipR: LegJointAngles = { ...legsStraight };
   private handL = 0.3;
   private handR = 0.3;
-  private foot = 0.5;
+  private footL = 0.5;
+  private footR = 0.5;
   private pods = 0;
   private chest = 0.1;
   private kick = 0;
@@ -104,21 +185,21 @@ export class IronManRig {
   setPose(p: IronManPose): void { this.pose = p; }
   getPose(): IronManPose { return this.pose; }
 
-  /** One repulsor shot: recoil + muzzle flash. */
-  pulseFire(): void { this.kick = 1; }
+  /** Current joint angles for one arm (including recoil), as used by render(). */
+  private armAngles(side: -1 | 1): ArmJointAngles {
+    const base = side < 0 ? this.shL : this.shR;
+    const recoil =
+      (this.pose === 'repulsor_fire' || this.pose === 'aim_dual') && this.kick > 0
+        ? this.kick * 0.16
+        : 0;
+    return recoil === 0 ? base : { ...base, pitch: base.pitch + recoil };
+  }
 
-  /** Start a staggered micro-missile volley from the 6 back tubes (call while in the missile_volley pose). */
-  fireVolley(): void { for (let i = 0; i < 6; i++) this.volley[i] = -i * 0.06; }
-
-  /** Muzzle position of a hand in body-frame voxel units (use to spawn repulsor shots). */
+  /** Muzzle position of a hand in body-frame voxel units (FK from current joints). */
   muzzle(side: -1 | 1): { x: number; f: number; z: number } {
-    const p = side < 0 ? this.armPitchL : this.armPitchR;
-    const len = IM_JOINTS.armLength + 0.6;
-    return {
-      x: side * (IM_JOINTS.shoulderX + IM_JOINTS.armSplay * len),
-      f: IM_JOINTS.shoulderF + len * Math.cos(p),
-      z: IM_JOINTS.shoulderZ + len * Math.sin(p),
-    };
+    const a = this.armAngles(side);
+    const shoulder: LimbVec = { x: side * SHOULDER_POS.x, f: SHOULDER_POS.f, z: SHOULDER_POS.z };
+    return armChain(shoulder, side, a.pitch, a.abduct, a.elbow).hand;
   }
 
   /** Back-tube launch points in body-frame voxel units (use to spawn real homing missiles). */
@@ -126,36 +207,96 @@ export class IronManRig {
     return IM_JOINTS.tubes.map((t) => ({ x: t.x, f: t.f, z: IM_JOINTS.packTopZ }));
   }
 
+  /** One repulsor shot: recoil + muzzle flash. */
+  pulseFire(): void { this.kick = 1; }
+
+  /** Start a staggered micro-missile volley from the 6 back tubes (call while in the missile_volley pose). */
+  fireVolley(): void { for (let i = 0; i < 6; i++) this.volley[i] = -i * 0.06; }
+
   update(dt: number, input: IronManUpdateInput): void {
     const t = POSES[this.pose];
     const k = (rate: number): number => 1 - Math.exp(-rate * dt);
+    this.clock += dt;
     this.armor = input.armor;
     this.aimPitch = clamp(input.aimPitch, -1.1, 1.1);
     this.kick = Math.max(0, this.kick - dt * 6);
 
-    this.bodyPitch += (t.bodyPitch - this.bodyPitch) * k(4);
-    this.armPitchL += (this.armTarget(t.armL) - this.armPitchL) * k(9);
-    this.armPitchR += (this.armTarget(t.armR) - this.armPitchR) * k(9);
-    this.armVarL = t.armL === 'out' ? 'out' : 'fwd';
-    this.armVarR = t.armR === 'out' ? 'out' : 'fwd';
+    // Targets start from the pose table; descent adds a gentle procedural sway.
+    const sway = this.pose === 'hero_descent';
+    const sin1 = Math.sin(this.clock * 1.7);
+    const sin2 = Math.sin(this.clock * 1.3 + 1.7);
+    const sin3 = Math.sin(this.clock * 0.9 + 0.6);
+    const targetBodyPitch = t.bodyPitch + (sway ? sin3 * 0.03 : 0);
+    const targetShL: ArmJointAngles = {
+      pitch: t.shL.pitch + (sway ? sin1 * 0.05 : 0),
+      abduct: t.shL.abduct + (sway ? sin2 * 0.04 : 0),
+      elbow: t.shL.elbow + (sway ? sin2 * 0.06 : 0),
+    };
+    const targetShR: ArmJointAngles = {
+      pitch: t.shR.pitch + (sway ? Math.sin(this.clock * 1.7 + 2.1) * 0.05 : 0),
+      abduct: t.shR.abduct + (sway ? Math.sin(this.clock * 1.3 + 0.4) * 0.04 : 0),
+      elbow: t.shR.elbow + (sway ? Math.sin(this.clock * 1.3 + 0.4) * 0.06 : 0),
+    };
+    const targetHipL: LegJointAngles = {
+      hipPitch: t.hipL.hipPitch + (sway ? sin3 * 0.04 : 0),
+      hipAbduct: t.hipL.hipAbduct,
+      knee: t.hipL.knee + (sway ? Math.abs(sin1) * 0.05 : 0),
+    };
+    const targetHipR: LegJointAngles = {
+      hipPitch: t.hipR.hipPitch + (sway ? Math.sin(this.clock * 0.9 + 2.4) * 0.04 : 0),
+      hipAbduct: t.hipR.hipAbduct,
+      knee: t.hipR.knee + (sway ? Math.abs(Math.sin(this.clock * 1.7 + 1.2)) * 0.05 : 0),
+    };
+
+    // Simulation-solved aim joints override the pose table for aiming arms.
+    let armRate = 8;
+    if (input.joints) {
+      if ((this.pose === 'aim' || this.pose === 'repulsor_fire') && input.joints.right) {
+        Object.assign(targetShR, input.joints.right);
+        armRate = 12;
+      } else if (this.pose === 'aim_dual') {
+        if (input.joints.left) Object.assign(targetShL, input.joints.left);
+        if (input.joints.right) Object.assign(targetShR, input.joints.right);
+        armRate = 12;
+      }
+    } else if (this.pose === 'aim' || this.pose === 'repulsor_fire') {
+      targetShR.pitch = this.aimPitch;
+    } else if (this.pose === 'aim_dual') {
+      targetShL.pitch = this.aimPitch;
+      targetShR.pitch = this.aimPitch;
+    }
+
+    this.bodyPitch += (targetBodyPitch - this.bodyPitch) * k(4);
+    this.shL = {
+      pitch: lerpAngle(this.shL.pitch, targetShL.pitch, k(armRate)),
+      abduct: this.shL.abduct + (targetShL.abduct - this.shL.abduct) * k(armRate),
+      elbow: this.shL.elbow + (targetShL.elbow - this.shL.elbow) * k(armRate),
+    };
+    this.shR = {
+      pitch: lerpAngle(this.shR.pitch, targetShR.pitch, k(armRate)),
+      abduct: this.shR.abduct + (targetShR.abduct - this.shR.abduct) * k(armRate),
+      elbow: this.shR.elbow + (targetShR.elbow - this.shR.elbow) * k(armRate),
+    };
+    this.hipL = {
+      hipPitch: lerpAngle(this.hipL.hipPitch, targetHipL.hipPitch, k(7)),
+      hipAbduct: this.hipL.hipAbduct + (targetHipL.hipAbduct - this.hipL.hipAbduct) * k(7),
+      knee: this.hipL.knee + (targetHipL.knee - this.hipL.knee) * k(7),
+    };
+    this.hipR = {
+      hipPitch: lerpAngle(this.hipR.hipPitch, targetHipR.hipPitch, k(7)),
+      hipAbduct: this.hipR.hipAbduct + (targetHipR.hipAbduct - this.hipR.hipAbduct) * k(7),
+      knee: this.hipR.knee + (targetHipR.knee - this.hipR.knee) * k(7),
+    };
     this.handL += (t.handThrustL - this.handL) * k(8);
     this.handR += (t.handThrustR - this.handR) * k(8);
-    this.foot += (t.footThrust - this.foot) * k(6);
+    this.footL += (t.footThrustL - this.footL) * k(6);
+    this.footR += (t.footThrustR - this.footR) * k(6);
     this.pods += (t.podOpen - this.pods) * k(10);
     this.chest += (t.chestGlow - this.chest) * k(5);
     for (let i = 0; i < 6; i++) if (this.volley[i] > -1) {
       this.volley[i] += dt;
       if (this.volley[i] > MISSILE_LIFE) this.volley[i] = -1;
     }
-    // aim arms follow the target while firing
-    if (t.armL === 'aim') this.armPitchL += (this.aimPitch - this.armPitchL) * k(14);
-    if (t.armR === 'aim') this.armPitchR += (this.aimPitch - this.armPitchR) * k(14);
-  }
-
-  private armTarget(a: PoseTarget['armL']): number {
-    if (a === 'back') return BACK;
-    if (a === 'aim') return this.aimPitch;
-    return 0; // 'fwd' and 'out'
   }
 
   private renderer(key: string, make: () => { canvas: HTMLCanvasElement; stack: ConstructorParameters<typeof SpriteStackRenderer>[1] }): SpriteStackRenderer {
@@ -197,57 +338,95 @@ export class IronManRig {
     const add = (X: number, F: number, Z: number, draw: () => void): void => {
       parts.push({ depth: IronManRig.depthOf(p, bodyPitch, X, F, Z), draw });
     };
-    const J = IM_JOINTS;
     const frameIdx = Math.floor(p.timeSec * 24) % 3;
     const lvl = (v: number): number => FLAME_LEVELS[Math.round(clamp(v, 0, 1) * (FLAME_LEVELS.length - 1))];
 
-    // body + backpack
+    // body + backpack (legs are articulated segments below)
     const body = this.renderer(`body${this.armor}`, () => createIronManBodyAtlas(this.armor));
     add(0, 0, 0, () => body.render(ctx, base()));
     const podKey = this.pods < 0.2 ? 0 : this.pods < 0.75 ? 1 : 2;
     const pack = this.renderer(`pack${podKey}`, () => createIronManPackAtlas(podKey as 0 | 1 | 2));
     add(0, 3, 5, () => pack.render(ctx, base()));
 
-    // arms + hand thrusters + muzzle flash
+    const upperArm = this.renderer('upperarm', () => createIronManUpperArmAtlas(1));
+    const forearm = this.renderer('forearm', () => createIronManForearmAtlas(1));
+    const thigh = this.renderer(`thigh${this.armor}`, () => createIronManThighAtlas(this.armor));
+    const shin = this.renderer(`shin${this.armor}`, () => createIronManShinAtlas(this.armor));
+
+    // arms: upper segment from the shoulder, forearm from the elbow (FK positions)
     for (const side of [-1, 1] as const) {
-      const pitch = (side < 0 ? this.armPitchL : this.armPitchR) + (this.pose === 'repulsor_fire' || this.pose === 'aim_dual' ? this.kick * 0.16 : 0);
-      const variant = side < 0 ? this.armVarL : this.armVarR;
-      const thrust = side < 0 ? this.handL : this.handR;
-      const arm = this.renderer(`arm${variant}${side}`, () => createIronManArmAtlas(variant, side));
-      const sx = side * J.shoulderX;
-      const mid = J.armLength * 0.5;
-      add(sx + (variant === 'out' ? side * mid : 0), J.shoulderF + (variant === 'fwd' ? mid * Math.cos(pitch) : 0), variant === 'fwd' ? mid * Math.sin(pitch) : 0, () =>
-        arm.render(ctx, {
+      const a = this.armAngles(side);
+      const shoulder: LimbVec = { x: side * SHOULDER_POS.x, f: SHOULDER_POS.f, z: SHOULDER_POS.z };
+      const { elbow, hand } = armChain(shoulder, side, a.pitch, a.abduct, a.elbow);
+      const yaw = -side * a.abduct;
+      add(shoulder.x, shoulder.f, shoulder.z, () =>
+        upperArm.render(ctx, {
           ...base(),
-          part: { pitch: variant === 'fwd' ? pitch : 0, hingeF: 0, hingeZ: 0, slideF: variant === 'fwd' ? -this.kick * 0.9 * (this.pose === 'repulsor_fire' ? 1 : 0) : 0, offset: { x: sx, f: J.shoulderF, z: J.shoulderZ } },
+          part: { pitch: a.pitch, yaw, hingeF: 0, hingeZ: 0, slideF: 0, offset: { x: shoulder.x, f: shoulder.f, z: shoulder.z } },
         })
       );
-      if (variant === 'fwd' && thrust > 0.08) {
+      add(elbow.x, elbow.f, elbow.z, () =>
+        forearm.render(ctx, {
+          ...base(),
+          part: {
+            pitch: a.pitch + a.elbow, yaw, hingeF: 0, hingeZ: 0,
+            slideF: 0,
+            offset: { x: elbow.x, f: elbow.f, z: elbow.z },
+          },
+        })
+      );
+      const thrust = side < 0 ? this.handL : this.handR;
+      if (thrust > 0.08) {
         const L = lvl(thrust);
         const flame = this.renderer(`hf${L}${frameIdx}`, () => createIronManFlameAtlas(L, 2.4, frameIdx));
-        const tip = J.armLength + 0.4;
-        add(sx + side * J.armSplay * tip, J.shoulderF + tip * Math.cos(pitch), tip * Math.sin(pitch), () =>
+        add(hand.x, hand.f, hand.z, () =>
           flame.render(ctx, {
             ...base(),
-            part: { pitch, hingeF: -tip, hingeZ: 0, slideF: 0, offset: { x: sx + side * J.armSplay * tip, f: J.shoulderF + tip, z: J.shoulderZ } },
+            part: { pitch: a.pitch + a.elbow, yaw, hingeF: 0, hingeZ: 0, slideF: 0, offset: { x: hand.x, f: hand.f, z: hand.z } },
           })
         );
       }
       const firing = this.pose === 'repulsor_fire' || this.pose === 'aim_dual';
-      if (variant === 'fwd' && firing && this.kick > 0.25) {
-        const m = this.muzzle(side);
+      if (firing && this.kick > 0.25) {
         const glow = this.renderer('glow4', () => createIronManGlowAtlas(4));
-        add(m.x, m.f, m.z, () => glow.render(ctx, { ...base(), part: { pitch: 0, hingeF: 0, hingeZ: 0, slideF: 0, offset: { x: m.x, f: m.f + 2, z: m.z } } }));
+        add(hand.x, hand.f, hand.z, () =>
+          glow.render(ctx, {
+            ...base(),
+            part: { pitch: 0, yaw: 0, hingeF: 0, hingeZ: 0, slideF: 0, offset: { x: hand.x, f: hand.f + 2, z: hand.z } },
+          })
+        );
       }
     }
 
-    // boot thrusters (point straight back along -F)
-    if (this.foot > 0.08) {
-      const L = lvl(this.foot);
-      const flame = this.renderer(`ff${L}${frameIdx}`, () => createIronManFlameAtlas(L + 2, 2.8, frameIdx));
-      for (const side of [-1, 1] as const) {
-        add(side * J.footX, J.footF - L * 0.5, J.footZ, () =>
-          flame.render(ctx, { ...base(), part: { pitch: Math.PI, hingeF: 0, hingeZ: 0, slideF: 0, offset: { x: side * J.footX, f: J.footF, z: J.footZ } } })
+    // legs: thigh from the hip, shin from the knee, boot flame along the shin
+    for (const side of [-1, 1] as const) {
+      const leg = side < 0 ? this.hipL : this.hipR;
+      const hip: LimbVec = { x: side * HIP_POS.x, f: HIP_POS.f, z: HIP_POS.z };
+      const { knee, foot } = legChain(hip, side, leg.hipPitch, leg.hipAbduct, leg.knee);
+      const thighPitch = Math.PI + leg.hipPitch;
+      const shinPitch = thighPitch - leg.knee;
+      const yaw = -side * leg.hipAbduct;
+      add(hip.x, hip.f, hip.z, () =>
+        thigh.render(ctx, {
+          ...base(),
+          part: { pitch: thighPitch, yaw, hingeF: 0, hingeZ: 0, slideF: 0, offset: { x: hip.x, f: hip.f, z: hip.z } },
+        })
+      );
+      add(knee.x, knee.f, knee.z, () =>
+        shin.render(ctx, {
+          ...base(),
+          part: { pitch: shinPitch, yaw, hingeF: 0, hingeZ: 0, slideF: 0, offset: { x: knee.x, f: knee.f, z: knee.z } },
+        })
+      );
+      const footThrust = side < 0 ? this.footL : this.footR;
+      if (footThrust > 0.08) {
+        const L = lvl(footThrust);
+        const flame = this.renderer(`ff${L}${frameIdx}`, () => createIronManFlameAtlas(L, 2.2, frameIdx));
+        add(foot.x, foot.f, foot.z, () =>
+          flame.render(ctx, {
+            ...base(),
+            part: { pitch: shinPitch, yaw, hingeF: 0, hingeZ: 0, slideF: 0, offset: { x: foot.x, f: foot.f, z: foot.z } },
+          })
         );
       }
     }
@@ -256,7 +435,12 @@ export class IronManRig {
     if (this.chest > 0.45) {
       const r = this.chest > 0.85 ? 3.5 : this.chest > 0.65 ? 2.6 : 1.8;
       const glow = this.renderer(`glow${r}`, () => createIronManGlowAtlas(r));
-      add(0, J.reactorF, J.reactorZ - 1.5, () => glow.render(ctx, { ...base(), part: { pitch: 0, hingeF: 0, hingeZ: 0, slideF: 0, offset: { x: 0, f: J.reactorF, z: J.reactorZ - 2 } } }));
+      add(0, IM_JOINTS.reactorF, IM_JOINTS.reactorZ - 1.5, () =>
+        glow.render(ctx, {
+          ...base(),
+          part: { pitch: 0, yaw: 0, hingeF: 0, hingeZ: 0, slideF: 0, offset: { x: 0, f: IM_JOINTS.reactorF, z: IM_JOINTS.reactorZ - 2 } },
+        })
+      );
     }
 
     // micro-missile volley leaving the back tubes
@@ -264,13 +448,18 @@ export class IronManRig {
     for (let i = 0; i < 6; i++) {
       const t = this.volley[i];
       if (t < 0) continue;
-      const tube = J.tubes[i];
+      const tube = IM_JOINTS.tubes[i];
       const sx = tube.x < 0 ? -1 : 1;
       const px = tube.x + sx * t * 9;
       const pf = tube.f - t * 14;
-      const pz = J.packTopZ + 1 + t * 24;
+      const pz = IM_JOINTS.packTopZ + 1 + t * 24;
       const pitch = Math.atan2(24, -14);
-      add(px, pf, pz, () => missile.render(ctx, { ...base(), part: { pitch, hingeF: 0, hingeZ: 0, slideF: 0, offset: { x: px, f: pf, z: pz } } }));
+      add(px, pf, pz, () =>
+        missile.render(ctx, {
+          ...base(),
+          part: { pitch, yaw: 0, hingeF: 0, hingeZ: 0, slideF: 0, offset: { x: px, f: pf, z: pz } },
+        })
+      );
     }
 
     parts.sort((a, b) => b.depth - a.depth);

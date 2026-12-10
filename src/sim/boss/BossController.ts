@@ -7,6 +7,14 @@ import { NO_ID, type EntityId, type PlayerId } from '../ids';
 import type { SimEvent } from '../SimEvents';
 import { BOSS_DEFS, type BossId } from './BossDefs';
 import { clamp, expLerp } from '../../utils/MathUtils';
+import {
+  armChain,
+  bodyVecToWorld,
+  SHOULDER_POS,
+  solveArmAim,
+  worldVecToBody,
+  type LimbVec,
+} from '../../entities/IronManKinematics';
 
 export interface BossState {
   id: BossId;
@@ -88,6 +96,60 @@ export class BossController {
     return { phaseChanged: false, phase: this.state.phase };
   }
 
+  /**
+   * Solves two-link arm aim joints for the final boss and returns the world
+   * hand positions from the same FK the renderer uses, so repulsor bolts
+   * spawn exactly where the hands visually point.
+   */
+  private solveAimJoints(
+    bossEnemy: EnemyAircraft,
+    targetPos: Vector3
+  ): { left: Vector3; right: Vector3 } {
+    const pose = (bossEnemy.bossPose ??= {
+      aimTimer: 0,
+      missilePodTimer: 0,
+      phase: this.state?.phase ?? 1,
+      aimPitch: 0,
+      unibeamTimer: 0,
+      firePulseSeq: 0,
+      volleySeq: 0,
+    });
+    const rel = {
+      x: targetPos.x - bossEnemy.position.x,
+      y: targetPos.y - bossEnemy.position.y,
+      z: targetPos.z - bossEnemy.position.z,
+    };
+    const targetBody = worldVecToBody(rel, bossEnemy.yaw, bossEnemy.pitch, bossEnemy.roll);
+    const hands = {} as { left: Vector3; right: Vector3 };
+    for (const side of [-1, 1] as const) {
+      const shoulder: LimbVec = {
+        x: side * SHOULDER_POS.x,
+        f: SHOULDER_POS.f,
+        z: SHOULDER_POS.z,
+      };
+      const joints = solveArmAim(shoulder, targetBody, side);
+      if (side < 0) {
+        pose.shPitchL = joints.pitch;
+        pose.shAbductL = joints.abduct;
+        pose.elbowL = joints.elbow;
+      } else {
+        pose.shPitchR = joints.pitch;
+        pose.shAbductR = joints.abduct;
+        pose.elbowR = joints.elbow;
+      }
+      const handBody = armChain(shoulder, side, joints.pitch, joints.abduct, joints.elbow).hand;
+      const handWorld = bodyVecToWorld(handBody, bossEnemy.yaw, bossEnemy.pitch, bossEnemy.roll);
+      const world: Vector3 = {
+        x: bossEnemy.position.x + handWorld.x,
+        y: bossEnemy.position.y + handWorld.y,
+        z: bossEnemy.position.z + handWorld.z,
+      };
+      if (side < 0) hands.left = world;
+      else hands.right = world;
+    }
+    return hands;
+  }
+
   update(
     dt: number,
     bossEnemy: EnemyAircraft,
@@ -134,17 +196,25 @@ export class BossController {
         z: from.z + (dest.z - from.z) * ease,
       };
       const movedH = Math.hypot(bossEnemy.position.x - prevX, bossEnemy.position.y - prevY);
-      bossEnemy.pitch = clamp(
+      const pathPitch = clamp(
         Math.atan2(bossEnemy.position.z - prevZ, Math.max(1, movedH)),
         -0.9,
         0.9
       );
+      // Iron Man descends upright: keep sim pitch neutral during the hero
+      // descent so the pose's own body pitch reads fully upright, then blend
+      // to the flight-path pitch as he tips into the chase.
+      bossEnemy.pitch =
+        st.id === 'final'
+          ? pathPitch * clamp((t - 0.45) / 0.25, 0, 1)
+          : pathPitch;
       bossEnemy.yaw = Math.atan2(
         targetPos.x - bossEnemy.position.x,
         targetPos.y - bossEnemy.position.y
       );
       bossEnemy.roll = expLerp(bossEnemy.roll, 0, 4, dt);
       bossEnemy.speed = dt > 0 ? clamp(movedH / dt, 0, 420) : def.speed;
+      if (st.id === 'final') this.solveAimJoints(bossEnemy, targetPos);
       if (t >= 1) bossEnemy.entranceT = undefined;
       return;
     }
@@ -233,32 +303,15 @@ export class BossController {
       const dz = targetPos.z - bossEnemy.position.z;
       pose.aimPitch = Math.atan2(dz, Math.max(1, Math.hypot(dx, dy))) - bossEnemy.pitch;
       bossEnemy.bossPose = pose;
+      const hands = this.solveAimJoints(bossEnemy, targetPos);
 
-      // Phase 1+: dual-palm repulsor lasers (arms aim forward)
+      // Phase 1+: dual-palm repulsor lasers from the actual hand positions
       if (canAttack && this.attackTimer <= 0) {
         this.attackTimer = st.phase >= 3 ? 1.5 : 2.2;
         pose.aimTimer = 0.65;
         pose.firePulseSeq = (pose.firePulseSeq ?? 0) + 1;
-        const rightX = Math.cos(bossEnemy.yaw);
-        const rightY = -Math.sin(bossEnemy.yaw);
-        projectiles.fireEnemyBolt(
-          {
-            x: bossEnemy.position.x - rightX * 14,
-            y: bossEnemy.position.y - rightY * 14,
-            z: bossEnemy.position.z + 2,
-          },
-          targetPos,
-          520
-        );
-        projectiles.fireEnemyBolt(
-          {
-            x: bossEnemy.position.x + rightX * 14,
-            y: bossEnemy.position.y + rightY * 14,
-            z: bossEnemy.position.z + 2,
-          },
-          targetPos,
-          520
-        );
+        projectiles.fireEnemyBolt(hands.left, targetPos, 520);
+        projectiles.fireEnemyBolt(hands.right, targetPos, 520);
       }
 
       // Back-mounted heat-seeking missile pods (all phases, faster in P2/P3)

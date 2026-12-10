@@ -20,6 +20,13 @@ export const IM_JOINTS = {
   shoulderZ: 0,
   armLength: 22,
   armSplay: 0.16, // outward lean baked into the arm atlas (x per unit f)
+  upperArmLength: 11,
+  forearmLength: 11.4,
+  hipX: 3.1,
+  hipF: -11,
+  hipZ: 0.2,
+  thighLength: 8.6,
+  shinLength: 10.4,
   footX: 3.05,
   footF: -30.2,
   footZ: 0.2,
@@ -167,15 +174,7 @@ export function createIronManBodyAtlas(armor: number): GeneratedSpriteAtlas {
   s.box(-5.6, 5.6, -9.6, -8.4, -4, 4, SILVER_D);
   // waist
   s.box(-4.4, 4.4, -8.4, -2.6, -3.4, 3.4, dm(DARK));
-  // legs: thigh, knee plate with light, shin + calf plate, boot, sole thruster
-  s.cylF(3.2, 0.4, 3.0, -19.4, -11, dm(DARK), true);
-  s.ell(3.2, -19.6, -1.6, 2.6, 2, 2.2, SILVER, true);
-  s.ell(3.2, -19.8, -3.4, 0.9, 0.9, 0.9, GLOW_B, true);
-  s.cylF(3.0, 0.2, 2.6, -26.4, -20.4, (X, F, Z) => (Z > 1 ? SILVER_D : damaged(armor, DARK, X, F, Z)), true);
-  s.cylF(3.0, 0.2, 3.0, -30, -26.4, DARK_D, true);
-  s.box(1, 5, -30, -27.2, -3.4, -1.2, SILVER_D, false);
-  s.box(-5, -1, -30, -27.2, -3.4, -1.2, SILVER_D, false);
-  s.cylF(3.0, 0.2, 1.6, -30.4, -29, GLOW_B, true);
+  // Legs are separate articulated segments now (see thigh/shin atlases below).
   // chest: dark shell, silver breastplate on the belly side
   s.ell(0, 4, 0, 9, 7.8, 5.3, (X, F, Z) => {
     if (Z < -3.6 && Math.abs(X) < 6.8 && F < 9.2 && F > -1.5) return damaged(armor, SILVER_D, X, F, Z);
@@ -258,6 +257,49 @@ export function createIronManArmAtlas(variant: 'fwd' | 'out', side: -1 | 1): Gen
     return armColor(side * X, Math.hypot(F, Z), Z > 0 ? 1 : 0);
   };
   return makeAtlas(`ironman-arm-${variant}-${side}`, shape);
+}
+
+/**
+ * Two-segment arm pieces along +F from their joint origin (shoulder for the
+ * upper arm, elbow for the forearm), sliced from the same armColor profile as
+ * the one-piece arm so the elbow seam matches the original silhouette.
+ */
+export function createIronManUpperArmAtlas(side: -1 | 1): GeneratedSpriteAtlas {
+  const shape: Shape = (X, F, Z) => {
+    if (F < -0.6 || F > IM_JOINTS.upperArmLength + 0.6) return null;
+    return armColor(F, Math.hypot(X, Z), Z > 0 ? 1 : 0);
+  };
+  return makeAtlas(`ironman-upperarm-${side}`, shape);
+}
+
+export function createIronManForearmAtlas(side: -1 | 1): GeneratedSpriteAtlas {
+  const shape: Shape = (X, F, Z) => {
+    if (F < -0.6 || F > IM_JOINTS.forearmLength + 0.6) return null;
+    return armColor(F + IM_JOINTS.upperArmLength, Math.hypot(X, Z), Z > 0 ? 1 : 0);
+  };
+  return makeAtlas(`ironman-forearm-${side}`, shape);
+}
+
+// ───────────────────────────── leg segments ─────────────────────────────
+
+/** Thigh along +F from the hip joint (length = thighLength, knee plate at the far end). */
+export function createIronManThighAtlas(armor: number): GeneratedSpriteAtlas {
+  const dm = (c: string): Shape => (X, F, Z) => damaged(armor, c, X, F - IM_JOINTS.hipF, Z);
+  const s = new Sculpt();
+  s.cylF(0, 0.4, 3.0, 0, IM_JOINTS.thighLength - 0.2, dm(DARK));
+  s.ell(0, IM_JOINTS.thighLength, -1.6, 2.6, 2, 2.2, SILVER);
+  s.ell(0, IM_JOINTS.thighLength + 0.2, -3.4, 0.9, 0.9, 0.9, GLOW_B);
+  return makeAtlas(`ironman-thigh-${armor}`, s.shape());
+}
+
+/** Shin + boot along +F from the knee joint (length = shinLength, toe glow at the far end). */
+export function createIronManShinAtlas(armor: number): GeneratedSpriteAtlas {
+  const s = new Sculpt();
+  s.cylF(0, 0.2, 2.6, 0, 6, (X, F, Z) => (Z > 1 ? SILVER_D : damaged(armor, DARK, X, F - 19.6, Z)));
+  s.cylF(0, 0.2, 3.0, 6, 9.6, DARK_D);
+  s.box(-2, 2, 9.2, 10, -3.4, -1.2, SILVER_D);
+  s.cylF(0, 0.2, 1.6, 9.4, 10.8, GLOW_B);
+  return makeAtlas(`ironman-shin-${armor}`, s.shape());
 }
 
 // ───────────────────────────── thruster flame (hands, boots, dash) ─────────────────────────────

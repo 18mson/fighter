@@ -165,7 +165,7 @@ export class CameraController {
 
     let baseSpeed = this.transitionSpeed;
     if (this.cinematicRig) {
-      baseSpeed = 4.5;
+      baseSpeed = this.cinematicRig.trackingSpeed ?? 4.5;
     }
 
     const isCockpitActive = !this.cinematicRig && this.mode === 'cockpit' && this.blendT >= 1;

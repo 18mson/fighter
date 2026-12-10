@@ -11,6 +11,9 @@ import { InputManager } from './InputManager';
 import { OfflineDriver, type MatchDriver } from './MatchDriver';
 import { PracticeDirector } from './PracticeDirector';
 import { readLocalIntent } from './LocalInputSource';
+import { BOSS_INTRO_DURATION, BRIEFING_DURATION } from '../sim/LevelDirector';
+import { LEVEL_DEFS } from '../sim/levels/LevelDefs';
+import type { BossId } from '../sim/boss/BossDefs';
 import { pollGamepadPausePressed, readGamepadIntent } from './GamepadSource';
 import { parseQueryHarness, type QueryHarnessParams } from './QueryHarness';
 import { useGameStore } from '../store/gameStore';
@@ -133,6 +136,7 @@ export class Game {
     this.presenter.snapCamera();
 
     if (harness.eject && this.driver.kind === 'offline') this.replayEjection(harness);
+    if (harness.boss && this.driver.kind === 'offline') this.replayBossEntrance(harness.boss);
 
     if (options.practice) {
       this.practiceDirector = new PracticeDirector(this.sim, this.localPlayerId);
@@ -245,6 +249,20 @@ export class Game {
 
   private render(): void {
     this.presenter.render();
+  }
+
+  /** Debug harness (?boss=final): fast-forward briefing/intro so the boss entrance plays live. */
+  private replayBossEntrance(bossId: BossId): void {
+    const dir = this.sim.levelDirector;
+    if (!dir) return;
+    const def = LEVEL_DEFS.find((d) => d.mission.type === 'boss' && d.mission.boss === bossId);
+    if (!def) return;
+    dir.startLevel(def.id);
+    const steps = Math.ceil((BRIEFING_DURATION + BOSS_INTRO_DURATION) * 60);
+    for (let i = 0; i < steps; i++) {
+      const events = this.sim.step(1 / 60, new Map());
+      this.presenter.onSimStep(1 / 60, events);
+    }
   }
 
   /** Debug harness (?eject=1&et=3): jump straight into the rescue cutscene at time `et`. */
