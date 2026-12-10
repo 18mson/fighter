@@ -215,11 +215,16 @@ export class Presenter {
         this.camera.snapToTarget(local.state);
       }
     }
-    this.lastLocalPos = {
-      x: local.state.position.x,
-      y: local.state.position.y,
-      z: local.state.position.z,
-    };
+    // Track the rescue jet while ejecting: the airframe state stays parked at
+    // the crash point during the cutscene, and comparing the finish position
+    // against that stale point would read as a teleport and snap the camera.
+    this.lastLocalPos = ejecting
+      ? { ...local.ejection.getJetPosition() }
+      : {
+          x: local.state.position.x,
+          y: local.state.position.y,
+          z: local.state.position.z,
+        };
 
     if (this.shakeIntensity > 0) this.shakeIntensity = Math.max(0, this.shakeIntensity - 18 * dt);
     if (this.evadeFeedbackTimer > 0) {
@@ -484,6 +489,7 @@ export class Presenter {
     const lockProgress = local.weapons.lockTimer / Math.max(0.1, mods.lockTimeMul);
     const evadeReady = local.cooldowns.evade <= 0;
     const cameraMode = this.camera.getMode();
+    const cockpitHudVisible = this.camera.isCockpitSettled();
 
     const gameStore = useGameStore.getState();
     const nowMs = performance.now();
@@ -515,7 +521,7 @@ export class Presenter {
           invulnerable: this.sim.isBossShielded(),
         }
       : null;
-    const hudKey = `${cameraMode}|${this.renderer.quality}|${this.world.weather}|${this.sound.isMuted()}|${ejectionPhase}|${hitMarker}|${damageVisible}|${this.evadeFeedback}|${evadeReady}|${incoming.inEvadeWindow}|${incoming.count}|${local.score}|${local.deaths}|${local.progression.level}|${missionProg?.current ?? local.progression.killsInLevel}|${mission?.phase ?? ''}|${boss?.phase ?? 0}|${local.regen.active ? 1 : 0}|${laserWarning ? 1 : 0}|${this.sim.matchResult ? 1 : 0}|${lockedReady}|${local.weapons.cannonOverheated}|${this.objectiveHintTimer > 0 ? this.objectiveHint : ''}`;
+    const hudKey = `${cameraMode}|${cockpitHudVisible ? 1 : 0}|${this.renderer.quality}|${this.world.weather}|${this.sound.isMuted()}|${ejectionPhase}|${hitMarker}|${damageVisible}|${this.evadeFeedback}|${evadeReady}|${incoming.inEvadeWindow}|${incoming.count}|${local.score}|${local.deaths}|${local.progression.level}|${missionProg?.current ?? local.progression.killsInLevel}|${mission?.phase ?? ''}|${boss?.phase ?? 0}|${local.regen.active ? 1 : 0}|${laserWarning ? 1 : 0}|${this.sim.matchResult ? 1 : 0}|${lockedReady}|${local.weapons.cannonOverheated}|${this.objectiveHintTimer > 0 ? this.objectiveHint : ''}`;
 
     if (hudKey !== this.lastHudKey || nowMs - this.lastHudPushMs >= 50) {
       this.lastHudKey = hudKey;
@@ -533,6 +539,7 @@ export class Presenter {
         repairCooldown: local.cooldowns.repair,
         activeBuffs: local.progression.activeBuffs,
         cameraMode,
+        cockpitHudVisible,
         quality: this.renderer.quality,
         seed: this.world.seed,
         mouseSteer: this.deps.input.isMouseSteerEnabled(),
@@ -629,6 +636,7 @@ export class Presenter {
     this.pipeline.render(this.renderer, {
       camera: this.camera.getState(),
       cameraMode,
+      cockpitHudVisible,
       world: this.world,
       aircraft: local.airframe,
       enemies: this.sim.enemies,

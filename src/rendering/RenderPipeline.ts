@@ -24,6 +24,8 @@ import { TerrainRaycaster } from './TerrainRaycaster';
 export interface RenderSceneInput {
   camera: CameraState;
   cameraMode: CameraMode;
+  /** True once the cockpit entry swoop has settled; gates cockpit HUD + plane hiding. */
+  cockpitHudVisible: boolean;
   world: World;
   aircraft: Aircraft;
   enemies: EnemyManager;
@@ -163,7 +165,9 @@ export class RenderPipeline {
     } else {
       scene.aircraft.collectRenderables(
         camera,
-        cameraMode,
+        // During the cockpit swoop-in the plane is still visible (camera is
+        // outside it); it hides only once the camera has settled inside.
+        cameraMode === 'cockpit' && !scene.cockpitHudVisible ? 'chase' : cameraMode,
         scene.spriteRenderer,
         (x, y) => world.getGroundHeightAt(x, y),
         this.renderables,
@@ -310,7 +314,7 @@ export class RenderPipeline {
 
     // Pass 6: High-res Cockpit overlay directly on displayCanvas
     const hudStartMs = performance.now();
-    if (cameraMode === 'cockpit' && !scene.ejection.isActive()) {
+    if (cameraMode === 'cockpit' && scene.cockpitHudVisible && !scene.ejection.isActive()) {
       const blips: CockpitRadarBlip[] = [];
       const thermalTargets: NonNullable<import('../ui/cockpit/CockpitRenderer').CockpitData['thermalTargets']> = [];
       const pPos = scene.aircraft.state.position;

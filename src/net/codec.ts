@@ -186,7 +186,7 @@ export function encodeSnapshot(s: SimSnapshot): CompactSnapshot {
     ]),
     w: s.wrecks.map((w) => [
       ...vec(w.position), ...vec(w.velocity), w.yaw, w.pitch, w.roll, w.spinRoll, w.spinPitch,
-      w.smokeTimer, bit(w.isEnemy),
+      w.smokeTimer, bit(w.isEnemy), w.canopyOpen,
     ]),
     g: [s.matchElapsed, s.matchResult],
   };
@@ -243,6 +243,7 @@ export function decodeSnapshot(c: CompactSnapshot): SimSnapshot {
     spinPitch: t[10],
     smokeTimer: t[11],
     isEnemy: t[12] === 1,
+    canopyOpen: t[13] ?? 0,
   }));
   return {
     tick: c.k[0],

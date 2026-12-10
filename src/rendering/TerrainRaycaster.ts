@@ -11,6 +11,7 @@ import {
   MAT_SNOW,
   MAX_WORLD_HEIGHT,
   STRIDE,
+  TERRACE_STEP,
   TILE_CELLS,
   TILE_SIZE,
   type RenderTileGrid,
@@ -82,21 +83,12 @@ function sampleWorldHeightFast(
   if (gx < 0 || gx >= dim || gy < 0 || gy >= dim) return 0;
   const tile = tiles[gy * dim + gx];
   if (!tile || tile.tileMaxH <= 0) return 0;
-  const gcx = (wx - tile.worldX) * INV_CELL_SIZE;
-  const gcy = (wy - tile.worldY) * INV_CELL_SIZE;
-  const ix = gcx < 0 ? 0 : gcx >= TILE_CELLS ? TILE_CELLS - 1 : gcx | 0;
-  const iy = gcy < 0 ? 0 : gcy >= TILE_CELLS ? TILE_CELLS - 1 : gcy | 0;
-  const fx = gcx - ix;
-  const fy = gcy - iy;
-  const idx = iy * STRIDE + ix;
-  const heights = tile.heights;
-  const h00 = heights[idx];
-  const h10 = heights[idx + 1];
-  const h01 = heights[idx + STRIDE];
-  const h11 = heights[idx + STRIDE + 1];
-  const h0 = h00 + (h10 - h00) * fx;
-  const h1 = h01 + (h11 - h01) * fx;
-  return h0 + (h1 - h0) * fy;
+  // Nearest lattice sample to match the flat terraces / vertical risers.
+  const gcx = (wx - tile.worldX) * INV_CELL_SIZE + 0.5;
+  const gcy = (wy - tile.worldY) * INV_CELL_SIZE + 0.5;
+  const ix = gcx < 0 ? 0 : gcx >= TILE_CELLS ? TILE_CELLS : gcx | 0;
+  const iy = gcy < 0 ? 0 : gcy >= TILE_CELLS ? TILE_CELLS : gcy | 0;
+  return tile.heights[iy * STRIDE + ix];
 }
 
 /** Picks a discrete band color from a packed ABGR ramp without dithering. */
@@ -340,6 +332,9 @@ export class TerrainRaycaster {
         // 2. Coherent DDA Heightfield Ray-March starting near previous vertical hit
         let hit = false;
         let hitT = tMax;
+        // Height gained across the hit: >0 means the ray entered a higher terrace
+        // from the side (riser face), ~0 means it descended onto a flat top.
+        let hitRise = 0;
         let tLastValid = tMin;
 
         if (tMax > tMin) {
@@ -428,7 +423,7 @@ export class TerrainRaycaster {
               continue;
             }
 
-            // Fast bounding-cell test with bilinear verification before accepting hit (eliminates beach comb!)
+            // Fast bounding-cell test with terrace verification before accepting hit (eliminates beach comb!)
             const cx = Math.min(TILE_CELLS, Math.max(0, (lx * INV_CELL_SIZE + 0.5) | 0));
             const cy = Math.min(TILE_CELLS, Math.max(0, (ly * INV_CELL_SIZE + 0.5) | 0));
             const hCell = tile!.heights[cy * STRIDE + cx];
@@ -454,6 +449,9 @@ export class TerrainRaycaster {
                     lo = mid;
                   }
                 }
+                hitRise =
+                  sampleWorldHeightFast(tiles, originTX, originTY, dim, camX + rayX * hi, camY + rayY * hi) -
+                  sampleWorldHeightFast(tiles, originTX, originTY, dim, camX + rayX * lo, camY + rayY * lo);
                 hit = true;
                 hitT = hi;
                 break;
@@ -494,6 +492,9 @@ export class TerrainRaycaster {
                   lo = mid;
                 }
               }
+              hitRise =
+                sampleWorldHeightFast(tiles, originTX, originTY, dim, camX + rayX * hi, camY + rayY * hi) -
+                sampleWorldHeightFast(tiles, originTX, originTY, dim, camX + rayX * lo, camY + rayY * lo);
               hit = true;
               hitT = hi;
             }
@@ -529,12 +530,15 @@ export class TerrainRaycaster {
               const iy = gcy < 0 ? 0 : gcy >= TILE_CELLS ? TILE_CELLS - 1 : gcy | 0;
               const cIdx = iy * STRIDE + ix;
 
-              const ndotl =
-                tile.lightNx[cIdx] * sunX +
-                tile.lightNy[cIdx] * sunY +
-                tile.lightNz[cIdx] * sunZ;
-
-              let lightT = 0.28 + ndotl * 0.72 + tile.grain[cIdx] * 0.6;
+              // Voxel face shading: terrace tops are flat (normal straight up, one
+              // solid band), riser faces are forced darker so stacked layers read
+              // as separate cubes from any angle — sun-facing sides included.
+              // One light band is 1/3 of lightT*3, so subtract a full band (two for
+              // multi-step cliffs) to guarantee the side lands a band below the top.
+              let lightT = 0.28 + sunZ * 0.72;
+              if (hitRise > 0.5) {
+                lightT -= hitRise > TERRACE_STEP * 1.5 ? 0.67 : 0.34;
+              }
               if (lightT < 0.06) lightT = 0.06;
               else if (lightT > 0.9999) lightT = 0.9999;
 
@@ -559,14 +563,11 @@ export class TerrainRaycaster {
                           ? lutLava
                           : lutGrass;
 
+              // Hard banding on land (no Bayer dithering): each terrace is a flat
+              // solid colour; fog/light step cleanly at band midpoints.
               const fScaled = (hazeT <= 0 ? 0 : hazeT) * FOG_STEPS_M1;
-              const fBase = fScaled | 0;
-              const fIdx =
-                sharpenFracInv(fScaled - fBase, DITHER_INV_ZONE.fog) > bayer && fBase < FOG_STEPS_M1 ? fBase + 1 : fBase;
-              const lScaled = lightT * 3;
-              const lBase = lScaled | 0;
-              const lIdx =
-                sharpenFracInv(lScaled - lBase, DITHER_INV_ZONE.light) > bayer && lBase < 3 ? lBase + 1 : lBase;
+              const fIdx = Math.min(FOG_STEPS_M1, Math.floor(fScaled + 0.5));
+              const lIdx = Math.min(3, Math.floor(lightT * 3 + 0.5));
               pixels[idx] = lut[(fIdx << 2) | lIdx];
             }
           }
@@ -589,21 +590,12 @@ export class TerrainRaycaster {
 
             let elev = -36;
             if (wTile) {
-              const gcx = (wx - wTile.worldX) * INV_CELL_SIZE;
-              const gcy = (wy - wTile.worldY) * INV_CELL_SIZE;
-              const ix = gcx < 0 ? 0 : gcx >= TILE_CELLS ? TILE_CELLS - 1 : gcx | 0;
-              const iy = gcy < 0 ? 0 : gcy >= TILE_CELLS ? TILE_CELLS - 1 : gcy | 0;
-              const eIdx = iy * STRIDE + ix;
-              if (tWater < 650) {
-                const fxW = gcx - ix;
-                const fyW = gcy - iy;
-                const eArr = wTile.elev;
-                const e0 = eArr[eIdx] + (eArr[eIdx + 1] - eArr[eIdx]) * fxW;
-                const e1 = eArr[eIdx + STRIDE] + (eArr[eIdx + STRIDE + 1] - eArr[eIdx + STRIDE]) * fxW;
-                elev = e0 + (e1 - e0) * fyW;
-              } else {
-                elev = wTile.elev[eIdx];
-              }
+              // Nearest cell: shallow-water bands follow the same blocky terraces as the land.
+              const gcx = (wx - wTile.worldX) * INV_CELL_SIZE + 0.5;
+              const gcy = (wy - wTile.worldY) * INV_CELL_SIZE + 0.5;
+              const ix = gcx < 0 ? 0 : gcx >= TILE_CELLS ? TILE_CELLS : gcx | 0;
+              const iy = gcy < 0 ? 0 : gcy >= TILE_CELLS ? TILE_CELLS : gcy | 0;
+              elev = wTile.elev[iy * STRIDE + ix];
             }
 
             const shadow = shadowAny

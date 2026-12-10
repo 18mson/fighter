@@ -1,8 +1,14 @@
 import { projectPoint } from '../engine/Projection';
 import type { SpriteStackRenderer } from '../engine/SpriteStack';
+import {
+  CANOPY_OPEN_SECONDS,
+  createRescueJetRenderers,
+  renderJetWithCanopy,
+  type RescueJetRenderers,
+} from '../sprites/AircraftSprite';
 import type { SimEvent } from '../sim/SimEvents';
 import type { CameraState, RenderableItem, Vector3 } from '../types';
-import { wrapAngle } from '../utils/MathUtils';
+import { clamp, wrapAngle } from '../utils/MathUtils';
 
 interface Wreck {
   active: boolean;
@@ -15,6 +21,8 @@ interface Wreck {
   spinPitch: number;
   smokeTimer: number;
   isEnemy: boolean;
+  /** Player wreck canopy: swings open from its hinge after the crash and stays open. */
+  canopyOpen: number;
 }
 
 const MAX_WRECKS = 8;
@@ -23,6 +31,14 @@ export type WreckState = Omit<Wreck, 'active'>;
 
 export class WreckSystem {
   private readonly pool: Wreck[] = [];
+  private rescueRenderers: RescueJetRenderers | null = null;
+
+  private ensureRescueRenderers(): RescueJetRenderers | null {
+    if (this.rescueRenderers) return this.rescueRenderers;
+    if (typeof document === 'undefined') return null;
+    this.rescueRenderers = createRescueJetRenderers();
+    return this.rescueRenderers;
+  }
 
   constructor() {
     for (let i = 0; i < MAX_WRECKS; i++) {
@@ -37,6 +53,7 @@ export class WreckSystem {
         spinPitch: -1.1,
         smokeTimer: 0,
         isEnemy: false,
+        canopyOpen: 0,
       });
     }
   }
@@ -69,6 +86,7 @@ export class WreckSystem {
         w.spinPitch = -0.9 - h * 0.6;
         w.smokeTimer = 0;
         w.isEnemy = isEnemy;
+        w.canopyOpen = 0;
         return;
       }
     }
@@ -113,6 +131,11 @@ export class WreckSystem {
 
       w.roll = wrapAngle(w.roll + w.spinRoll * dt);
       w.pitch = Math.max(-1.2, w.pitch + w.spinPitch * dt);
+      // The player's canopy hinges open from the wreck's own body right after
+      // the crash (the pilot launches through the opening) and stays open.
+      if (!w.isEnemy && w.canopyOpen < 1) {
+        w.canopyOpen = clamp(w.canopyOpen + dt / CANOPY_OPEN_SECONDS, 0, 1);
+      }
 
       w.smokeTimer -= dt;
       if (w.smokeTimer <= 0) {
@@ -156,20 +179,26 @@ export class WreckSystem {
       const renderer = w.isEnemy ? enemySprite : playerSprite;
       const relativeYaw = wrapAngle(w.yaw - camera.yaw);
       const renderScale = proj.scale * 1.0;
+      const jp = {
+        screenX: proj.screenX,
+        screenY: proj.screenY,
+        scale: renderScale,
+        relativeYaw,
+        cameraPitch: camera.pitch,
+        aircraftPitch: w.pitch,
+        aircraftRoll: w.roll,
+        cameraRoll: camera.roll,
+      };
+      const rescue = w.isEnemy ? null : this.ensureRescueRenderers();
 
       out.push({
         depth: proj.depth,
         draw: (ctx) => {
-          renderer.render(ctx, {
-            screenX: proj.screenX,
-            screenY: proj.screenY,
-            scale: renderScale,
-            relativeYaw,
-            cameraPitch: camera.pitch,
-            aircraftPitch: w.pitch,
-            aircraftRoll: w.roll,
-            cameraRoll: camera.roll,
-          });
+          if (rescue) {
+            renderJetWithCanopy(ctx, rescue, jp, w.canopyOpen);
+          } else {
+            renderer.render(ctx, jp);
+          }
         },
       });
     }

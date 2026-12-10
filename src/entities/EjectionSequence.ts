@@ -1,6 +1,11 @@
 import { getProjectionViewport, projectPoint } from '../engine/Projection';
 import { SpriteStackRenderer } from '../engine/SpriteStack';
-import { CANOPY_HINGE, createRescueJetAtlases } from '../sprites/AircraftSprite';
+import {
+  CANOPY_OPEN_SECONDS,
+  createRescueJetRenderers,
+  renderJetWithCanopy,
+  type RescueJetRenderers,
+} from '../sprites/AircraftSprite';
 import { createPilotAtlas } from '../sprites/PilotSprite';
 import type { CameraState, RenderableItem, Vector3 } from '../types';
 import { clamp, wrapAngle } from '../utils/MathUtils';
@@ -24,8 +29,12 @@ export const RESCUE_TIMELINE = {
 } as const;
 
 export const JET_RENDER_SCALE = 1.0;
-/** Exact unit scale ratio mapping 16x16 pilot voxels cleanly into 48x48 jet voxels (~0.68). */
-export const PILOT_TO_JET_UNIT = 0.68;
+/**
+ * Pilot size relative to jet voxels. Kept small enough that the seated pilot
+ * (head ~12 voxels above its pivot) fits under the canopy (top ~z=5.7 in jet
+ * voxels over a seat at z=1.2) and inside the cockpit cavity width.
+ */
+export const PILOT_TO_JET_UNIT = 0.36;
 export const PILOT_RENDER_SCALE = JET_RENDER_SCALE * PILOT_TO_JET_UNIT * (16 / 48);
 
 /** Seat position expressed in pilot voxel coordinates inside the jet's local frame (jet seat is at ~f=7.1, z=1.2). */
@@ -37,7 +46,8 @@ export const PILOT_SEAT_OFFSET = {
 
 const JET_WORLD_PER_VOXEL = (32 / 48) * JET_RENDER_SCALE;
 const PILOT_WORLD_PER_VOXEL = JET_WORLD_PER_VOXEL * PILOT_TO_JET_UNIT;
-const PILOT_BOARD_DROP_VOXELS = 6.2;
+/** Boarding hover distance, preserved in jet-voxel terms (~4.2) as the pilot shrinks. */
+const PILOT_BOARD_DROP_VOXELS = 4.2 / PILOT_TO_JET_UNIT;
 
 function smoothstep01(t: number): number {
   const c = clamp(t, 0, 1);
@@ -89,19 +99,16 @@ export class EjectionSequence {
 
   private pilotStand: SpriteStackRenderer | null = null;
   private pilotSit: SpriteStackRenderer | null = null;
-  private openBodyRenderer: SpriteStackRenderer | null = null;
-  private canopyRenderer: SpriteStackRenderer | null = null;
+  private rescueRenderers: RescueJetRenderers | null = null;
 
   private ensureRenderers(): void {
-    if (this.openBodyRenderer && this.canopyRenderer && this.pilotStand) return;
+    if (this.rescueRenderers && this.pilotStand) return;
     if (typeof document === 'undefined') return;
     const ps = createPilotAtlas('standing');
     const pt = createPilotAtlas('seated');
     this.pilotStand = new SpriteStackRenderer(ps.canvas, ps.stack);
     this.pilotSit = new SpriteStackRenderer(pt.canvas, pt.stack);
-    const rescue = createRescueJetAtlases();
-    this.openBodyRenderer = new SpriteStackRenderer(rescue.bodyOpen.canvas, rescue.bodyOpen.stack);
-    this.canopyRenderer = new SpriteStackRenderer(rescue.canopyOnly.canvas, rescue.canopyOnly.stack);
+    this.rescueRenderers = createRescueJetRenderers();
   }
 
   private localToWorld(l: LocalPos): Vector3 {
@@ -117,8 +124,11 @@ export class EjectionSequence {
     const f = 17.8 * t;
     const hm = this.heightMul;
     if (t <= RESCUE_TIMELINE.EJECT_END) {
-      const s = clamp(t / RESCUE_TIMELINE.EJECT_END, 0, 1);
-      const u = hermite(s, 6, 170 * hm * RESCUE_TIMELINE.EJECT_END, 76 * hm, -12 * hm * RESCUE_TIMELINE.EJECT_END);
+      // The pilot stays seated while the canopy swings open on its hinge, then
+      // launches through the opening — never through a closed canopy.
+      const launchDur = RESCUE_TIMELINE.EJECT_END - CANOPY_OPEN_SECONDS;
+      const s = clamp((t - CANOPY_OPEN_SECONDS) / launchDur, 0, 1);
+      const u = s <= 0 ? 6 : hermite(s, 6, 170 * hm * launchDur, 76 * hm, -12 * hm * launchDur);
       return { f, r: 0, u };
     }
 
@@ -199,12 +209,13 @@ export class EjectionSequence {
 
     if (clampedT < RESCUE_TIMELINE.EJECT_END) {
       this.phase = 'eject';
-      const u = clampedT / RESCUE_TIMELINE.EJECT_END;
+      const launchDur = RESCUE_TIMELINE.EJECT_END - CANOPY_OPEN_SECONDS;
+      const u = clamp((clampedT - CANOPY_OPEN_SECONDS) / launchDur, 0, 1);
       const ease = 1 - (1 - u) * (1 - u);
       this.pilotPitch = -Math.PI * 2 * ease;
-      this.pilotRoll = 0.25 * Math.sin(clampedT * 9);
+      this.pilotRoll = 0.25 * Math.sin(clampedT * 9) * u;
       this.parachuteOpen = 0;
-      this.canopyOpen = 0;
+      this.canopyOpen = smoothstep01(clampedT / CANOPY_OPEN_SECONDS);
       this.attachedToJet = false;
       this.seated = false;
       this.pilotPos = this.localToWorld(this.computePilotLocal(clampedT));
@@ -473,14 +484,15 @@ export class EjectionSequence {
         out.push({
           depth: jetProj.depth,
           draw: (ctx) => {
-            if (openAmt <= 0.02) {
+            const renderers = this.rescueRenderers;
+            if (!renderers) {
               spriteRenderer.render(ctx, { ...jp, flameLevel, flameTime: timeSec });
               return;
             }
-            this.openBodyRenderer?.render(ctx, { ...jp, flameLevel, flameTime: timeSec });
-            if (attached) {
+            renderJetWithCanopy(ctx, renderers, { ...jp, flameLevel, flameTime: timeSec }, openAmt, (c) => {
+              if (!attached) return;
               const pr = seated ? this.pilotSit : this.pilotStand;
-              pr?.render(ctx, {
+              pr?.render(c, {
                 screenX: jetProj.screenX,
                 screenY: jetProj.screenY,
                 scale: pilotScale,
@@ -490,11 +502,6 @@ export class EjectionSequence {
                 ...base,
                 part: { pitch: 0, hingeF: 0, hingeZ: 0, slideF: 0, offset: pilotOff },
               });
-            }
-            const o = openAmt * openAmt * (3 - 2 * openAmt);
-            this.canopyRenderer?.render(ctx, {
-              ...jp,
-              part: { pitch: o * 1.05, hingeF: CANOPY_HINGE.f, hingeZ: CANOPY_HINGE.z, slideF: -o * 1.6 },
             });
           },
         });
@@ -541,7 +548,11 @@ export class EjectionSequence {
     out.push({
       depth: pilotProj.depth - 0.5,
       draw: (ctx) => {
-        chute?.(ctx);
+        // Risers first, under everything: every rope stays beneath the canopy
+        // (far-side risers pass behind the dome) and beneath the pilot at the
+        // shoulders, instead of being painted over the canopy voxels.
+        chute?.risers(ctx);
+        chute?.canopy(ctx);
         this.pilotStand?.render(ctx, {
           screenX: pilotProj.screenX,
           screenY: pilotProj.screenY,
@@ -555,99 +566,194 @@ export class EjectionSequence {
     });
   }
 
-  /** Projected dome mesh (4 rings x 8 gores) with shaded orange/white panels + riser lines to the shoulders. */
+  /**
+   * Voxel parachute (Minecraft style, like the terrain/clouds): a stepped dome
+   * of square blocks — top faces bright by gore panel (red / cream / navy),
+   * rim blocks with darker side faces — and segmented voxel risers converging
+   * to the pilot's shoulders.
+   */
   private buildChute(
     camera: CameraState,
     amt: number,
     width: number,
     height: number
-  ): ((ctx: CanvasRenderingContext2D) => void) | null {
-    const RINGS = 4;
-    const SEGS = 8;
+  ): { canopy: (ctx: CanvasRenderingContext2D) => void; risers: (ctx: CanvasRenderingContext2D) => void } | null {
     const o = { width, height };
     const R = 15 * amt * (1 + 0.2 * Math.sin(Math.min(1, amt) * Math.PI));
     const H = 26 * amt;
     const rx = this.cosYaw;
     const ry = -this.sinYaw;
+    const fx = this.sinYaw;
+    const fy = this.cosYaw;
     const sway = this.pilotRoll * H * 0.9;
     const cx = this.pilotPos.x + rx * sway;
     const cy = this.pilotPos.y + ry * sway;
-    const cz = this.pilotPos.z + H;
-    const vs: { x: number; y: number; d: number }[][] = [];
-    for (let k = 0; k < RINGS; k++) {
-      const th = (k / (RINGS - 1)) * Math.PI * 0.44;
-      const row: { x: number; y: number; d: number }[] = [];
-      for (let s = 0; s <= SEGS; s++) {
-        const ph = (s / SEGS) * Math.PI * 2;
-        const rr = R * Math.sin(th) * (k === RINGS - 1 && s % 2 ? 0.93 : 1);
-        const p = projectPoint(
-          { x: cx + rr * Math.cos(ph), y: cy + rr * Math.sin(ph), z: cz + R * 0.62 * Math.cos(th) },
-          camera,
-          o
-        );
-        if (!p.visible) return null;
-        row.push({ x: Math.round(p.screenX), y: Math.round(p.screenY), d: p.depth });
-      }
-      vs.push(row);
+    const rimZ = this.pilotPos.z + H;
+    const capH = R * 0.5;
+    if (R < 1) return null;
+
+    // Gore panels around the canopy, quantized to 24 sectors like the reference.
+    const GORES: readonly (readonly [number, number, number])[] = [
+      [214, 36, 26],
+      [214, 36, 26],
+      [242, 234, 216],
+      [38, 54, 94],
+    ];
+    const shade = (c: readonly [number, number, number], f: number): string =>
+      `rgb(${Math.min(255, (c[0] * f) | 0)},${Math.min(255, (c[1] * f) | 0)},${Math.min(255, (c[2] * f) | 0)})`;
+
+    // One rigid terraced voxel dome: each cell is a flat-topped block at a
+    // quantized tier height; neighbours share edges and vertical skirt quads
+    // close the drops between tiers and at the rim. The canopy is a single
+    // cohesive surface — no loose per-block rects with gaps between them.
+    const N = 8;
+    const LAYERS = 4;
+    const step = R / N;
+    const layerH = capH / LAYERS;
+    interface Cell {
+      ix: number;
+      iy: number;
+      zTop: number;
+      corners: { wx: number; wy: number }[];
+      pts: { x: number; y: number; d: number }[];
+      d: number;
+      topCol: string;
+      sideCol: string;
     }
-    const quads: { pts: { x: number; y: number }[]; d: number; col: string }[] = [];
-    for (let k = 0; k < RINGS - 1; k++) {
-      for (let s = 0; s < SEGS; s++) {
-        const a = vs[k][s];
-        const b = vs[k + 1][s];
-        const c = vs[k + 1][s + 1];
-        const e = vs[k][s + 1];
-        const thm = ((k + 0.5) / (RINGS - 1)) * Math.PI * 0.44;
-        const phm = ((s + 0.5) / SEGS) * Math.PI * 2;
-        const dot =
-          (-0.4 * Math.sin(thm) * Math.cos(phm) -
-            0.5 * Math.sin(thm) * Math.sin(phm) +
-            0.77 * Math.cos(thm)) /
-          1.01;
-        const f = 0.58 + 0.5 * Math.max(0, dot);
-        const base = s % 2 ? [248, 250, 252] : [249, 115, 22];
-        quads.push({
-          pts: [a, b, c, e],
-          d: (a.d + b.d + c.d + e.d) / 4,
-          col: `rgb(${Math.min(255, (base[0] * f) | 0)},${Math.min(255, (base[1] * f) | 0)},${Math.min(255, (base[2] * f) | 0)})`,
+    const cells = new Map<string, Cell>();
+    const projAt = (wx: number, wy: number, wz: number) => projectPoint({ x: wx, y: wy, z: wz }, camera, o);
+    for (let iy = -N; iy < N; iy++) {
+      for (let ix = -N; ix < N; ix++) {
+        const lx = (ix + 0.5) * step; // local forward (cell centre)
+        const ly = (iy + 0.5) * step; // local right
+        const r2 = (lx * lx + ly * ly) / (R * R);
+        if (r2 > 1) continue;
+        const level = Math.max(0, Math.min(LAYERS, Math.round(LAYERS * Math.sqrt(Math.max(0, 1 - r2)))));
+        const zTop = rimZ + level * layerH;
+        const cornerLocals: [number, number][] = [
+          [ix, iy],
+          [ix + 1, iy],
+          [ix + 1, iy + 1],
+          [ix, iy + 1],
+        ];
+        const corners = cornerLocals.map(([gx, gy]) => ({
+          wx: cx + fx * gx * step + rx * gy * step,
+          wy: cy + fy * gx * step + ry * gy * step,
+        }));
+        const pts: { x: number; y: number; d: number }[] = [];
+        let ok = true;
+        for (const c of corners) {
+          const pr = projAt(c.wx, c.wy, zTop);
+          if (!pr.visible) { ok = false; break; }
+          pts.push({ x: pr.screenX, y: pr.screenY, d: pr.depth });
+        }
+        if (!ok) continue;
+        const sector = Math.floor((((Math.atan2(ly, lx) + Math.PI) / (2 * Math.PI)) * 24) % 24);
+        const gore = GORES[sector % 4];
+        const f = 0.68 + 0.32 * (level / LAYERS);
+        cells.set(`${ix},${iy}`, {
+          ix, iy, zTop, corners, pts,
+          d: (pts[0].d + pts[1].d + pts[2].d + pts[3].d) / 4,
+          topCol: shade(gore, f),
+          sideCol: shade(gore, f * 0.58),
         });
       }
     }
-    quads.sort((p, q) => q.d - p.d);
-    const lines: number[][] = [];
-    for (let s = 0; s < SEGS; s++) {
-      const sh = projectPoint(
+    if (cells.size === 0) return null;
+
+    interface Face { pts: { x: number; y: number }[]; d: number; col: string }
+    const faces: Face[] = [];
+    // Edge (cornerA, cornerB, neighbour cell): skirt drops to the neighbour's
+    // tier, or to the rim circle when there is no neighbour.
+    const EDGES: [number, number, number, number][] = [
+      [0, 1, 0, -1],
+      [1, 2, 1, 0],
+      [2, 3, 0, 1],
+      [3, 0, -1, 0],
+    ];
+    for (const cell of cells.values()) {
+      faces.push({ pts: cell.pts, d: cell.d, col: cell.topCol });
+      for (const [ci, cj, dx, dy] of EDGES) {
+        const ncell = cells.get(`${cell.ix + dx},${cell.iy + dy}`);
+        const bottomZ = ncell ? ncell.zTop : rimZ;
+        if (bottomZ >= cell.zTop - 1e-6) continue;
+        const a = cell.corners[ci];
+        const b = cell.corners[cj];
+        const pa = projAt(a.wx, a.wy, bottomZ);
+        const pb = projAt(b.wx, b.wy, bottomZ);
+        if (!pa.visible || !pb.visible) continue;
+        faces.push({
+          pts: [cell.pts[ci], cell.pts[cj], { x: pb.screenX, y: pb.screenY }, { x: pa.screenX, y: pa.screenY }],
+          d: cell.d,
+          col: cell.sideCol,
+        });
+      }
+    }
+    if (faces.length === 0) return null;
+    faces.sort((p, q) => q.d - p.d);
+    // Risers: 8 rim attachments converge to the two shoulders/hands, drawn as
+    // chains of small square voxel segments instead of smooth lines.
+    const shoulder = (side: number) =>
+      projectPoint(
         {
-          x: this.pilotPos.x + rx * (s % 2 ? 1 : -1),
-          y: this.pilotPos.y + ry * (s % 2 ? 1 : -1),
-          z: this.pilotPos.z + 3.2,
+          x: this.pilotPos.x + fx * -0.5 + rx * side * 3.5,
+          y: this.pilotPos.y + fy * -0.5 + ry * side * 3.5,
+          z: this.pilotPos.z + 4,
         },
         camera,
         o
       );
-      if (sh.visible) {
-        lines.push([vs[RINGS - 1][s].x, vs[RINGS - 1][s].y, Math.round(sh.screenX), Math.round(sh.screenY)]);
-      }
+    const shoulderL = shoulder(-1);
+    const shoulderR = shoulder(1);
+    const riserPaths: { x0: number; y0: number; x1: number; y1: number; s: number }[] = [];
+    for (let a = 0; a < 8; a++) {
+      const ang = (a / 8) * Math.PI * 2;
+      const lx = Math.cos(ang) * R * 0.98;
+      const ly = Math.sin(ang) * R * 0.98;
+      const att = projectPoint({ x: cx + fx * lx + rx * ly, y: cy + fy * lx + ry * ly, z: rimZ }, camera, o);
+      const sh = ly >= 0 ? shoulderR : shoulderL;
+      if (!att.visible || !sh.visible) continue;
+      riserPaths.push({
+        x0: att.screenX,
+        y0: att.screenY,
+        x1: sh.screenX,
+        y1: sh.screenY,
+        s: Math.max(1.2, step * att.scale * 0.45),
+      });
     }
-    return (ctx) => {
-      ctx.strokeStyle = 'rgba(226,232,240,0.85)';
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      for (const l of lines) {
-        ctx.moveTo(l[0], l[1]);
-        ctx.lineTo(l[2], l[3]);
-      }
-      ctx.stroke();
-      ctx.strokeStyle = 'rgba(60,20,5,0.35)';
-      for (const q of quads) {
-        ctx.fillStyle = q.col;
+
+    const canopy = (ctx: CanvasRenderingContext2D): void => {
+      // One continuous terraced surface: fill each face and stroke it with the
+      // same colour so shared edges seal without hairline cracks.
+      ctx.lineJoin = 'round';
+      for (const face of faces) {
+        ctx.fillStyle = face.col;
+        ctx.strokeStyle = face.col;
+        ctx.lineWidth = 1;
         ctx.beginPath();
-        ctx.moveTo(q.pts[0].x, q.pts[0].y);
-        for (let i = 1; i < 4; i++) ctx.lineTo(q.pts[i].x, q.pts[i].y);
+        ctx.moveTo(face.pts[0].x, face.pts[0].y);
+        for (let i = 1; i < face.pts.length; i++) ctx.lineTo(face.pts[i].x, face.pts[i].y);
         ctx.closePath();
         ctx.fill();
         ctx.stroke();
       }
     };
+    const risers = (ctx: CanvasRenderingContext2D): void => {
+      ctx.fillStyle = '#3a4149';
+      for (const p of riserPaths) {
+        const dx = p.x1 - p.x0;
+        const dy = p.y1 - p.y0;
+        const len = Math.hypot(dx, dy);
+        if (len < 1) continue;
+        const seg = Math.max(1.5, p.s);
+        const steps = Math.max(2, Math.round(len / (seg * 0.85)));
+        const dot = Math.max(1, Math.round(seg * 0.8));
+        for (let i = 0; i <= steps; i++) {
+          const t = i / steps;
+          ctx.fillRect(Math.round(p.x0 + dx * t - dot / 2), Math.round(p.y0 + dy * t - dot / 2), dot, dot);
+        }
+      }
+    };
+    return { canopy, risers };
   }
 }

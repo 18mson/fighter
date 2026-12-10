@@ -13,17 +13,17 @@ export interface AircraftPalette {
 }
 
 export const AIRCRAFT_PALETTE: AircraftPalette = {
-  hullLight: '#7b8696',
-  hullMid: '#4c5563',
-  hullDark: '#2b313d',
-  hullShadow: '#1a1e26',
-  accentRed: '#d94816',
-  accentOrange: '#ff6a1a',
+  hullLight: '#aaa99d',
+  hullMid: '#77776d',
+  hullDark: '#3e403f',
+  hullShadow: '#24282b',
+  accentRed: '#e35c12',
+  accentOrange: '#ff8a18',
   canopyHighlight: '#b8f2ff',
   canopyMain: '#47b8c9',
   canopyDark: '#1c5666',
   engineDark: '#14171f',
-  engineRim: '#5c6675',
+  engineRim: '#6d706b',
 };
 
 export const ENEMY_PALETTE: AircraftPalette = {

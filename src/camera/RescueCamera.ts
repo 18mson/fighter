@@ -10,11 +10,11 @@ function smoothstep01(t: number): number {
 }
 
 /**
- * Witness camera floating beside the rescue corridor, panning smoothly from the
- * ejecting pilot to the incoming rescue jet and then watching it accelerate away.
+ * Witness camera that stays close above-and-side of the ejecting pilot during
+ * launch and parachute descent, pulls back to frame the rescue jet swooping in
+ * beneath the pilot at rendezvous, then settles behind the jet as it departs.
  */
 export class RescueCamera implements CameraRig {
-  private originPos: Vector3 = { x: 0, y: 0, z: 0 };
   private sinYaw = 0;
   private cosYaw = 1;
   private elapsed = 0;
@@ -24,30 +24,52 @@ export class RescueCamera implements CameraRig {
   private focalLength: number = GAME_CONFIG.DEFAULT_FOCAL_LENGTH;
 
   reset(crashPos: Vector3, yaw: number): void {
-    this.originPos = { ...crashPos };
     this.sinYaw = Math.sin(yaw);
     this.cosYaw = Math.cos(yaw);
     this.elapsed = 0;
-    this.camPos = this.computeWitnessPos(0);
+    // Close above-side anchor over the crash point (the pilot sits ~6u above it);
+    // updateTimeline replaces this with the exact pilot-relative anchor.
+    this.camPos = this.offsetFrom(crashPos, -18, 52, 36);
     this.lookTarget = { x: crashPos.x, y: crashPos.y, z: crashPos.z + 18 };
     this.focalLength = GAME_CONFIG.DEFAULT_FOCAL_LENGTH;
   }
 
-  private computeWitnessPos(t: number): Vector3 {
-    // Base side-witness offset in crash-local frame + gentle cinematic float
-    const lf = -32 + t * 2.2;
-    const lr = 72 - Math.min(t, 5.5) * 2.1;
-    const lu = 28 + Math.min(t, 4.0) * 1.4;
+  /** Offset from a base point in the crash-local frame (f forward, r right, u up). */
+  private offsetFrom(base: Vector3, lf: number, lr: number, lu: number): Vector3 {
     return {
-      x: this.originPos.x + lf * this.sinYaw + lr * this.cosYaw,
-      y: this.originPos.y + lf * this.cosYaw - lr * this.sinYaw,
-      z: Math.max(24, this.originPos.z + lu),
+      x: base.x + lf * this.sinYaw + lr * this.cosYaw,
+      y: base.y + lf * this.cosYaw - lr * this.sinYaw,
+      z: Math.max(24, base.z + lu),
+    };
+  }
+
+  private computeCamPos(elapsed: number, pilotPos: Vector3, jetPos: Vector3): Vector3 {
+    // Close-up above-side of the pilot while ejecting / parachuting.
+    const close = this.offsetFrom(pilotPos, -18, 52, 30);
+    // Wider framing for the rendezvous: room for the jet sweeping in below.
+    const wide = this.offsetFrom(jetPos, -32, 68, 44);
+    // Departure: arc from the wide crash framing all the way to directly
+    // behind the jet (the player's chase angle), following it as it accelerates
+    // away — the handoff back to the chase rig is then nearly seamless.
+    const chase = this.offsetFrom(jetPos, -62, 6, 19);
+
+    const toWide = smoothstep01((elapsed - RESCUE_TIMELINE.PARACHUTE_END) / (RESCUE_TIMELINE.RENDEZVOUS_END - RESCUE_TIMELINE.PARACHUTE_END));
+    const toChase = smoothstep01((elapsed - RESCUE_TIMELINE.CLOSING_END) / 1.2);
+    const mid: Vector3 = {
+      x: close.x + (wide.x - close.x) * toWide,
+      y: close.y + (wide.y - close.y) * toWide,
+      z: close.z + (wide.z - close.z) * toWide,
+    };
+    return {
+      x: mid.x + (chase.x - mid.x) * toChase,
+      y: mid.y + (chase.y - mid.y) * toChase,
+      z: mid.z + (chase.z - mid.z) * toChase,
     };
   }
 
   updateTimeline(dt: number, elapsed: number, pilotPos: Vector3, jetPos: Vector3): void {
     this.elapsed = elapsed;
-    this.camPos = this.computeWitnessPos(elapsed);
+    this.camPos = this.computeCamPos(elapsed, pilotPos, jetPos);
 
     // Smooth handoff of camera gaze from pilot (0..3.6s) toward rescue jet (5.0s+)
     const blendStart = RESCUE_TIMELINE.PARACHUTE_END;
@@ -63,10 +85,12 @@ export class RescueCamera implements CameraRig {
     this.lookTarget =
       dt <= 0 ? desiredTarget : expLerpVec3(this.lookTarget, desiredTarget, rate, dt);
 
-    // Slight focal zoom-in during rendezvous & boarding, easing back at departure
+    // Close-up focal while following the pilot, a smaller push-in at rendezvous,
+    // easing back to the standard focal for departure.
+    const closeZoom = 46 * (1 - smoothstep01((elapsed - RESCUE_TIMELINE.PARACHUTE_END) / 1.4));
     const zoomIn = smoothstep01((elapsed - 3.2) / 1.2);
     const zoomOut = smoothstep01((elapsed - RESCUE_TIMELINE.CLOSING_END) / 1.4);
-    const desiredFocal = GAME_CONFIG.DEFAULT_FOCAL_LENGTH + 28 * zoomIn * (1 - zoomOut);
+    const desiredFocal = GAME_CONFIG.DEFAULT_FOCAL_LENGTH + closeZoom + 18 * zoomIn * (1 - zoomOut);
     this.focalLength = dt <= 0 ? desiredFocal : expLerp(this.focalLength, desiredFocal, 4.5, dt);
   }
 

@@ -90,8 +90,8 @@ export function generateIslandChunk(
       const warpX = fbm2D(sx * 0.06, sy * 0.06, seed + 17, 3) - 0.5;
       const warpY = fbm2D(sx * 0.06 + 5.2, sy * 0.06 + 1.3, seed + 53, 3) - 0.5;
       const elevationNoise = fbm2D(
-        (sx + warpX * 10) * 0.075,
-        (sy + warpY * 10) * 0.075,
+        (sx + warpX * 10) * 0.055,
+        (sy + warpY * 10) * 0.055,
         seed,
         4
       );
@@ -105,7 +105,7 @@ export function generateIslandChunk(
         radialFalloff = clamp(1 - dist * 1.08, -0.4, 1);
       }
 
-      const raw = radialFalloff * 0.72 + (elevationNoise - 0.38) * 0.78;
+      const raw = radialFalloff * 0.72 + (elevationNoise - 0.38) * 0.48;
       const level = raw > 0.1 ? clamp(1 + Math.floor((raw - 0.1) / 0.065), 1, 11) : 0;
       row.push(level);
     }
@@ -167,7 +167,7 @@ export class IslandTerrain {
         const jitterY = (hash2D(gx, gy, seed + 617) - 0.5) * cellSize * 0.28;
 
         const treeRoll = hash2D(gx, gy, seed + 991);
-        const treeThresh = this.biome === 'rocky' ? 0.82 : this.biome === 'volcanic' ? 0.9 : 0.62;
+        const treeThresh = this.biome === 'rocky' ? 0.82 : this.biome === 'volcanic' ? 0.9 : 0.78;
         const hasTree = level >= 2 && level <= 7 && treeRoll > treeThresh;
         const isPalm = (this.biome === 'tropical' || this.biome === 'atoll') && level <= 3;
 

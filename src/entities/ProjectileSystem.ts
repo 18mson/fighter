@@ -53,17 +53,23 @@ export class ProjectileSystem {
     const sinPitch = Math.sin(aircraft.pitch);
     const speed = aircraft.speed + 520;
 
-    // Right vector for twin wing-mounted cannons (+ optional center bolt)
+    // Right vector for twin wing-mounted cannons (+ optional center bolt).
+    // Wing guns sit at the wing leading edge (~±12 lateral, ~+1 forward in
+    // world units — the wingtips are swept well aft of the nose), so bolts
+    // visibly leave the wings in every view, overhead included. The optional
+    // center bolt (spreadShot) instead sits at the nose tip (~+13 forward).
     const rightX = cosYaw;
     const rightY = -sinYaw;
     const sides = spreadShot ? [-1, 0, 1] : [-1, 1];
 
     for (const side of sides) {
+      const fwd = side === 0 ? 13 : 1;
+      const lat = side * 12;
       this.spawn(
         {
-          x: aircraft.position.x + sinYaw * 14 + rightX * side * 12,
-          y: aircraft.position.y + cosYaw * 14 + rightY * side * 12,
-          z: aircraft.position.z + 2,
+          x: aircraft.position.x + sinYaw * fwd + rightX * lat,
+          y: aircraft.position.y + cosYaw * fwd + rightY * lat,
+          z: aircraft.position.z + (side === 0 ? 2 : 1),
         },
         {
           x: sinYaw * cosPitch * speed,
@@ -172,9 +178,33 @@ export class ProjectileSystem {
       }
 
       const size = Math.max(2, Math.round(3.5 * proj.scale));
+      // Tracer streak behind the bolt: bolts move ~12 units/frame, so a bare
+      // dot teleports; the streak connects it back to its wing gun so the
+      // shots visibly stream out of the wings (right and left).
+      const tail = {
+        x: p.position.x - p.velocity.x * 0.035,
+        y: p.position.y - p.velocity.y * 0.035,
+        z: p.position.z - p.velocity.z * 0.035,
+      };
+      const tailProj = projectPoint(tail, camera, { width, height });
       out.push({
         depth: proj.depth,
         draw: (ctx) => {
+          if (tailProj.visible) {
+            ctx.lineCap = 'round';
+            ctx.strokeStyle = '#f97316';
+            ctx.lineWidth = Math.max(1, size * 0.55);
+            ctx.beginPath();
+            ctx.moveTo(tailProj.screenX, tailProj.screenY);
+            ctx.lineTo(proj.screenX, proj.screenY);
+            ctx.stroke();
+            ctx.strokeStyle = '#fef08a';
+            ctx.lineWidth = Math.max(1, size * 0.28);
+            ctx.beginPath();
+            ctx.moveTo(tailProj.screenX, tailProj.screenY);
+            ctx.lineTo(proj.screenX, proj.screenY);
+            ctx.stroke();
+          }
           ctx.fillStyle = '#fef08a';
           ctx.fillRect(
             Math.round(proj.screenX - size * 0.5),

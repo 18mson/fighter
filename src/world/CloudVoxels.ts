@@ -21,9 +21,14 @@ export const FACE_PY = 4;
 export const FACE_NY = 8;
 export const FACE_PZ = 16;
 export const FACE_NZ = 32;
+/** Solid voxel with no 6-neighbour face, but an empty diagonal neighbour: a ray can
+ * enter it through the corner, so the rasterizer must still draw it (synthesised vis). */
+export const FACE_CORNER = 64;
 
 /** Dome radius as a fraction of the puff radius, so lobes keep the footprint of the original layout. */
 const DOME_R = 0.95;
+/** Vertical squash: clouds are built at half their layout thickness. */
+const HEIGHT_SCALE = 0.5;
 
 /** Erosion: hp fraction lost per second at the contact centre, and how far the weaker "abrasion" band reaches. */
 export const ERODE_RATE = 16;
@@ -94,6 +99,22 @@ function computeFaces(
         if (j === 0 || hp[idx - nx] < HP_MIN) f |= FACE_NY;
         if (k === nz - 1 || hp[idx + sz] < HP_MIN) f |= FACE_PZ;
         if (k === 0 || hp[idx - sz] < HP_MIN) f |= FACE_NZ;
+        if (f === 0) {
+          // Corner surface: no axis neighbour is empty, but a diagonal one is —
+          // the rasterizer draws these so diagonal ray entries are not see-through.
+          outer: for (let dk = -1; dk <= 1; dk++) {
+            for (let dj = -1; dj <= 1; dj++) {
+              for (let di = -1; di <= 1; di++) {
+                if (di === 0 && dj === 0 && dk === 0) continue;
+                const ni = i + di, nj = j + dj, nk = k + dk;
+                if (ni < 0 || nj < 0 || nk < 0 || ni >= nx || nj >= ny || nk >= nz || hp[ni + nj * nx + nk * sz] < HP_MIN) {
+                  f = FACE_CORNER;
+                  break outer;
+                }
+              }
+            }
+          }
+        }
         faces[idx] = f;
       }
     }
@@ -192,8 +213,8 @@ export class CloudVolume {
       maxX = Math.max(maxX, p.dx + reach);
       minY = Math.min(minY, p.dy - reach);
       maxY = Math.max(maxY, p.dy + reach);
-      minZ = Math.min(minZ, p.dz - 0.3 * p.radius);
-      maxZ = Math.max(maxZ, p.dz + 0.95 * p.radius + 4);
+      minZ = Math.min(minZ, Math.floor(((p.dz - 0.3 * p.radius) * HEIGHT_SCALE) / vs) * vs);
+      maxZ = Math.max(maxZ, (p.dz + 0.7 * p.radius + 4) * HEIGHT_SCALE);
     }
     this.ox = Math.floor(minX / vs - 1) * vs;
     this.oy = Math.floor(minY / vs - 1) * vs;
@@ -222,8 +243,8 @@ export class CloudVolume {
     const { nx, ny, nz, vs, hp } = level;
     for (const p of puffs) {
       const R = p.radius * DOME_R;
-      const z0 = p.dz - 0.3 * p.radius;
-      const height = p.radius * 0.95 + 4;
+      const z0 = Math.floor(((p.dz - 0.3 * p.radius) * HEIGHT_SCALE) / vs) * vs;
+      const height = (p.radius * 0.58 + 4) * HEIGHT_SCALE;
       const ph1 = rng.range(0, Math.PI * 2);
       const ph2 = rng.range(0, Math.PI * 2);
       const a1 = rng.range(0.08, 0.16);

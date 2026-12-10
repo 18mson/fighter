@@ -24,6 +24,8 @@ export interface HudState {
   repairCooldown: number;
   activeBuffs: readonly BuffId[];
   cameraMode: CameraMode;
+  /** False while the camera is still swooping into the cockpit; HUD appears once settled. */
+  cockpitHudVisible?: boolean;
   quality: QualityPreset;
   seed: number;
   mouseSteer: boolean;

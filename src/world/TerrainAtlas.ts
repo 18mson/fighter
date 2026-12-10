@@ -8,6 +8,14 @@ export const CELL_SIZE = TILE_SIZE / TILE_CELLS; // 8 world units per cell
 export const STRIDE = TILE_CELLS + 1; // 65 samples per side for boundary-free bilinear filtering
 export const MACRO_SIZE = 768;
 export const MAX_WORLD_HEIGHT = 136;
+/** Height of one Minecraft-style terrace step. Land heights snap to band centres. */
+export const TERRACE_STEP = 9;
+
+/** Snaps a continuous elevation to the centre of its terrace band (0 stays sea level). */
+export function quantizeTerraceHeight(raw: number): number {
+  if (raw <= 0) return 0;
+  return Math.min(MAX_WORLD_HEIGHT, Math.floor(raw / TERRACE_STEP) * TERRACE_STEP + TERRACE_STEP * 0.5);
+}
 
 export const MAT_SAND = 0;
 export const MAT_GRASS = 1;
@@ -86,7 +94,6 @@ export class TerrainTile {
   readonly lightNx: Float32Array;
   readonly lightNy: Float32Array;
   readonly lightNz: Float32Array;
-  readonly grain: Float32Array;
   readonly blockMaxH: Float32Array;
   readonly biome: IslandBiome;
   readonly tileMaxH: number;
@@ -100,7 +107,6 @@ export class TerrainTile {
     lightNx: Float32Array,
     lightNy: Float32Array,
     lightNz: Float32Array,
-    grain: Float32Array,
     blockMaxH: Float32Array,
     biome: IslandBiome,
     tileMaxH: number
@@ -115,44 +121,27 @@ export class TerrainTile {
     this.lightNx = lightNx;
     this.lightNy = lightNy;
     this.lightNz = lightNz;
-    this.grain = grain;
     this.blockMaxH = blockMaxH;
     this.biome = biome;
     this.tileMaxH = tileMaxH;
   }
 
+  // Nearest lattice sample (no bilinear): height is flat across a cell and jumps
+  // in a vertical riser at the cell border, i.e. stacked voxel layers.
   sampleHeightLocal(lx: number, ly: number): number {
-    const gx = lx * (1 / CELL_SIZE);
-    const gy = ly * (1 / CELL_SIZE);
-    const ix = gx < 0 ? 0 : gx >= TILE_CELLS ? TILE_CELLS - 1 : gx | 0;
-    const iy = gy < 0 ? 0 : gy >= TILE_CELLS ? TILE_CELLS - 1 : gy | 0;
-    const fx = gx - ix;
-    const fy = gy - iy;
-    const idx = iy * STRIDE + ix;
-    const h00 = this.heights[idx];
-    const h10 = this.heights[idx + 1];
-    const h01 = this.heights[idx + STRIDE];
-    const h11 = this.heights[idx + STRIDE + 1];
-    const h0 = h00 + (h10 - h00) * fx;
-    const h1 = h01 + (h11 - h01) * fx;
-    return h0 + (h1 - h0) * fy;
+    const gx = lx * (1 / CELL_SIZE) + 0.5;
+    const gy = ly * (1 / CELL_SIZE) + 0.5;
+    const ix = gx < 0 ? 0 : gx >= TILE_CELLS ? TILE_CELLS : gx | 0;
+    const iy = gy < 0 ? 0 : gy >= TILE_CELLS ? TILE_CELLS : gy | 0;
+    return this.heights[iy * STRIDE + ix];
   }
 
   sampleElevLocal(lx: number, ly: number): number {
-    const gx = lx * (1 / CELL_SIZE);
-    const gy = ly * (1 / CELL_SIZE);
-    const ix = gx < 0 ? 0 : gx >= TILE_CELLS ? TILE_CELLS - 1 : gx | 0;
-    const iy = gy < 0 ? 0 : gy >= TILE_CELLS ? TILE_CELLS - 1 : gy | 0;
-    const fx = gx - ix;
-    const fy = gy - iy;
-    const idx = iy * STRIDE + ix;
-    const e00 = this.elev[idx];
-    const e10 = this.elev[idx + 1];
-    const e01 = this.elev[idx + STRIDE];
-    const e11 = this.elev[idx + STRIDE + 1];
-    const e0 = e00 + (e10 - e00) * fx;
-    const e1 = e01 + (e11 - e01) * fx;
-    return e0 + (e1 - e0) * fy;
+    const gx = lx * (1 / CELL_SIZE) + 0.5;
+    const gy = ly * (1 / CELL_SIZE) + 0.5;
+    const ix = gx < 0 ? 0 : gx >= TILE_CELLS ? TILE_CELLS : gx | 0;
+    const iy = gy < 0 ? 0 : gy >= TILE_CELLS ? TILE_CELLS : gy | 0;
+    return this.elev[iy * STRIDE + ix];
   }
 }
 
@@ -305,7 +294,6 @@ export class TerrainAtlas {
     const lightNx = new Float32Array(STRIDE * STRIDE);
     const lightNy = new Float32Array(STRIDE * STRIDE);
     const lightNz = new Float32Array(STRIDE * STRIDE);
-    const grain = new Float32Array(STRIDE * STRIDE);
     const blockMaxH = new Float32Array(64);
 
     const wxBase = tx * TILE_SIZE;
@@ -373,10 +361,8 @@ export class TerrainAtlas {
                 const rim = 1 - norm / 0.24;
                 rawH -= rim * f.peakH * 0.42;
               }
-
-              const step = 6.0;
-              const terraced = Math.floor(rawH / step) * step;
-              rawH = rawH * 0.72 + terraced * 0.28;
+              // No partial terracing here: the hard snap to terrace bands happens
+              // when heights are stored below, so slopes stay flat-then-vertical.
             }
 
             if (rawH > bestElev) {
@@ -391,14 +377,14 @@ export class TerrainAtlas {
 
         const idx = gy * STRIDE + gx;
         elev[idx] = bestElev;
-        const clampedH = bestElev > 0 ? Math.min(MAX_WORLD_HEIGHT, bestElev) : 0;
+        const clampedH = quantizeTerraceHeight(bestElev);
         heights[idx] = clampedH;
         cellBiome[idx] = bestBiomeCode;
         if (clampedH > maxLand) maxLand = clampedH;
       }
     }
 
-    // Bake unit normals, organic foliage material & micro-grain once per tile (eliminates 4 bilinear lookups per pixel!)
+    // Bake unit normals & organic foliage material once per tile (eliminates 4 bilinear lookups per pixel!)
     if (maxLand > 0) {
       const twoCell = CELL_SIZE * 2;
       for (let gy = 0; gy < STRIDE; gy++) {
@@ -426,11 +412,10 @@ export class TerrainAtlas {
 
           // Continuous organic noise for forest groves (zero blocky squares!)
           const groveNoise = fbm3(wx * 0.012 + 3.1, wy * 0.012 - 2.7, this.seed + 811);
-          const fineGrain = (fastHashInt(tx * 64 + gx, ty * 64 + gy, 17) - 0.5) * 0.16;
-          grain[idx] = fineGrain;
 
           const b = cellBiome[idx];
-          if (hz < 3.6 && slope < 0.27) {
+          // First terrace (band centre 4.5) is the beach band around the island.
+          if (hz < TERRACE_STEP && slope < 0.27) {
             matId[idx] = b === 3 && groveNoise > 0.45 ? MAT_ROCK : MAT_SAND;
           } else if (slope > 0.24) {
             matId[idx] = b === 2 && hz > 54 && groveNoise > 0.56 ? MAT_LAVA : MAT_ROCK;
@@ -477,7 +462,6 @@ export class TerrainAtlas {
       lightNx,
       lightNy,
       lightNz,
-      grain,
       blockMaxH,
       dominantBiome,
       maxLand

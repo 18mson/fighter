@@ -1,6 +1,6 @@
 import { GAME_CONFIG } from '../core/GameConfig';
 import type { AircraftState, CameraMode, CameraState } from '../types';
-import { expLerp, expLerpAngle, expLerpVec3 } from '../utils/MathUtils';
+import { expLerp, expLerpAngle, expLerpVec3, lerpAngle } from '../utils/MathUtils';
 import type { CameraRig } from './Camera';
 import { ChaseCamera } from './ChaseCamera';
 import { CockpitCamera } from './CockpitCamera';
@@ -8,12 +8,23 @@ import { OverheadCamera } from './OverheadCamera';
 
 const MODE_ORDER: CameraMode[] = ['chase', 'overhead', 'cockpit'];
 const DEFAULT_TRANSITION_SPEED = 7.5;
+/** Seconds the camera swoops from its previous POV into a cinematic rig's angle. */
+export const CINEMATIC_BLEND_SECONDS = 0.9;
+/** Seconds the camera arcs forward over the spine into the cockpit. */
+export const COCKPIT_BLEND_SECONDS = 1.05;
+
+function smootherstep01(t: number): number {
+  const c = Math.max(0, Math.min(1, t));
+  return c * c * c * (c * (c * 6 - 15) + 10);
+}
 
 export class CameraController {
   private mode: CameraMode = 'chase';
   private transitionSpeed = DEFAULT_TRANSITION_SPEED;
   private cinematicRig: CameraRig | null = null;
-  private returnBlendTimer = 0;
+  private blendFrom: CameraState | null = null;
+  private blendT = 1;
+  private blendDuration = CINEMATIC_BLEND_SECONDS;
 
   private readonly rigs: Record<CameraMode, CameraRig> = {
     chase: new ChaseCamera(),
@@ -34,12 +45,19 @@ export class CameraController {
   }
 
   setMode(mode: CameraMode): void {
+    if (mode === this.mode) return;
     this.mode = mode;
+    // Animated entry into the cockpit: swoop forward along a lifted arc over
+    // the spine and settle into the seat, instead of an exp-lerp dash through
+    // the fuselage. Applies however the mode was selected (key, HUD, harness).
+    if (mode === 'cockpit' && !this.cinematicRig) {
+      this.captureBlendFrom(COCKPIT_BLEND_SECONDS);
+    }
   }
 
   cycleMode(): CameraMode {
     const idx = MODE_ORDER.indexOf(this.mode);
-    this.mode = MODE_ORDER[(idx + 1) % MODE_ORDER.length];
+    this.setMode(MODE_ORDER[(idx + 1) % MODE_ORDER.length]);
     return this.mode;
   }
 
@@ -47,18 +65,44 @@ export class CameraController {
     this.transitionSpeed = Math.max(1, speed);
   }
 
+  private captureBlendFrom(duration: number = CINEMATIC_BLEND_SECONDS): void {
+    this.blendFrom = {
+      position: { ...this.state.position },
+      yaw: this.state.yaw,
+      pitch: this.state.pitch,
+      roll: this.state.roll,
+      focalLength: this.state.focalLength,
+    };
+    this.blendT = 0;
+    this.blendDuration = duration;
+  }
+
   beginCinematic(rig: CameraRig): void {
     this.cinematicRig = rig;
-    this.returnBlendTimer = 0;
+    // Remember the current POV so update() can swoop from it into the rig's
+    // angle instead of cutting (or drifting) there.
+    this.captureBlendFrom();
   }
 
   endCinematic(): void {
     this.cinematicRig = null;
-    this.returnBlendTimer = 1.15;
+    // Swoop back to the player's own rig the same way: a lifted arc from the
+    // cinematic angle to behind-the-plane, never an instant snap.
+    this.captureBlendFrom(this.mode === 'cockpit' ? COCKPIT_BLEND_SECONDS : CINEMATIC_BLEND_SECONDS);
   }
 
   isCinematic(): boolean {
     return this.cinematicRig !== null;
+  }
+
+  /** True while a swoop blend (cinematic or cockpit entry) is still travelling. */
+  isTransitioning(): boolean {
+    return this.blendFrom !== null && this.blendT < 1;
+  }
+
+  /** Cockpit camera fully arrived: in cockpit mode, not cinematic, blend done. */
+  isCockpitSettled(): boolean {
+    return this.mode === 'cockpit' && !this.cinematicRig && !this.isTransitioning();
   }
 
   snapToTarget(aircraft: AircraftState): void {
@@ -71,22 +115,55 @@ export class CameraController {
       roll: target.roll,
       focalLength: target.focalLength,
     };
+    this.blendFrom = null;
+    this.blendT = 1;
   }
 
   update(aircraft: AircraftState, dt: number): void {
     const activeRig = this.cinematicRig ?? this.rigs[this.mode];
     const target = activeRig.computeTarget(aircraft);
 
+    // Swoop: for the first moments after entering (or leaving) a cinematic,
+    // travel from the captured previous POV to the rig's (moving) angle along
+    // a lifted arc, with smootherstep easing — rushing in, settling onto the
+    // rig as the blend ends. Never an instant snap.
+    if (this.blendFrom && this.blendT < 1) {
+      this.blendT = Math.min(1, this.blendT + dt / this.blendDuration);
+      const s = smootherstep01(this.blendT);
+      const from = this.blendFrom;
+      const dist = Math.hypot(
+        target.position.x - from.position.x,
+        target.position.y - from.position.y,
+        target.position.z - from.position.z
+      );
+      const lift = Math.max(6, Math.min(36, dist * 0.18));
+      const cx = (from.position.x + target.position.x) / 2;
+      const cy = (from.position.y + target.position.y) / 2;
+      const cz = (from.position.z + target.position.z) / 2 + lift;
+      const a = (1 - s) * (1 - s);
+      const b = 2 * (1 - s) * s;
+      const c = s * s;
+      this.state = {
+        position: {
+          x: a * from.position.x + b * cx + c * target.position.x,
+          y: a * from.position.y + b * cy + c * target.position.y,
+          z: a * from.position.z + b * cz + c * target.position.z,
+        },
+        yaw: lerpAngle(from.yaw, target.yaw, s),
+        pitch: from.pitch + (target.pitch - from.pitch) * s,
+        roll: from.roll + (target.roll - from.roll) * s,
+        focalLength: from.focalLength + (target.focalLength - from.focalLength) * s,
+      };
+      if (this.blendT >= 1) this.blendFrom = null;
+      return;
+    }
+
     let baseSpeed = this.transitionSpeed;
     if (this.cinematicRig) {
       baseSpeed = 4.5;
-    } else if (this.returnBlendTimer > 0) {
-      this.returnBlendTimer = Math.max(0, this.returnBlendTimer - dt);
-      const t = 1 - this.returnBlendTimer / 1.15;
-      baseSpeed = 2.6 + t * (this.transitionSpeed - 2.6);
     }
 
-    const isCockpitActive = !this.cinematicRig && this.mode === 'cockpit' && this.returnBlendTimer <= 0;
+    const isCockpitActive = !this.cinematicRig && this.mode === 'cockpit' && this.blendT >= 1;
     const posSpeed = isCockpitActive ? baseSpeed * 2.4 : baseSpeed;
     const rotSpeed = isCockpitActive ? baseSpeed * 2.2 : baseSpeed * 1.15;
 

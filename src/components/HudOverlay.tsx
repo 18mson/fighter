@@ -36,6 +36,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({ onAction }) => {
     repairCooldown,
     activeBuffs,
     cameraMode,
+    cockpitHudVisible,
     quality,
     seed,
     weather,
@@ -84,7 +85,8 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({ onAction }) => {
   const lsrPct = Math.round(Math.max(0, Math.min(1, cannonEnergy)) * 100);
   const lsrClass = cannonOverheated ? 'crit' : cannonEnergy <= 0.3 ? 'warn' : 'on';
 
-  const isCockpit = cameraMode === 'cockpit' && ejectionPhase === 'idle';
+  // Cockpit HUD only once the entry swoop has settled into the seat.
+  const isCockpit = cameraMode === 'cockpit' && ejectionPhase === 'idle' && cockpitHudVisible !== false;
 
   const buffCounts = new Map<BuffId, number>();
   for (const id of activeBuffs) {

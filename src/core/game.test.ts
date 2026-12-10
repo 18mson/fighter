@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { GAME_CONFIG, QUALITY_HEIGHTS, QUALITY_VIEW_DISTANCE } from './GameConfig';
 import { CameraController } from '../camera/CameraController';
+import { OverheadCamera } from '../camera/OverheadCamera';
+import { ChaseCamera } from '../camera/ChaseCamera';
+import { CockpitCamera } from '../camera/CockpitCamera';
 import { RescueCamera } from '../camera/RescueCamera';
 import { packAbgr, PixelBuffer, unpackRgb } from '../engine/PixelBuffer';
 import { projectPoint, setProjectionViewport } from '../engine/Projection';
@@ -12,8 +15,11 @@ import {
 import {
   EjectionSequence,
   PILOT_SEAT_OFFSET,
+  PILOT_TO_JET_UNIT,
   RESCUE_TIMELINE,
 } from '../entities/EjectionSequence';
+import { WreckSystem } from '../entities/WreckSystem';
+import { ProjectileSystem } from '../entities/ProjectileSystem';
 import { EVADE_TTI_MAX, MissileSystem } from '../entities/MissileSystem';
 import { computeFogFactor } from '../rendering/AtmosphereRenderer';
 import {
@@ -30,7 +36,7 @@ import { sampleMaterialFogDither, WORLD_FOG_CACHES, WORLD_PALETTES } from '../re
 import { RenderProfiler } from '../rendering/RenderProfiler';
 import { TerrainRaycaster } from '../rendering/TerrainRaycaster';
 import { CloudField } from '../world/CloudGenerator';
-import { TerrainAtlas } from '../world/TerrainAtlas';
+import { TerrainAtlas, TERRACE_STEP } from '../world/TerrainAtlas';
 import { parseQueryHarness } from './QueryHarness';
 import { RoguelikeManager } from './RoguelikeManager';
 import type { CameraState } from '../types';
@@ -125,6 +131,51 @@ describe('Angle & Camera Transitions', () => {
     const overheadZ = controller.getState().position.z;
     expect(overheadZ).toBeGreaterThan(chaseZ + 150);
   });
+
+  it('arcs smoothly into the cockpit when switching camera modes', () => {
+    const controller = new CameraController();
+    const player = createInitialAircraftState();
+    controller.snapToTarget(player); // chase POV behind the plane
+    const startPos = { ...controller.getState().position };
+    const cockpitTarget = new CockpitCamera().computeTarget(player);
+    const distToCockpit = (p: { x: number; y: number; z: number }) =>
+      Math.hypot(p.x - cockpitTarget.position.x, p.y - cockpitTarget.position.y, p.z - cockpitTarget.position.z);
+    const startDist = distToCockpit(startPos);
+    expect(startDist).toBeGreaterThan(60);
+
+    controller.setMode('cockpit');
+    // Not instant: barely moved after the first frame, and the cockpit HUD
+    // must stay hidden until the swoop settles into the seat.
+    expect(controller.isCockpitSettled()).toBe(false);
+    controller.update(player, 1 / 60);
+    expect(controller.isCockpitSettled()).toBe(false);
+    expect(distToCockpit(controller.getState().position)).toBeGreaterThan(startDist * 0.8);
+    // Mid-arc the camera is lifted over the spine, above the straight line.
+    for (let i = 0; i < 30; i++) controller.update(player, 1 / 60);
+    expect(controller.getState().position.z).toBeGreaterThan((startPos.z + cockpitTarget.position.z) / 2 + 3);
+    // Settles into the cockpit seat position; only now does the HUD appear.
+    for (let i = 0; i < 60; i++) controller.update(player, 1 / 60);
+    expect(distToCockpit(controller.getState().position)).toBeLessThan(3);
+    expect(controller.isCockpitSettled()).toBe(true);
+  });
+
+  it('keeps fixed overhead framing distance at every altitude (no zoom-in under clouds)', () => {
+    const rig = new OverheadCamera();
+    const aircraft = createInitialAircraftState();
+    // Low over the sea: camera still climbs the full +145 above the plane, so
+    // clouds above the plane render between camera and plane from above
+    // instead of the camera shrinking in close underneath them.
+    aircraft.position.z = 10;
+    const low = rig.computeTarget(aircraft);
+    expect(low.position.z).toBe(10 + rig.heightOffset);
+    const fwd = Math.hypot(low.position.x - aircraft.position.x, low.position.y - aircraft.position.y);
+    expect(fwd).toBeCloseTo(rig.forwardOffset, 5);
+    // Above the layer the same fixed framing applies.
+    aircraft.position.z = 300;
+    const high = rig.computeTarget(aircraft);
+    expect(high.position.z).toBe(300 + rig.heightOffset);
+    expect(Math.hypot(high.position.x - aircraft.position.x, high.position.y - aircraft.position.y)).toBeCloseTo(rig.forwardOffset, 5);
+  });
 });
 
 describe('AircraftPhysics', () => {
@@ -210,6 +261,35 @@ describe('AircraftPhysics', () => {
   });
 });
 
+describe('ProjectileSystem wing guns', () => {
+  it('spawns twin bolts at the wings (right and left), center bolt only with spread shot', () => {
+    const aircraft = createInitialAircraftState();
+    aircraft.position = { x: 0, y: 0, z: 100 };
+    aircraft.yaw = 0;
+    aircraft.pitch = 0;
+    aircraft.speed = 100;
+
+    const ps = new ProjectileSystem();
+    ps.fire(aircraft, false);
+    const bolts = ps.getActiveProjectiles().filter((p) => p.active);
+    expect(bolts.length).toBe(2);
+    expect(bolts.map((b) => b.position.x).sort()).toEqual([-12, 12]);
+    // Wing leading-edge station: right at the aircraft centerline longitudinally,
+    // far behind where the old spawn put them (ahead of the nose).
+    for (const b of bolts) {
+      expect(b.position.y).toBeCloseTo(1, 5);
+      expect(b.position.z).toBeCloseTo(101, 5);
+    }
+
+    const ps3 = new ProjectileSystem();
+    ps3.fire(aircraft, true);
+    const bolts3 = ps3.getActiveProjectiles().filter((p) => p.active);
+    expect(bolts3.length).toBe(3);
+    const center = bolts3.find((b) => b.position.x === 0);
+    expect(center?.position.y).toBeCloseTo(13, 5); // nose-tip station for the 3rd bolt
+  });
+});
+
 describe('EjectionSequence & RescueCamera', () => {
   it('progresses deterministically through eject, parachute, rendezvous, boarding, closing, departure and completes', () => {
     const seq = new EjectionSequence();
@@ -241,6 +321,47 @@ describe('EjectionSequence & RescueCamera', () => {
     expect(finalRes.finalYaw).toBeCloseTo(0.4, 5);
     expect(finalRes.finalSpeed).toBe(220);
     expect(finalRes.finalPitch).toBe(0);
+  });
+
+  it('opens the canopy from the body before launching the pilot, and the wreck canopy stays open', () => {
+    const seq = new EjectionSequence();
+    seq.start({ x: 0, y: 0, z: 20 }, 0);
+    const seatU = seq.computePilotLocal(0).u;
+    // Still seated at seat height while the canopy swings open...
+    expect(seq.computePilotLocal(0.15).u).toBe(seatU);
+    expect(seq.computePilotLocal(0.3).u).toBe(seatU);
+    // ...fully launched by the end of the eject phase.
+    expect(seq.computePilotLocal(RESCUE_TIMELINE.EJECT_END).u).toBeGreaterThan(70);
+    seq.update(0.3);
+    expect((seq as any).canopyOpen).toBeCloseTo(1, 5);
+
+    // Player wreck: canopy hinges open after the crash and stays open.
+    const ws = new WreckSystem();
+    const evts: any[] = [];
+    ws.spawn({ x: 0, y: 0, z: 500 }, { x: 0, y: 0, z: 0 }, 0, 0, 0, false);
+    ws.update(0.15, () => 0, evts);
+    expect(ws.exportState()[0].canopyOpen).toBeCloseTo(0.5, 5);
+    ws.update(0.3, () => 0, evts);
+    expect(ws.exportState()[0].canopyOpen).toBe(1);
+    ws.update(0.5, () => 0, evts);
+    expect(ws.exportState()[0].canopyOpen).toBe(1);
+
+    // Enemy wrecks keep their canopy shut.
+    const wsE = new WreckSystem();
+    wsE.spawn({ x: 0, y: 0, z: 500 }, { x: 0, y: 0, z: 0 }, 0, 0, 0, true);
+    wsE.update(1, () => 0, evts);
+    expect(wsE.exportState()[0].canopyOpen).toBe(0);
+  });
+
+  it('sizes the pilot to fit under the canopy and inside the cockpit cavity', () => {
+    // Seated pilot: head top ~15 pilot voxels, pivotZ 3 -> 12 voxels above the
+    // seat pivot. Scaled into jet voxels over the seat (z=1.2) it must stay
+    // below the canopy top (~5.7 jet voxels), with arms inside the cavity.
+    const seatedHeadTopJetZ = 1.2 + (15 - 3) * PILOT_TO_JET_UNIT;
+    expect(seatedHeadTopJetZ).toBeLessThan(5.7);
+    // Widest seated extent (arms ~9.4 pilot voxels) vs cavity width ~5.4 jet voxels.
+    expect(9.4 * PILOT_TO_JET_UNIT).toBeLessThan(5.4);
+    expect(PILOT_TO_JET_UNIT).toBeLessThanOrEqual(0.4);
   });
 
   it('maintains continuous trajectories, aligns pilot on jet centerline, and is frame-rate independent', () => {
@@ -333,6 +454,95 @@ describe('EjectionSequence & RescueCamera', () => {
     expect(ctrl2.getMode()).toBe('cockpit');
     for (let i = 0; i < 180; i++) ctrl2.update(player, 1 / 60);
     expect(Math.abs(ctrl2.getState().position.z - (player.position.z + 6))).toBeLessThan(1.5);
+  });
+
+  it('frames a close above-side pilot shot, widens for the rescue jet, then settles behind it', () => {
+    const yaw = 0.5;
+    const sin = Math.sin(yaw), cos = Math.cos(yaw);
+    const rel = (camPos: { x: number; y: number; z: number }, base: { x: number; y: number; z: number }) => {
+      const dx = camPos.x - base.x, dy = camPos.y - base.y;
+      return {
+        f: dx * sin + dy * cos,
+        r: dx * cos - dy * sin,
+        u: camPos.z - base.z,
+        dist: Math.hypot(dx, dy, camPos.z - base.z),
+      };
+    };
+    const player = createInitialAircraftState();
+    const rescue = new RescueCamera();
+    rescue.reset({ x: 0, y: 0, z: 40 }, yaw);
+
+    // Parachute phase: close-up above and dominant-side of the pilot (not behind).
+    const pilot = { x: 20, y: 60, z: 110 };
+    rescue.updateTimeline(0, 2.0, pilot, { x: 500, y: 500, z: 60 });
+    const camA = rescue.computeTarget(player);
+    const a = rel(camA.position, pilot);
+    expect(a.dist).toBeLessThan(75);
+    expect(a.u).toBeGreaterThan(15);
+    expect(a.r).toBeGreaterThan(35);
+    expect(Math.abs(a.r)).toBeGreaterThan(Math.abs(a.f));
+    expect(camA.focalLength).toBeGreaterThan(240);
+
+    // Rendezvous: wider framing anchored on the incoming jet, room to see both.
+    const jet = { x: 60, y: 140, z: 100 };
+    rescue.updateTimeline(0, RESCUE_TIMELINE.RENDEZVOUS_END, pilot, jet);
+    const camB = rescue.computeTarget(player);
+    const b = rel(camB.position, jet);
+    expect(b.dist).toBeLessThan(120);
+    expect(b.r).toBeGreaterThan(40);
+    expect(b.u).toBeGreaterThan(25);
+
+    // Departure: camera settles behind the jet as it accelerates away.
+    const jetAway = { x: 300, y: 420, z: 160 };
+    rescue.updateTimeline(0, 7.2, jetAway, jetAway);
+    const camC = rescue.computeTarget(player);
+    const c = rel(camC.position, jetAway);
+    expect(c.f).toBeLessThan(-40);
+    expect(Math.abs(c.f)).toBeGreaterThan(Math.abs(c.r));
+  });
+
+  it('swoops smoothly from the chase POV into the crash camera angle instead of cutting', () => {
+    const controller = new CameraController();
+    const rescue = new RescueCamera();
+    rescue.reset({ x: 0, y: 0, z: 40 }, 0.5);
+    const pilot = { x: 0, y: 0, z: 46 };
+    rescue.updateTimeline(0, 0, pilot, pilot);
+    const player = createInitialAircraftState();
+    const target = rescue.computeTarget(player);
+    const startPos = { ...controller.getState().position };
+    const distTo = (p: { x: number; y: number; z: number }) =>
+      Math.hypot(p.x - target.position.x, p.y - target.position.y, p.z - target.position.z);
+    const startDist = distTo(startPos);
+    expect(startDist).toBeGreaterThan(60);
+
+    controller.beginCinematic(rescue);
+    // Not instant: one frame in, the camera has barely left the chase POV.
+    controller.update(player, 1 / 60);
+    expect(distTo(controller.getState().position)).toBeGreaterThan(startDist * 0.8);
+
+    // Mid-blend (~0.45s): halfway there but lifted above the straight line.
+    for (let i = 0; i < 26; i++) controller.update(player, 1 / 60);
+    const midZ = controller.getState().position.z;
+    const straightMidZ = (startPos.z + target.position.z) / 2;
+    expect(midZ).toBeGreaterThan(straightMidZ + 3);
+    expect(distTo(controller.getState().position)).toBeLessThan(startDist * 0.75);
+
+    // Blend complete: locked onto the rig's angle.
+    for (let i = 0; i < 63; i++) controller.update(player, 1 / 60);
+    expect(distTo(controller.getState().position)).toBeLessThan(3);
+    expect(Math.abs(controller.getState().yaw - target.yaw)).toBeLessThan(0.05);
+
+    // Leaving the cinematic swoops back to chase just as smoothly — no snap.
+    const chaseTarget = new ChaseCamera().computeTarget(player);
+    const distToChase = (p: { x: number; y: number; z: number }) =>
+      Math.hypot(p.x - chaseTarget.position.x, p.y - chaseTarget.position.y, p.z - chaseTarget.position.z);
+    const beforeReturn = distToChase(controller.getState().position);
+    expect(beforeReturn).toBeGreaterThan(40);
+    controller.endCinematic();
+    controller.update(player, 1 / 60);
+    expect(distToChase(controller.getState().position)).toBeGreaterThan(beforeReturn * 0.8);
+    for (let i = 0; i < 90; i++) controller.update(player, 1 / 60);
+    expect(distToChase(controller.getState().position)).toBeLessThan(3);
   });
 });
 
@@ -672,13 +882,13 @@ describe('PixelBuffer, Dither, Palette & QueryHarness (G0-G1)', () => {
 });
 
 describe('TerrainAtlas & TerrainRaycaster (G2-G3)', () => {
-  it('samples identical bilinear heights and renders chase/overhead quickly within budget', () => {
+  it('samples identical terraced heights and renders chase/overhead quickly within budget', () => {
     const atlas = new TerrainAtlas(421337);
     const pb = new PixelBuffer(384, 216);
     const raycaster = new TerrainRaycaster();
     atlas.prepareRenderWindow(0, 0, 6400);
 
-    // Deterministic bilinear height query
+    // Deterministic terraced height query
     const hA = atlas.getHeightAt(40, 180);
     const hB = atlas.getHeightAt(40, 180);
     expect(hA).toBe(hB);
@@ -725,7 +935,25 @@ describe('TerrainAtlas & TerrainRaycaster (G2-G3)', () => {
     expect(overheadMs).toBeLessThan(60);
   });
 
-  it('maintains continuous bilinear height continuity across tile boundaries', () => {
+  it('snaps land heights to flat Minecraft-style terraces with vertical risers', () => {
+    const atlas = new TerrainAtlas(421337);
+    // Every land height is 0 or a terrace band centre: TERRACE_STEP/2 + k * TERRACE_STEP.
+    const levels = new Set<number>();
+    for (let x = -360; x <= 360; x += 4) {
+      const h = atlas.getHeightAt(x, 180);
+      if (h > 0) {
+        const k = (h - TERRACE_STEP / 2) / TERRACE_STEP;
+        expect(Number.isInteger(k)).toBe(true);
+        levels.add(h);
+      }
+    }
+    // Coast-to-peak transect climbs several distinct stacked layers, not a smooth slope.
+    expect(levels.size).toBeGreaterThanOrEqual(5);
+    // Flat inside a cell: nearby points resolve to the same terrace height.
+    expect(atlas.getHeightAt(42, 182)).toBe(atlas.getHeightAt(45, 185));
+  });
+
+  it('maintains continuous height continuity across tile boundaries', () => {
     const atlas = new TerrainAtlas(421337);
     const hBefore = atlas.getHeightAt(511.999, 100);
     const hAt = atlas.getHeightAt(512.0, 100);
@@ -844,6 +1072,88 @@ describe('Banded dithering (clean pixel look)', () => {
     let sparkles = 0;
     for (let i = 0; i < W * H; i++) if (pb.pixels[i] >>> 0 === sparkle) sparkles++;
     expect(sparkles).toBeLessThan(W * H * 0.004);
+  });
+
+  it('renders island land without Bayer dither patterns', () => {
+    const W = 384;
+    const H = 216;
+    const atlas = new TerrainAtlas(421337);
+    const rc = new TerrainRaycaster();
+    const pb = new PixelBuffer(W, H);
+    const cam: CameraState = {
+      position: { x: 571, y: -612, z: 364 },
+      yaw: 2.3,
+      pitch: -1.28,
+      roll: 0,
+      focalLength: 210,
+    };
+    atlas.prepareRenderWindow(cam.position.x, cam.position.y, 6400);
+    rc.render(pb, cam, atlas, 'daylight', 3.3, 6400);
+
+    const flat = WORLD_FOG_CACHES.daylight.flat;
+    const land = new Set<number>();
+    for (const t of [flat.sand, flat.grass, flat.forest, flat.rock, flat.snow, flat.lava]) {
+      for (const v of t) land.add(v >>> 0);
+    }
+    let landPx = 0;
+    let checker = 0;
+    for (let y = 0; y < H - 1; y++) {
+      for (let x = 0; x < W - 1; x++) {
+        const i = y * W + x;
+        const a = pb.pixels[i] >>> 0;
+        const b = pb.pixels[i + 1] >>> 0;
+        const c = pb.pixels[i + W] >>> 0;
+        const d = pb.pixels[i + W + 1] >>> 0;
+        if (land.has(a)) landPx++;
+        // 2x2 checkerboard (a==d, b==c, a!=b) is the signature of Bayer dithering.
+        if (land.has(a) && land.has(b) && land.has(c) && land.has(d) && a === d && b === c && a !== b) checker++;
+      }
+    }
+    expect(landPx).toBeGreaterThan(10000);
+    // Dithered land measured ~4900 here; hard banding leaves only geometry-edge coincidences.
+    expect(checker).toBeLessThan(300);
+  });
+
+  it('shades riser sides one light band darker than terrace tops', () => {
+    const W = 384;
+    const H = 216;
+    const atlas = new TerrainAtlas(421337);
+    const rc = new TerrainRaycaster();
+    const pb = new PixelBuffer(W, H);
+    const cam: CameraState = {
+      position: { x: 571, y: -612, z: 169 },
+      yaw: 2.3,
+      pitch: -0.24,
+      roll: 0,
+      focalLength: 204,
+    };
+    atlas.prepareRenderWindow(cam.position.x, cam.position.y, 6400);
+    rc.render(pb, cam, atlas, 'daylight', 3.3, 6400);
+
+    // Decode each land colour back to (material table, fog step, light band).
+    const flat = WORLD_FOG_CACHES.daylight.flat;
+    const codeOf = new Map<number, number>();
+    [flat.sand, flat.grass, flat.forest, flat.rock, flat.snow, flat.lava].forEach((t, mi) => {
+      for (let i = 0; i < t.length; i++) codeOf.set(t[i] >>> 0, mi * 1000 + i);
+    });
+
+    let topToSide = 0;
+    for (let y = 0; y < H - 1; y++) {
+      for (let x = 0; x < W; x++) {
+        const i = y * W + x;
+        const a = codeOf.get(pb.pixels[i] >>> 0);
+        const b = codeOf.get(pb.pixels[i + W] >>> 0);
+        if (a === undefined || b === undefined) continue;
+        if (((a / 1000) | 0) !== ((b / 1000) | 0)) continue; // same material
+        const fogA = ((a % 1000) / 4) | 0;
+        const fogB = ((b % 1000) / 4) | 0;
+        if (fogA !== fogB || fogA > 2) continue;
+        // Daylight terrace top is light band 2; the riser under it must be band 1.
+        if ((a % 1000) % 4 === 2 && (b % 1000) % 4 === 1) topToSide++;
+      }
+    }
+    // Measured ~1366 in this scene; without face shading risers share the top band.
+    expect(topToSide).toBeGreaterThan(800);
   });
 });
 

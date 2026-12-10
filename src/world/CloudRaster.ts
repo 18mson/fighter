@@ -1,5 +1,6 @@
 import type { CameraState } from '../types';
 import {
+  FACE_CORNER,
   FACE_NX,
   FACE_NY,
   FACE_NZ,
@@ -104,9 +105,11 @@ function plot(
   const yb = y0 + h > H ? H : y0 + h;
   if (xa >= xb || ya >= yb) return;
   const buf = b.buf;
+  // Native per-row fill: near-camera voxels draw rects covering much of the
+  // screen, and a JS per-pixel loop over those stalls the frame.
   for (let y = ya; y < yb; y++) {
     const row = y * W;
-    for (let x = xa; x < xb; x++) buf[row + x] = color;
+    buf.fill(color, row + xa, row + xb);
   }
   if (xa < b.minX) b.minX = xa;
   if (ya < b.minY) b.minY = ya;
@@ -195,25 +198,40 @@ export function rasterizeCloud(
 
         // Which exposed faces can the camera actually see?
         let vis = 0;
-        if (f & FACE_PX && fx > i + 1) vis |= FACE_PX;
-        if (f & FACE_NX && fx < i) vis |= FACE_NX;
-        if (f & FACE_PY && fy > j + 1) vis |= FACE_PY;
-        if (f & FACE_NY && fy < j) vis |= FACE_NY;
-        if (f & FACE_PZ && fz > k + 1) vis |= FACE_PZ;
-        if (f & FACE_NZ && fz < k) vis |= FACE_NZ;
+        if (f & FACE_PX && fx >= i + 1) vis |= FACE_PX;
+        if (f & FACE_NX && fx <= i) vis |= FACE_NX;
+        if (f & FACE_PY && fy >= j + 1) vis |= FACE_PY;
+        if (f & FACE_NY && fy <= j) vis |= FACE_NY;
+        if (f & FACE_PZ && fz >= k + 1) vis |= FACE_PZ;
+        if (f & FACE_NZ && fz <= k) vis |= FACE_NZ;
+        if (vis === 0 && (f & FACE_CORNER)) {
+          // Corner-only voxel: synthesise the camera-facing sides from position.
+          if (fx <= i) vis |= FACE_NX;
+          else if (fx >= i + 1) vis |= FACE_PX;
+          if (fy <= j) vis |= FACE_NY;
+          else if (fy >= j + 1) vis |= FACE_PY;
+          if (fz <= k) vis |= FACE_NZ;
+          else if (fz >= k + 1) vis |= FACE_PZ;
+        }
         if (vis === 0) continue;
 
         const depth = jd + i * a[1];
-        if (depth <= cam.near) continue;
+        // Voxels closer than this project to enormous rects that dominate the
+        // frame cost (and look like screen-covering slabs); geometry behind
+        // them fills their place, like near-plane clipping in a 3D renderer.
+        if (depth <= Math.max(cam.near, 20)) continue;
         const sxw = jx + i * a[0];
         const suw = ju + i * a[2];
         const scale = cam.focal / depth;
         const sx = W * 0.5 + sxw * scale;
         const sy = H * 0.5 - suw * scale;
+        // Projected half-extents of the cube (used for culling and rect size).
+        const halfW = 0.5 * scale * (Math.abs(a[0]) + Math.abs(b[0]) + Math.abs(c[0]));
+        const halfH = 0.5 * scale * (Math.abs(a[2]) + Math.abs(b[2]) + Math.abs(c[2]));
+        if (sx + halfW < 0 || sx - halfW > W || sy + halfH < 0 || sy - halfH > H) continue;
         // ceil: neighbouring voxels must overlap, or hairline gaps open between columns
         let bs = Math.ceil(vs * scale);
         if (bs < 1) bs = 1;
-        if (sx + bs < 0 || sx - bs > W || sy + bs * 2 < 0 || sy - bs * 2 > H) continue;
 
         if (depthBuffer) {
           const px = sx < 0 ? 0 : sx >= W ? W - 1 : sx | 0;
@@ -250,15 +268,31 @@ export function rasterizeCloud(
           const yFace = sideVis & (FACE_PY | FACE_NY);
           face = xFace && (!yFace || Math.abs(hx) >= Math.abs(hy)) ? xFace : yFace;
           sideRows = Math.max(1, Math.ceil(bs * horizontal - 0.01));
-          // Sun comes from -x / -y. The lower third of the cloud is in its own shadow: darker walls (belly).
+          // Sun comes from -x / -y. Side colour depends only on which way the wall
+          // faces, never on height: darkening the lower third (old "belly" rule)
+          // put a hard horizontal seam across a single stack viewed from the side.
+          // The deep underside tone is reserved for faces actually seen from below.
           const sunny = (face & (FACE_NX | FACE_NY)) !== 0;
-          const belly = k < nz * 0.34;
-          sideColor = palette[sunny ? (belly ? PAL_SHADE : PAL_SUN) : belly ? PAL_BOTTOM : PAL_SHADE];
+          sideColor = palette[sunny ? PAL_SUN : PAL_SHADE];
         }
 
-        const total = topRows + sideRows;
-        if (total === 0) continue;
-        const bw = Math.ceil(bs * footprint - 0.01);
+        if (topRows + sideRows === 0) continue;
+        // Size the rect from the cube's true projected bounding box (all three
+        // basis vectors, screen x and up). The old footprint estimate ignored
+        // roll/pitch, so neighbouring surface rects missed each other and rays
+        // with solid voxels behind them showed background through the gap.
+        // +1px overlap absorbs rounding of the rect anchor.
+        const bw = Math.max(1, Math.ceil(halfW * 2 - 0.01)) + 1;
+        const total = Math.max(topRows && sideRows ? 2 : 1, Math.ceil(halfH * 2 - 0.01)) + 1;
+        if (topRows && sideRows) {
+          const split = Math.min(total - 1, Math.max(1, Math.round((total * topRows) / (topRows + sideRows))));
+          topRows = split;
+          sideRows = total - split;
+        } else if (topRows) {
+          topRows = total;
+        } else {
+          sideRows = total;
+        }
         const x0 = Math.round(sx - bw * 0.5);
         let y0 = Math.round(sy - total * 0.5);
         if (verticalVis & FACE_NZ) {

@@ -41,6 +41,10 @@ export interface CloudInstance extends CloudPuffLayout {
   /** Written by carve() during a frame, swapped into `occupants` by update(). */
   occupantsNext: number[];
   layoutIndex: number;
+  /** Current LOD, kept sticky with hysteresis so it never flickers at a threshold. */
+  lod: number;
+  /** Holds a full-detail slot until it leaves the LOD0 depth band (sticky, no flicker). */
+  fullDetail: boolean;
 }
 
 interface CloudPuffLayout {
@@ -59,6 +63,7 @@ interface BandEntry {
   dy: number;
   dw: number;
   dh: number;
+  alpha: number;
   item: RenderableItem;
 }
 
@@ -81,21 +86,75 @@ const HALF_SPAN = CLOUD_SPAN * 0.5;
 /** Camera depth under which a cloud uses each level of detail (voxel stays >= ~1px on screen). */
 const LOD0_DEPTH = 700;
 const LOD1_DEPTH = 1600;
+
+/**
+ * Next LOD for a cloud at `depth`, with hysteresis: a cloud already at LOD0 stays
+ * until well past the threshold (and vice versa), so hovering at the boundary
+ * never flickers between levels. Switching is a snap at ~1px voxels — the old
+ * two-LOD alpha crossfade left clouds translucent and morphing mid-transition.
+ */
+export function nextCloudLod(current: number, depth: number): number {
+  if (current === 0) return depth > LOD0_DEPTH + 60 ? 1 : 0;
+  if (current === 2) return depth < LOD1_DEPTH - 100 ? 1 : 2;
+  if (depth < LOD0_DEPTH - 60) return 0;
+  if (depth > LOD1_DEPTH + 100) return 2;
+  return 1;
+}
 const MAX_CLOUD_DEPTH = 3800;
 const MAX_VOLUMES_PER_FRAME = 4;
-/** At most this many clouds per frame are drawn at full detail (the nearest); the rest drop a level. */
+/** Soft budget of full-detail slots granted to the nearest clouds (see decideCloudLod). */
 const MAX_FULL_DETAIL = 3;
+
+export interface CloudLodState {
+  lod: number;
+  fullDetail: boolean;
+}
+
+/**
+ * Rendered LOD for one cloud this frame, with sticky full-detail membership.
+ * Re-deciding the budget from scratch every frame flickered: as nearer clouds
+ * passed/wrapped, this cloud bounced between LOD0 and demoted LOD1. Now a
+ * granted slot is kept until the cloud leaves the LOD0 depth band (or goes
+ * behind the camera); new grants only fill free slots, nearest first.
+ */
+export function decideCloudLod(
+  state: CloudLodState,
+  depth: number,
+  fullDetailCount: number
+): { renderLod: number; fullDetailCount: number } {
+  const lod = nextCloudLod(state.lod, depth);
+  state.lod = lod;
+  if (lod !== 0) {
+    state.fullDetail = false;
+    return { renderLod: lod, fullDetailCount };
+  }
+  if (depth < 0) {
+    state.fullDetail = false;
+    return { renderLod: 1, fullDetailCount };
+  }
+  if (state.fullDetail) {
+    return { renderLod: 0, fullDetailCount: fullDetailCount + 1 };
+  }
+  if (fullDetailCount < MAX_FULL_DETAIL) {
+    state.fullDetail = true;
+    return { renderLod: 0, fullDetailCount: fullDetailCount + 1 };
+  }
+  return { renderLod: 1, fullDetailCount };
+}
 const MAX_BANDS = 4;
 const MAX_CRUMBS = 160;
 /** Chance that a removed voxel throws off a visible crumb. */
 const CRUMB_CHANCE = 0.45;
 
-// 4 tones per weather: [deep underside, shadow wall, sunlit wall, top ledge]
+// 4 tones per weather: [deep underside, shadow wall, sunlit wall, top ledge].
+// Face hierarchy in every weather: top ledge is pure white, sunlit/shadow walls
+// sit somewhat below white, and the underside seen from below is darkest. The
+// slots must stay separated (like terrain tops vs risers) or stacks flatten.
 const CLOUD_WEATHER_TONES: Record<WeatherMode, readonly [string, string, string, string]> = {
-  daylight: ['#7f9ccd', '#b4c4ec', '#d6e2f8', '#ffffff'],
-  sunset: ['#64476b', '#9c657c', '#e09a86', '#ffebd2'],
-  overcast: ['#5c6b7d', '#7f8fa1', '#aebccb', '#d7e0e8'],
-  storm: ['#2a3544', '#405064', '#5c6e84', '#8093a8'],
+  daylight: ['#8fb4e6', '#bcd4f4', '#e3eefc', '#ffffff'],
+  sunset: ['#7a5c7a', '#c08a94', '#f2c4a4', '#ffffff'],
+  overcast: ['#8ea2b8', '#b6c6d8', '#dde7f0', '#ffffff'],
+  storm: ['#5a6c82', '#7e92a8', '#a9bccd', '#ffffff'],
 };
 
 const WEATHER_FOG_HEX: Record<WeatherMode, string> = {
@@ -105,7 +164,7 @@ const WEATHER_FOG_HEX: Record<WeatherMode, string> = {
   storm: '#617182',
 };
 
-const HAZE_BLEND = [0, 0.38, 0.72];
+const HAZE_BLEND = [0, 0.18, 0.38, 0.55, 0.72];
 
 function parseHex(hex: string): [number, number, number] {
   const n = parseInt(hex.slice(1), 16);
@@ -156,16 +215,16 @@ export class CloudField {
       const puffCount = 12 + rng.int(0, 6);
       const puffs: CloudPuffShape[] = [];
 
-      // Base ring + flat-ish underside puffs
-      const baseCount = Math.max(5, Math.floor(puffCount * 0.45));
+      // A broad, overlapping lower deck keeps gaps between the cloud puffs from exposing the sea.
+      const baseCount = Math.max(7, Math.floor(puffCount * 0.55));
       for (let k = 0; k < baseCount; k++) {
         const ang = (k / baseCount) * Math.PI * 2 + rng.range(-0.3, 0.3);
-        const dist = rng.range(rx * 0.28, rx * 0.68);
+        const dist = rng.range(rx * 0.08, rx * 0.48);
         puffs.push({
           dx: Math.cos(ang) * dist,
           dy: Math.sin(ang) * dist * (ry / rx),
-          dz: rng.range(-6, 3),
-          radius: rng.range(24, 34),
+          dz: rng.range(-2, 3),
+          radius: rng.range(30, 40),
         });
       }
 
@@ -175,7 +234,7 @@ export class CloudField {
         const isCrown = k < Math.max(2, Math.floor(domeCount * 0.4));
         const ang = (k / Math.max(1, domeCount)) * Math.PI * 2 + rng.range(-0.45, 0.45);
         const dist = isCrown ? rng.range(0, rx * 0.3) : rng.range(rx * 0.15, rx * 0.48);
-        const dz = isCrown ? rng.range(16, 32) : rng.range(5, 16);
+          const dz = isCrown ? rng.range(8, 18) : rng.range(0, 10);
         puffs.push({
           dx: Math.cos(ang) * dist,
           dy: Math.sin(ang) * dist * (ry / rx),
@@ -201,6 +260,8 @@ export class CloudField {
         occupants: [],
         occupantsNext: [],
         layoutIndex: i,
+        lod: 1,
+        fullDetail: false,
       });
       this.shadowCasters.push({
         x: pos.x,
@@ -416,10 +477,15 @@ export class CloudField {
         dy: 0,
         dw: 0,
         dh: 0,
+        alpha: 1,
         item: {
           depth: 0,
           draw: (c) => {
-            if (entry.dw > 0) c.drawImage(entry.canvas, entry.dx, entry.dy, entry.dw, entry.dh, entry.dx, entry.dy, entry.dw, entry.dh);
+            if (entry.dw <= 0) return;
+            c.save();
+            c.globalAlpha = entry.alpha;
+            c.drawImage(entry.canvas, entry.dx, entry.dy, entry.dw, entry.dh, entry.dx, entry.dy, entry.dw, entry.dh);
+            c.restore();
           },
         },
       };
@@ -495,9 +561,13 @@ export class CloudField {
         generated++;
         vol = this.ensureVolume(cloud);
       }
-      let lod = depth < LOD0_DEPTH ? 0 : depth < LOD1_DEPTH ? 1 : 2;
-      if (lod === 0 && ++fullDetail > MAX_FULL_DETAIL) lod = 1;
-      const level = vol.ensureLevel(lod);
+      // Single LOD per cloud, switched with hysteresis and sticky full-detail
+      // membership (see decideCloudLod). The previous two-LOD alpha crossfade
+      // left clouds translucent mid-transition; per-frame budget re-decision
+      // flickered clouds between LOD0 and demoted LOD1 as ranks shuffled.
+      const decided = decideCloudLod(cloud, depth, fullDetail);
+      fullDetail = decided.fullDetailCount;
+      const lods = [{ lod: decided.renderLod, alpha: 1 }];
 
       // Aircraft inside/near this cloud split it into depth bands so each is drawn in front of or behind them
       const depths = this.tmpDepths;
@@ -513,42 +583,49 @@ export class CloudField {
       const nSplit = Math.min(depths.length, MAX_BANDS - 1);
       for (let s = 0; s < nSplit; s++) this.splitDepths[s] = depths[s];
 
-      const entries: BandEntry[] = [];
-      const bands: RasterBand[] = [];
-      for (let b = 0; b <= nSplit; b++) {
-        const e = this.acquireBand(width, height);
-        if (!e) return;
-        entries.push(e);
-        bands.push(e.band);
-      }
-
-      const palette = palettes[depth < 1100 ? 0 : depth < 2200 ? 1 : 2];
+      // Depth can be negative (cloud centre just behind the camera, inside its
+      // bound) — clamp the index; an out-of-range palette throws in the
+      // rasterizer and, uncaught in the game loop, freezes the frame forever.
+      const paletteIdx = Math.floor(depth / 550) || 0;
+      const palette = palettes[Math.max(0, Math.min(palettes.length - 1, paletteIdx))];
       const origin = {
         x: cloud.position.x + vol.ox,
         y: cloud.position.y + vol.oy,
         z: cloud.position.z + vol.oz,
       };
-      rasterizeCloud(level, origin, rc, palette, bands, nSplit > 0 ? this.splitDepths.subarray(0, nSplit) : null, depthBuffer);
-
-      for (let b = 0; b <= nSplit; b++) {
-        const e = entries[b];
-        const band = e.band;
-        if (band.count === 0 || band.maxX < band.minX) continue;
-        const w = band.maxX - band.minX + 1;
-        const h = band.maxY - band.minY + 1;
-        e.ctx.putImageData(e.img, 0, 0, band.minX, band.minY, w, h);
-        e.dx = band.minX;
-        e.dy = band.minY;
-        e.dw = w;
-        e.dh = h;
-        let itemDepth = depth;
-        if (nSplit > 0) {
-          if (b === 0) itemDepth = this.splitDepths[0] - 0.25;
-          else if (b === nSplit) itemDepth = this.splitDepths[nSplit - 1] + 0.25;
-          else itemDepth = (this.splitDepths[b - 1] + this.splitDepths[b]) * 0.5;
+      for (const current of lods) {
+        if (current.alpha <= 0.001) continue;
+        const level = vol.ensureLevel(current.lod);
+        const entries: BandEntry[] = [];
+        const bands: RasterBand[] = [];
+        for (let b = 0; b <= nSplit; b++) {
+          const e = this.acquireBand(width, height);
+          if (!e) return;
+          e.alpha = current.alpha;
+          entries.push(e);
+          bands.push(e.band);
         }
-        e.item.depth = itemDepth;
-        out.push(e.item);
+        rasterizeCloud(level, origin, rc, palette, bands, nSplit > 0 ? this.splitDepths.subarray(0, nSplit) : null, depthBuffer);
+        for (let b = 0; b <= nSplit; b++) {
+          const e = entries[b];
+          const band = e.band;
+          if (band.count === 0 || band.maxX < band.minX) continue;
+          const w = band.maxX - band.minX + 1;
+          const h = band.maxY - band.minY + 1;
+          e.ctx.putImageData(e.img, 0, 0, band.minX, band.minY, w, h);
+          e.dx = band.minX;
+          e.dy = band.minY;
+          e.dw = w;
+          e.dh = h;
+          let itemDepth = depth;
+          if (nSplit > 0) {
+            if (b === 0) itemDepth = this.splitDepths[0] - 0.25;
+            else if (b === nSplit) itemDepth = this.splitDepths[nSplit - 1] + 0.25;
+            else itemDepth = (this.splitDepths[b - 1] + this.splitDepths[b]) * 0.5;
+          }
+          e.item.depth = itemDepth;
+          out.push(e.item);
+        }
       }
     }
 
