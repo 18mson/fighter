@@ -8,6 +8,7 @@ import type { PlayerId } from './ids';
 import { PlayerSim, type PlayerCooldowns, type PlayerWeapons } from './PlayerSim';
 import type { Simulation } from './Simulation';
 import type { MatchResult } from './GameMode';
+import { syncWingmen, type WingmanDroneState } from './WingmanDrone';
 
 /** Plain JSON-able description of the whole match. Cosmetic state (trails, particles) is excluded. */
 export interface PlayerSnapshot {
@@ -26,6 +27,8 @@ export interface PlayerSnapshot {
   /** Host-computed, so a client shows the same evade window the host will judge. */
   incoming: IncomingMissileStatus;
   progression: { level: number; killsInLevel: number; buffs: BuffId[] };
+  /** Escort drones. Optional so snapshots from older peers still apply (formation is rebuilt). */
+  wingmen?: WingmanDroneState[];
 }
 
 export interface SimSnapshot {
@@ -72,6 +75,7 @@ export function takeSnapshot(sim: Simulation): SimSnapshot {
         killsInLevel: p.progression.killsInLevel,
         buffs: [...p.progression.activeBuffs],
       },
+      wingmen: p.wingmen.map((d) => ({ ...d, position: { ...d.position } })),
     })),
     enemies: sim.enemies.exportState(),
     projectiles: sim.projectiles.exportState(),
@@ -115,6 +119,11 @@ export function applyPlayerSnapshot(sim: Simulation, ps: PlayerSnapshot): Player
   for (const id of ps.progression.buffs) p.progression.applyBuff(id);
   p.progression.level = ps.progression.level;
   p.progression.killsInLevel = ps.progression.killsInLevel;
+  if (ps.wingmen) {
+    p.wingmen = ps.wingmen.map((d) => ({ ...d, position: { ...d.position } }));
+  } else {
+    syncWingmen(p.wingmen, p.progression.modifiers.wingmanCount, p.state.position, p.state.yaw, 0);
+  }
   return p;
 }
 

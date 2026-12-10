@@ -1,11 +1,10 @@
 import { projectPoint } from '../engine/Projection';
+import type { WingmanDroneState } from '../sim/WingmanDrone';
 import type { CameraState, RenderableItem, Vector3 } from '../types';
 
 export class WingmanRenderer {
   collectRenderables(
-    position: Vector3,
-    yaw: number,
-    count: number,
+    drones: readonly WingmanDroneState[],
     time: number,
     camera: CameraState,
     out: RenderableItem[],
@@ -14,19 +13,23 @@ export class WingmanRenderer {
     depthBuffer?: Float32Array
   ): void {
     const modelScale = 0.125;
-    for (let i = 0; i < Math.min(2, count); i++) {
-      const side = i === 0 ? -1 : 1;
-      const bob = Math.sin(time * 4 + i * Math.PI) * 2;
-      const origin = {
-        x: position.x + Math.cos(yaw) * side * 21 - Math.sin(yaw) * 6,
-        y: position.y - Math.sin(yaw) * side * 21 - Math.cos(yaw) * 6,
-        z: position.z + 6 + bob,
+    for (let i = 0; i < Math.min(2, drones.length); i++) {
+      const drone = drones[i];
+      const origin = drone.position;
+      const yaw = drone.yaw;
+      // Half the sim pitch: the voxel model reads better with a damped nose lift.
+      const pitch = drone.pitch * 0.5;
+      const cosPitch = Math.cos(pitch);
+      const sinPitch = Math.sin(pitch);
+      const worldPoint = (x: number, forward: number, z: number): Vector3 => {
+        const rotatedForward = forward * cosPitch - (z - 5) * sinPitch;
+        const rotatedZ = 5 + forward * sinPitch + (z - 5) * cosPitch;
+        return {
+          x: origin.x + Math.cos(yaw) * x * modelScale + Math.sin(yaw) * rotatedForward * modelScale,
+          y: origin.y - Math.sin(yaw) * x * modelScale + Math.cos(yaw) * rotatedForward * modelScale,
+          z: origin.z + rotatedZ * modelScale,
+        };
       };
-      const worldPoint = (x: number, forward: number, z: number): Vector3 => ({
-        x: origin.x + Math.cos(yaw) * x * modelScale + Math.sin(yaw) * forward * modelScale,
-        y: origin.y - Math.sin(yaw) * x * modelScale + Math.cos(yaw) * forward * modelScale,
-        z: origin.z + z * modelScale,
-      });
       const project = (x: number, forward: number, z: number) => {
         const p = projectPoint(worldPoint(x, forward, z), camera, { width, height });
         return { x: Math.round(p.screenX), y: Math.round(p.screenY), depth: p.depth, visible: p.visible, scale: p.scale };

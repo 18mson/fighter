@@ -336,6 +336,7 @@ describe('Wingman shots', () => {
     }
 
     const shots = events.filter((e) => e.type === 'wingmanShot');
+    expect(p.wingmen).toHaveLength(1);
     expect(shots.length).toBeGreaterThan(0);
     expect(fromDistAtShot).toBeLessThan(60);
     const first = shots[0];

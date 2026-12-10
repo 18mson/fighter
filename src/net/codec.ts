@@ -12,7 +12,7 @@ import type { AircraftState, Vector3 } from '../types';
  * field names are not sent 20 times a second. `decodeSnapshot(encodeSnapshot(s))` equals `s`.
  * The order below IS the protocol: change it only together with PROTOCOL_VERSION.
  */
-export const PROTOCOL_VERSION = 4;
+export const PROTOCOL_VERSION = 5;
 
 type Num = number;
 export interface CompactSnapshot {
@@ -103,6 +103,11 @@ function encodePlayer(p: PlayerSnapshot): unknown[] {
     p.respawnTimer,
     p.invulnerabilityTimer,
     p.regenDelayTimer,
+    (p.wingmen ?? []).map((d) => [
+      d.position.x, d.position.y, d.position.z,
+      d.yaw, d.pitch, d.orbitAngle, d.orbitRadius, d.orbitSpeed,
+      d.targetId, d.retargetTimer, d.shotTimer, d.interceptTimer,
+    ]),
   ];
 }
 
@@ -164,6 +169,18 @@ function decodePlayer(t: unknown[]): PlayerSnapshot {
       ringVisible: i[4] === 1,
       ringProgress: i[5],
     },
+    wingmen: ((t[16] as Num[][] | undefined) ?? []).map((d) => ({
+      position: { x: d[0], y: d[1], z: d[2] },
+      yaw: d[3],
+      pitch: d[4],
+      orbitAngle: d[5],
+      orbitRadius: d[6],
+      orbitSpeed: d[7],
+      targetId: d[8],
+      retargetTimer: d[9],
+      shotTimer: d[10],
+      interceptTimer: d[11],
+    })),
   };
 }
 

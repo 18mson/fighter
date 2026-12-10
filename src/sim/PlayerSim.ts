@@ -6,6 +6,7 @@ import type { AircraftState } from '../types';
 import { HealthRegen } from './HealthRegen';
 import type { EntityId, PlayerId } from './ids';
 import type { LockTargetKind } from './LockOn';
+import type { WingmanDroneState } from './WingmanDrone';
 
 export type PlayerPhase = 'alive' | 'ejecting' | 'respawning';
 
@@ -48,8 +49,8 @@ export class PlayerSim {
   };
 
   readonly cooldowns: PlayerCooldowns = { evade: 0, emp: 0, repair: 0 };
-  wingmanShotTimer = 0.45;
-  wingmanInterceptTimer = 0.8;
+  /** Escort drones (0-2), kept in sync with the wingman_drone buff by Simulation.stepWingmen. */
+  wingmen: WingmanDroneState[] = [];
 
   score = 0;
   deaths = 0;

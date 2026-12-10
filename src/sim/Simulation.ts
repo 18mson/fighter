@@ -16,6 +16,15 @@ import type { EnemyKindId } from './enemies/EnemyKinds';
 import { LevelDirector } from './LevelDirector';
 import { findLockCandidate, type LockTarget } from './LockOn';
 import { PlayerSim } from './PlayerSim';
+import {
+  stepWingmanDrone,
+  syncWingmen,
+  WINGMAN_DAMAGE,
+  WINGMAN_INTERCEPT_COOLDOWN,
+  WINGMAN_INTERCEPT_RANGE,
+  WINGMAN_SHOT_COOLDOWN,
+  WINGMAN_WEAPON_RANGE,
+} from './WingmanDrone';
 import type { SimEvent } from './SimEvents';
 import { applySnapshot, takeSnapshot, type SimSnapshot } from './Snapshot';
 
@@ -676,57 +685,59 @@ export class Simulation {
 
   private stepWingmen(dt: number): void {
     for (const player of this.players.values()) {
-      const count = player.progression.modifiers.wingmanCount;
-      if (count <= 0 || player.phase !== 'alive') continue;
-
-      // Muzzle point of the lead wingman in formation (matches WingmanRenderer).
-      const wy = player.state.yaw;
-      const muzzle = {
-        x: player.state.position.x - Math.cos(wy) * 21 - Math.sin(wy) * 6,
-        y: player.state.position.y + Math.sin(wy) * 21 - Math.cos(wy) * 6,
-        z: player.state.position.z + 6,
-      };
-
-      player.wingmanShotTimer = Math.max(0, player.wingmanShotTimer - dt);
-      player.wingmanInterceptTimer = Math.max(0, player.wingmanInterceptTimer - dt);
-      if (player.wingmanInterceptTimer <= 0) {
-        const pos = this.missiles.interceptNearestIncoming(player.id, player.state.position, 420);
-        if (pos) this.events.push({ type: 'wingmanShot', from: { ...muzzle }, to: pos });
-        player.wingmanInterceptTimer = 2.4;
-      }
+      syncWingmen(player.wingmen, player.progression.modifiers.wingmanCount, player.state.position, player.state.yaw, this.time);
+      if (player.wingmen.length === 0 || player.phase !== 'alive') continue;
 
       const combatActive =
         !this.levelDirector ||
         this.levelDirector.phase === 'combat' ||
         this.levelDirector.phase === 'boss';
-      if (player.wingmanShotTimer > 0 || !this.mode.enemiesEnabled || !combatActive) continue;
-      let targetId = -1;
-      let targetDistanceSq = 560 * 560;
-      for (const enemy of this.enemies.getEnemies()) {
-        if (!enemy.alive) continue;
-        const dx = enemy.position.x - player.state.position.x;
-        const dy = enemy.position.y - player.state.position.y;
-        const dz = enemy.position.z - player.state.position.z;
-        const distanceSq = dx * dx + dy * dy + dz * dz;
-        if (distanceSq < targetDistanceSq) {
-          targetId = enemy.id;
-          targetDistanceSq = distanceSq;
-        }
-      }
-      if (targetId < 0) continue;
+      const enemies = this.mode.enemiesEnabled ? this.enemies.getEnemies() : [];
+      const preferredTargetId =
+        player.weapons.lockTargetKind === 'enemy' ? player.weapons.lockTargetId : NO_ID;
 
-      const target = this.enemies.getEnemyById(targetId);
-      if (!target) continue;
-      const damage = 8 * count;
-      if (target.isBoss && this.isBossShielded()) {
-        this.events.push({ type: 'wingmanShot', from: { ...muzzle }, to: { ...target.position } });
-        player.wingmanShotTimer = 1.2;
-        continue;
+      for (let index = 0; index < player.wingmen.length; index++) {
+        const drone = player.wingmen[index];
+        const target = stepWingmanDrone(
+          drone,
+          index,
+          {
+            ownerPosition: player.state.position,
+            ownerYaw: player.state.yaw,
+            time: this.time,
+            enemies,
+            preferredTargetId,
+            groundHeightAt: (x, y) => this.terrain.getGroundHeightAt(x, y),
+          },
+          dt
+        );
+
+        drone.shotTimer = Math.max(0, drone.shotTimer - dt);
+        drone.interceptTimer = Math.max(0, drone.interceptTimer - dt);
+        if (drone.interceptTimer <= 0) {
+          const pos = this.missiles.interceptNearestIncoming(player.id, drone.position, WINGMAN_INTERCEPT_RANGE);
+          if (pos) this.events.push({ type: 'wingmanShot', from: { ...drone.position }, to: pos });
+          drone.interceptTimer = WINGMAN_INTERCEPT_COOLDOWN;
+        }
+
+        if (!target || drone.shotTimer > 0 || !this.mode.enemiesEnabled || !combatActive) continue;
+        const dx = target.position.x - drone.position.x;
+        const dy = target.position.y - drone.position.y;
+        const dz = target.position.z - drone.position.z;
+        if (dx * dx + dy * dy + dz * dz > WINGMAN_WEAPON_RANGE ** 2) continue;
+
+        const enemy = this.enemies.getEnemyById(target.id);
+        if (!enemy?.alive) continue;
+        if (enemy.isBoss && this.isBossShielded()) {
+          this.events.push({ type: 'wingmanShot', from: { ...drone.position }, to: { ...enemy.position } });
+          drone.shotTimer = WINGMAN_SHOT_COOLDOWN;
+          continue;
+        }
+        const destroyed = this.enemies.damageEnemy(enemy.id, WINGMAN_DAMAGE, 'cannon');
+        this.events.push({ type: 'wingmanShot', from: { ...drone.position }, to: { ...enemy.position } });
+        if (destroyed) this.onEnemyKilled({ ...enemy.position }, enemy.id, player.id);
+        drone.shotTimer = WINGMAN_SHOT_COOLDOWN;
       }
-      const destroyed = this.enemies.damageEnemy(targetId, damage, 'cannon');
-      this.events.push({ type: 'wingmanShot', from: { ...muzzle }, to: { ...target.position } });
-      if (destroyed) this.onEnemyKilled({ ...target.position }, targetId, player.id);
-      player.wingmanShotTimer = 1.2;
     }
   }
 

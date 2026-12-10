@@ -1038,7 +1038,7 @@ export class Presenter {
       lasers: this.sim.lasers,
       ejection: local.ejection,
       remotePlayers: [...this.sim.players.values()].filter((p) => p.id !== this.localId),
-      wingmanCount: mods.wingmanCount,
+      localWingmen: local.wingmen,
       simulationTime: this.sim.time,
       localTeam: local.team,
       spriteRenderer: this.spriteRenderer,

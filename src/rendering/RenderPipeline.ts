@@ -11,6 +11,7 @@ import type { ProjectileSystem } from '../entities/ProjectileSystem';
 import type { WreckSystem } from '../entities/WreckSystem';
 import { WingmanRenderer } from '../entities/WingmanRenderer';
 import type { PlayerSim } from '../sim/PlayerSim';
+import type { WingmanDroneState } from '../sim/WingmanDrone';
 import type { LaserSystem } from '../sim/enemies/LaserSystem';
 import type { CameraMode, CameraState, RenderableItem, Vector3 } from '../types';
 import type { HUD } from '../ui/HUD';
@@ -42,7 +43,7 @@ export interface RenderSceneInput {
   lockTargetPosition: Vector3 | null;
   /** Every other pilot in the match, drawn like the local aircraft. */
   remotePlayers: readonly PlayerSim[];
-  wingmanCount: number;
+  localWingmen: readonly WingmanDroneState[];
   simulationTime: number;
   localTeam: number;
   lockProgress: number;
@@ -177,9 +178,7 @@ export class RenderPipeline {
         depthBuf
       );
       this.wingmanRenderer.collectRenderables(
-        scene.aircraft.state.position,
-        scene.aircraft.state.yaw,
-        scene.wingmanCount,
+        scene.localWingmen,
         scene.simulationTime,
         camera,
         this.renderables,
@@ -217,9 +216,7 @@ export class RenderPipeline {
             : 'sepia(0.6) saturate(1.7) hue-rotate(345deg)'
         );
         this.wingmanRenderer.collectRenderables(
-          other.state.position,
-          other.state.yaw,
-          other.progression.modifiers.wingmanCount,
+          other.wingmen,
           scene.simulationTime,
           camera,
           this.renderables,

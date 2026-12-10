@@ -189,7 +189,7 @@ export const BUFF_CATALOG: readonly BuffDefinition[] = [
     id: 'wingman_drone',
     title: 'WINGMAN DRONE',
     category: 'TACTICAL',
-    description: 'Deploys an escort drone: 8 damage every 1.2s or intercepts a nearby missile',
+    description: 'Escort drone orbits you, engages the nearest enemy: 8 damage every 1.2s, intercepts missiles',
     accentColor: '#67e8f9',
     icon: pxIcon('#67e8f9', [
       [4, 1, 2, 2], [1, 4, 2, 2], [7, 4, 2, 2], [4, 7, 2, 2], [4, 4, 2, 2],
