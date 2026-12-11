@@ -380,7 +380,7 @@ export class Presenter {
       this.lastLevel = level;
 
       // Critical hull heartbeat.
-      const maxHp = Math.max(1, local.progression.modifiers.maxHealth);
+      const maxHp = Math.max(1, local.maxHealth);
       if (local.phase === 'alive' && local.state.health / maxHp <= 0.25) {
         this.heartbeatTimer -= dt;
         if (this.heartbeatTimer <= 0) {
@@ -801,7 +801,7 @@ export class Presenter {
           const isBossKill = destroyed?.isBoss === true;
           const localPilot = this.local;
           const clutch =
-            localPilot.state.health / Math.max(1, localPilot.progression.modifiers.maxHealth) <= 0.2;
+            localPilot.state.health / Math.max(1, localPilot.maxHealth) <= 0.2;
           if (isBossKill || clutch) {
             this.triggerDilation(BIG_MOMENT_PULSE);
             this.shakeIntensity = Math.max(this.shakeIntensity, 4);
@@ -927,7 +927,7 @@ export class Presenter {
 
       gameStore.setHud({
         aircraft: local.state,
-        maxHealth: mods.maxHealth,
+        maxHealth: local.maxHealth,
         level: dir ? dir.level : local.progression.level,
         killsInLevel: missionProg ? missionProg.current : local.progression.killsInLevel,
         killsRequired: missionProg ? missionProg.target : local.progression.killsRequired,
@@ -1104,7 +1104,7 @@ export class Presenter {
           ? this.sim.levelDirector.levelDef.mission.kind
           : null,
       cockpitOptions: {
-        maxHealth: mods.maxHealth,
+        maxHealth: local.maxHealth,
         level: dir ? dir.level : local.progression.level,
         killsInLevel: missionProg ? missionProg.current : local.progression.killsInLevel,
         killsRequired: missionProg ? missionProg.target : local.progression.killsRequired,

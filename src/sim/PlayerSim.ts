@@ -20,6 +20,14 @@ export function isCharacterId(value: unknown): value is CharacterId {
   return value === 'pilot' || value === 'mech-trooper';
 }
 
+/**
+ * Mech Trooper hull tradeoff vs the jet: +40% hull, −15% top speed (cruise and
+ * boost scale together through speedMul). Its dual missile hands are the
+ * offensive edge; the jet keeps the speed advantage for evasion/positioning.
+ */
+export const MECH_HEALTH_MUL = 1.4;
+export const MECH_SPEED_MUL = 0.85;
+
 export interface PlayerWeapons {
   cannonCooldown: number;
   cannonEnergy: number;
@@ -97,6 +105,18 @@ export class PlayerSim {
 
   get state(): AircraftState {
     return this.airframe.state;
+  }
+
+  /** Effective hull pool: progression maxHealth scaled by the character hull. */
+  get maxHealth(): number {
+    return Math.round(
+      this.progression.modifiers.maxHealth * (this.character === 'mech-trooper' ? MECH_HEALTH_MUL : 1)
+    );
+  }
+
+  /** Effective speed multiplier: progression speedMul scaled by the character hull. */
+  get speedMul(): number {
+    return this.progression.modifiers.speedMul * (this.character === 'mech-trooper' ? MECH_SPEED_MUL : 1);
   }
 
   get phase(): PlayerPhase {

@@ -332,7 +332,7 @@ export class ClientSession {
       intentToFlightInput(intent),
       dt,
       (x, y) => this.terrain.getGroundHeightAt(x, y),
-      mods.speedMul,
+      local.speedMul,
       mods.boostRegenMul
     );
     // Replays after a correction must not add contrail samples a second time.

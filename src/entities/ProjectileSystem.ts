@@ -74,13 +74,15 @@ export class ProjectileSystem {
       const lat = side * 12;
       let origin: Vector3;
       if (opts.mechShoulders) {
-        // Shoulder guns beside the head (slightly up the back side so the
-        // bolts visibly leave the pauldrons in chase view); the optional
-        // center bolt leaves from the head crest.
+        // Shoulder guns beside the head, placed forward of the shoulder joint
+        // at the pauldron's front edge: from overhead/top-down cameras a bolt
+        // spawned at the joint itself is buried in the torso silhouette and
+        // looks like it leaves from the body/thighs. The optional center bolt
+        // leaves from the head crest.
         const local =
           side === 0
             ? { x: 0, f: 14, z: 1 }
-            : { x: side * SHOULDER_POS.x, f: SHOULDER_POS.f, z: SHOULDER_POS.z + 2 };
+            : { x: side * (SHOULDER_POS.x + 1.5), f: SHOULDER_POS.f + 6, z: SHOULDER_POS.z + 2 };
         const off = bodyVecToWorld(local, aircraft.yaw, aircraft.pitch, aircraft.roll);
         // Mech FK is in voxels; the hull runs 0.5 world units per voxel.
         const VOX = 0.5;

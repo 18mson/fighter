@@ -445,7 +445,7 @@ export class HUD {
       team: number;
       phase: string;
       state: { position: Vector3; health: number };
-      progression: { modifiers: { maxHealth: number } };
+      maxHealth: number;
     }[],
     localTeam: number
   ): void {
@@ -467,7 +467,7 @@ export class HUD {
       const top = Math.round(proj.screenY - 16 * k);
       const barW = Math.round(24 * k);
       const barH = Math.max(1, Math.round(2 * k));
-      const frac = Math.max(0, Math.min(1, p.state.health / Math.max(1, p.progression.modifiers.maxHealth)));
+      const frac = Math.max(0, Math.min(1, p.state.health / Math.max(1, p.maxHealth)));
 
       ctx.save();
       ctx.font = `bold ${Math.max(6, Math.round(6 * k))}px monospace`;

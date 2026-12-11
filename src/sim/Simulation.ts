@@ -136,6 +136,7 @@ export class Simulation {
     const pvpRules = this.mode.pvpRules ?? GAME_MODES.pvp.pvpRules!;
     const resolvedTeam = team ?? (this.mode.kind === 'pvp' ? (pvpRules.teams ? ((playerId - 1) % 2) + 1 : playerId) : 0);
     const player = new PlayerSim(playerId, name, resolvedTeam, character);
+    player.state.health = player.maxHealth;
     this.players.set(playerId, player);
     if (this.mode.kind === 'pvp') {
       this.placePvpSpawn(player);
@@ -203,7 +204,7 @@ export class Simulation {
 
   private respawnPvpPlayer(player: PlayerSim): void {
     this.placePvpSpawn(player);
-    player.state.health = player.progression.modifiers.maxHealth;
+    player.state.health = player.maxHealth;
     player.respawnTimer = 0;
     player.invulnerabilityTimer = 2.5;
     player.cooldowns.evade = 0;
@@ -591,7 +592,7 @@ export class Simulation {
       intentToFlightInput(intent),
       dt,
       (x, y) => this.terrain.getGroundHeightAt(x, y),
-      mods.speedMul,
+      p.speedMul,
       mods.boostRegenMul
     );
     if (crashed) {
@@ -604,7 +605,7 @@ export class Simulation {
       state.health = p.regen.update(
         dt,
         state.health,
-        mods.maxHealth,
+        p.maxHealth,
         p.phase === 'alive',
         mods.regenRate,
         mods.regenCapRatio
@@ -612,7 +613,7 @@ export class Simulation {
     }
     if (p.perfectHealPending > 0) {
       const drained = Math.min(p.perfectHealPending, PERFECT_HEAL_RATE * dt);
-      state.health = Math.min(mods.maxHealth, state.health + drained);
+      state.health = Math.min(p.maxHealth, state.health + drained);
       p.perfectHealPending -= drained;
     }
     const owner = { ownerId: p.id, ownerTeam: p.team };
@@ -647,9 +648,9 @@ export class Simulation {
     }
 
     // Active tactical skill: Repair Drone
-    if (mods.repairUnlocked && intent.repair && c.repair <= 0 && state.health < mods.maxHealth) {
+    if (mods.repairUnlocked && intent.repair && c.repair <= 0 && state.health < p.maxHealth) {
       c.repair = mods.repairCooldown;
-      state.health = Math.min(mods.maxHealth, state.health + mods.repairAmount);
+      state.health = Math.min(p.maxHealth, state.health + mods.repairAmount);
       this.events.push({ type: 'repair', playerId: p.id });
     }
 
@@ -684,7 +685,7 @@ export class Simulation {
             : 'none';
       this.events.push({ type: 'evade', playerId: p.id, result, count: outcome.count });
       if (result === 'perfect') {
-        const room = Math.max(0, mods.maxHealth - state.health - p.perfectHealPending);
+        const room = Math.max(0, p.maxHealth - state.health - p.perfectHealPending);
         const amount = Math.min(PERFECT_HEAL_AMOUNT, room);
         if (amount > 0) {
           p.perfectHealPending += amount;
@@ -1367,7 +1368,7 @@ export class Simulation {
       y: Math.cos(res.finalYaw) * cp * res.finalSpeed,
       z: Math.sin(res.finalPitch) * res.finalSpeed,
     };
-    s.health = p.progression.modifiers.maxHealth;
+    s.health = p.maxHealth;
     s.barrelRollTimer = 0;
     s.altitudeAboveGround = Math.max(
       0,
@@ -1390,7 +1391,7 @@ export class Simulation {
       }
       if (mate) {
         this.placeBehind(p, mate, p.id);
-        s.health = p.progression.modifiers.maxHealth;
+        s.health = p.maxHealth;
         s.barrelRollTimer = 0;
       }
     }
@@ -1471,7 +1472,7 @@ export class Simulation {
     if (!p || !p.pendingBuffs || !p.pendingBuffs.some((b) => b.id === buffId)) return false;
     const heal = p.progression.applyBuff(buffId);
     if (heal > 0) {
-      p.state.health = Math.min(p.progression.modifiers.maxHealth, p.state.health + heal);
+      p.state.health = Math.min(p.maxHealth, p.state.health + heal);
     }
     p.progression.advanceLevel();
     p.pendingBuffs = null;

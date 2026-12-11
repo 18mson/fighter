@@ -3,6 +3,8 @@ import { Simulation } from './Simulation';
 import { GAME_MODES } from './GameMode';
 import { applySnapshot, takeSnapshot } from './Snapshot';
 import { decodeSnapshot, encodeSnapshot } from '../net/codec';
+import { createNeutralIntent } from './InputIntent';
+import { MECH_HEALTH_MUL, MECH_SPEED_MUL } from './PlayerSim';
 import { HostSession } from '../net/HostSession';
 import { LoopbackNetwork, PERFECT_LINK } from '../net/LoopbackNetwork';
 
@@ -37,6 +39,28 @@ describe('Player character (pilot vs Mech Trooper)', () => {
     const restored = new Simulation({ seed: 5, mode: GAME_MODES.coop, terrain: FLAT, enemyCount: 0 });
     applySnapshot(restored, snap);
     expect([...restored.players.values()][0].character).toBe('pilot');
+  });
+
+  it('mech hull trades speed for health: +40% hull, -15% speed, jet unchanged', () => {
+    const sim = new Simulation({ seed: 5, mode: GAME_MODES.coop, terrain: FLAT, enemyCount: 0 });
+    const pilot = sim.addPlayer('Pilot');
+    const mech = sim.addPlayer('Mech', undefined, undefined, 'mech-trooper');
+
+    expect(pilot.maxHealth).toBe(100);
+    expect(mech.maxHealth).toBe(Math.round(100 * MECH_HEALTH_MUL));
+    expect(mech.state.health).toBe(mech.maxHealth);
+    expect(pilot.speedMul).toBe(1);
+    expect(mech.speedMul).toBeCloseTo(MECH_SPEED_MUL);
+
+    // Settled cruise speed: mech slower than the jet by the hull factor.
+    const intents = new Map([
+      [pilot.id, createNeutralIntent()],
+      [mech.id, createNeutralIntent()],
+    ]);
+    for (let t = 0; t < 180; t++) sim.step(1 / 60, intents);
+    expect(pilot.state.speed).toBeGreaterThan(210);
+    expect(mech.state.speed).toBeGreaterThan(pilot.state.speed * MECH_SPEED_MUL - 12);
+    expect(mech.state.speed).toBeLessThan(pilot.state.speed * 0.92);
   });
 
   it('host assigns the joining client character from acceptPeer', () => {
