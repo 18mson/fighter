@@ -14,8 +14,24 @@ import { BOSS_DEFS } from './boss/BossDefs';
 import { LaserSystem } from './enemies/LaserSystem';
 import type { EnemyKindId } from './enemies/EnemyKinds';
 import { LevelDirector } from './LevelDirector';
-import { findLockCandidate, type LockTarget } from './LockOn';
-import { PlayerSim } from './PlayerSim';
+import { findLockCandidate, findLockCandidates, type LockTarget, type LockTargetKind } from './LockOn';
+import {
+  SHOULDER_POS,
+  armChain,
+  bodyVecToWorld,
+  solveArmAim,
+  worldVecToBody,
+  type LimbVec,
+} from '../entities/IronManKinematics';
+import {
+  assignMechArmTargets,
+  MECH_AIM_TIME,
+  MECH_BOOST_AIM_SLOWDOWN,
+  MECH_HAND_COOLDOWN,
+  mechTargetKey,
+  type MechArmSide,
+} from './MechArms';
+import { PlayerSim, type CharacterId } from './PlayerSim';
 import {
   stepWingmanDrone,
   syncWingmen,
@@ -110,7 +126,7 @@ export class Simulation {
 
   // ───────────────────────────── players ─────────────────────────────
 
-  addPlayer(name: string, team?: number, id?: PlayerId): PlayerSim {
+  addPlayer(name: string, team?: number, id?: PlayerId, character: CharacterId = 'pilot'): PlayerSim {
     if (this.players.size >= this.mode.maxPlayers) {
       throw new Error(`Match is full (${this.mode.maxPlayers} players)`);
     }
@@ -119,7 +135,7 @@ export class Simulation {
     // Coop: everyone on team 0. PvP: every pilot is on their own team unless told otherwise.
     const pvpRules = this.mode.pvpRules ?? GAME_MODES.pvp.pvpRules!;
     const resolvedTeam = team ?? (this.mode.kind === 'pvp' ? (pvpRules.teams ? ((playerId - 1) % 2) + 1 : playerId) : 0);
-    const player = new PlayerSim(playerId, name, resolvedTeam);
+    const player = new PlayerSim(playerId, name, resolvedTeam, character);
     this.players.set(playerId, player);
     if (this.mode.kind === 'pvp') {
       this.placePvpSpawn(player);
@@ -615,7 +631,9 @@ export class Simulation {
         w.cannonEnergy = 0;
         w.cannonOverheated = true;
       }
-      this.projectiles.fire(state, mods.spreadShot, p.id, p.team);
+      this.projectiles.fire(state, mods.spreadShot, p.id, p.team, {
+        mechShoulders: p.character === 'mech-trooper',
+      });
       this.events.push({ type: 'cannonFired', ownerId: p.id });
     } else if (!intent.fireCannon) {
       w.cannonEnergy = Math.min(1, w.cannonEnergy + CANNON_RECHARGE_RATE * dt);
@@ -742,6 +760,11 @@ export class Simulation {
   }
 
   private stepLockOn(p: PlayerSim, intent: InputIntent, dt: number): void {
+    if (p.character === 'mech-trooper') {
+      this.stepMechLockOn(p, dt);
+      this.stepMechArms(p, intent, dt);
+      return;
+    }
     const w = p.weapons;
     const mods = p.progression.modifiers;
     if (w.missileCooldown > 0) {
@@ -782,6 +805,190 @@ export class Simulation {
       w.lockTimer = Math.min(lockDuration, dt);
     } else {
       p.resetLock();
+    }
+  }
+
+  /** Mech dual marking: two sticky slots filling in parallel from cone candidates. */
+  private stepMechLockOn(p: PlayerSim, dt: number): void {
+    const w = p.weapons;
+    const mods = p.progression.modifiers;
+    const lockDuration = 1.0 * mods.lockTimeMul;
+    const candidates = findLockCandidates(p.state.position, p.state.yaw, p.state.pitch, this.collectLockTargets(p));
+    interface Slot {
+      id: EntityId;
+      kind: LockTargetKind;
+      timer: number;
+    }
+    const slots: Slot[] = [
+      { id: w.lockTargetId, kind: w.lockTargetKind, timer: w.lockTimer },
+      { id: w.lock2TargetId, kind: w.lock2TargetKind, timer: w.lock2Timer },
+    ];
+    const used = new Set<string>();
+    for (const slot of slots) {
+      if (slot.id < 0) continue;
+      const hit = candidates.find((c) => c.id === slot.id && c.kind === slot.kind);
+      if (hit) {
+        slot.timer = Math.min(lockDuration, slot.timer + dt);
+        used.add(`${slot.kind}:${slot.id}`);
+      } else {
+        slot.id = -1;
+        slot.timer = 0;
+      }
+    }
+    for (const slot of slots) {
+      if (slot.id >= 0) continue;
+      const c = candidates.find((cand) => !used.has(`${cand.kind}:${cand.id}`));
+      if (c) {
+        slot.id = c.id;
+        slot.kind = c.kind;
+        slot.timer = Math.min(lockDuration, dt);
+        used.add(`${c.kind}:${c.id}`);
+      }
+    }
+    w.lockTargetId = slots[0].id;
+    w.lockTargetKind = slots[0].kind;
+    w.lockTimer = slots[0].timer;
+    w.lock2TargetId = slots[1].id;
+    w.lock2TargetKind = slots[1].kind;
+    w.lock2Timer = slots[1].timer;
+  }
+
+  /**
+   * Mech missile hands: assign free hands to fully marked targets, aim each arm
+   * with two-link IK, and launch from the hand when aim completes. Boost slows
+   * the aim; a barrel roll freezes it (and blocks launching) until it ends.
+   */
+  private stepMechArms(p: PlayerSim, intent: InputIntent, dt: number): void {
+    const w = p.weapons;
+    const arms = w.mechArms;
+    const sides: MechArmSide[] = ['left', 'right'];
+    const signOf = (side: MechArmSide): -1 | 1 => (side === 'left' ? -1 : 1);
+    for (const side of sides) arms[side].cooldown = Math.max(0, arms[side].cooldown - dt);
+
+    const targetsByKey = new Map<string, LockTarget>();
+    for (const t of this.collectLockTargets(p)) targetsByKey.set(mechTargetKey(t), t);
+
+    const cancelAim = (side: MechArmSide): void => {
+      arms[side].aimTimer = 0;
+      arms[side].targetId = -1;
+    };
+    // fireMissile is an edge intent (one tick per F press, like the pilot's
+    // instant launch), NOT held. So the edge starts an aim and the aim then
+    // runs to completion on its own; cancelling when the intent goes false
+    // would reset the aim every tick and the missile would never launch.
+
+    const relOf = (t: LockTarget) => ({
+      x: t.position.x - p.state.position.x,
+      y: t.position.y - p.state.position.y,
+      z: t.position.z - p.state.position.z,
+    });
+
+    // Cancel aims whose target died, left range, or went behind the mech.
+    for (const side of sides) {
+      const arm = arms[side];
+      if (arm.targetId < 0) continue;
+      const t = targetsByKey.get(`${arm.targetKind}:${arm.targetId}`);
+      if (!t) {
+        cancelAim(side);
+        continue;
+      }
+      const rel = relOf(t);
+      if (Math.hypot(rel.x, rel.y, rel.z) > 1150) {
+        cancelAim(side);
+        continue;
+      }
+      const body = worldVecToBody(rel, p.state.yaw, p.state.pitch, p.state.roll);
+      if (body.f < -0.2) cancelAim(side);
+    }
+
+    // Assignment for idle hands on the F-press edge, when a slot is marked.
+    const lockDuration = 1.0 * p.progression.modifiers.lockTimeMul;
+    const marked: { id: EntityId; kind: LockTargetKind; pos: Vector3 }[] = [];
+    for (const slot of [
+      { id: w.lockTargetId, kind: w.lockTargetKind, timer: w.lockTimer },
+      { id: w.lock2TargetId, kind: w.lock2TargetKind, timer: w.lock2Timer },
+    ]) {
+      if (slot.id < 0 || slot.timer < lockDuration) continue;
+      const t = targetsByKey.get(`${slot.kind}:${slot.id}`);
+      if (t) marked.push({ id: slot.id, kind: slot.kind, pos: t.position });
+    }
+    if (intent.fireMissile && marked.length > 0) {
+      const hands = sides.map((side) => {
+        const sign = signOf(side);
+        const shoulderOff = bodyVecToWorld(
+          { x: sign * SHOULDER_POS.x, f: SHOULDER_POS.f, z: SHOULDER_POS.z },
+          p.state.yaw,
+          p.state.pitch,
+          p.state.roll
+        );
+        const shoulderWorld = {
+          x: p.state.position.x + shoulderOff.x,
+          y: p.state.position.y + shoulderOff.y,
+          z: p.state.position.z + shoulderOff.z,
+        };
+        const arm = arms[side];
+        return {
+          side,
+          available: arm.cooldown <= 0 && arm.aimTimer <= 0 && arm.targetId < 0,
+          aimingKey: arm.targetId >= 0 ? `${arm.targetKind}:${arm.targetId}` : null,
+          costs: marked.map((m) => Math.hypot(m.pos.x - shoulderWorld.x, m.pos.y - shoulderWorld.y, m.pos.z - shoulderWorld.z)),
+        };
+      });
+      const assignment = assignMechArmTargets(
+        marked.map((m) => ({ id: m.id, kind: m.kind })),
+        hands
+      );
+      for (const [side, idx] of assignment) {
+        arms[side].targetId = marked[idx].id;
+        arms[side].targetKind = marked[idx].kind;
+      }
+    }
+
+    // Aim progress, IK solve, and launch from the hand.
+    const rolling = p.state.barrelRollTimer > 0;
+    for (const side of sides) {
+      const arm = arms[side];
+      if (arm.targetId < 0) continue;
+      const t = targetsByKey.get(`${arm.targetKind}:${arm.targetId}`);
+      if (!t) {
+        cancelAim(side);
+        continue;
+      }
+      const sign = signOf(side);
+      const shoulder: LimbVec = { x: sign * SHOULDER_POS.x, f: SHOULDER_POS.f, z: SHOULDER_POS.z };
+      const targetBody = worldVecToBody(relOf(t), p.state.yaw, p.state.pitch, p.state.roll);
+      const joints = solveArmAim(shoulder, targetBody, sign);
+      arm.joints = joints;
+      if (!rolling) {
+        const rate = p.state.isBoosting ? 1 / MECH_BOOST_AIM_SLOWDOWN : 1;
+        arm.aimTimer += dt * rate;
+      }
+      if (!rolling && arm.aimTimer >= MECH_AIM_TIME) {
+        const handBody = armChain(shoulder, sign, joints.pitch, joints.abduct, joints.elbow).hand;
+        const handOff = bodyVecToWorld(handBody, p.state.yaw, p.state.pitch, p.state.roll);
+        // FK returns voxels; mech hull is 0.5 world units per voxel, so the
+        // missile must leave from the rendered fist, not 2x farther out.
+        const VOX = 0.5;
+        const handWorld = {
+          x: p.state.position.x + handOff.x * VOX,
+          y: p.state.position.y + handOff.y * VOX,
+          z: p.state.position.z + handOff.z * VOX,
+        };
+        const dx = t.position.x - handWorld.x;
+        const dy = t.position.y - handWorld.y;
+        const dz = t.position.z - handWorld.z;
+        this.missiles.launchPlayerMissile(
+          handWorld,
+          Math.atan2(dx, dy),
+          Math.atan2(dz, Math.max(1, Math.hypot(dx, dy))),
+          arm.targetId,
+          p.state.speed,
+          { ownerId: p.id, ownerTeam: p.team, targetKind: arm.targetKind, fromHand: true }
+        );
+        this.events.push({ type: 'missileLaunched', ownerId: p.id, enemy: false, position: { ...handWorld } });
+        arm.cooldown = MECH_HAND_COOLDOWN;
+        cancelAim(side);
+      }
     }
   }
 
@@ -1004,7 +1211,7 @@ export class Simulation {
         this.events.push({ type: 'explosion', position: { ...state.position }, size: 34 });
         const groundZ = this.terrain.getGroundHeightAt(state.position.x, state.position.y);
         if (state.position.z > groundZ + 4) {
-          this.wrecks.spawn(state.position, state.velocity, state.yaw, state.pitch, state.roll, false);
+          this.wrecks.spawn(state.position, state.velocity, state.yaw, state.pitch, state.roll, false, p.character);
         }
         this.events.push({
           type: 'playerCrashed',
@@ -1017,7 +1224,7 @@ export class Simulation {
         p.weapons.cannonOverheated = false;
         p.regen.reset();
         p.resetLock();
-        p.ejection.start(state.position, state.yaw);
+        p.ejection.start(state.position, state.yaw, { character: p.character });
         this.events.push({
           type: 'ejectionStarted',
           playerId: p.id,
@@ -1063,7 +1270,7 @@ export class Simulation {
       this.events.push({ type: 'explosion', position: { ...state.position }, size: 34 });
       const groundZ = this.terrain.getGroundHeightAt(state.position.x, state.position.y);
       if (state.position.z > groundZ + 4) {
-        this.wrecks.spawn(state.position, state.velocity, state.yaw, state.pitch, state.roll, false);
+        this.wrecks.spawn(state.position, state.velocity, state.yaw, state.pitch, state.roll, false, p.character);
       }
       this.events.push({
         type: 'playerCrashed',
@@ -1075,7 +1282,7 @@ export class Simulation {
       p.weapons.cannonEnergy = 1;
       p.weapons.cannonOverheated = false;
       p.regen.reset();
-      p.ejection.start(state.position, state.yaw, { totalDuration: 3.0, heightMul: 1.65 });
+      p.ejection.start(state.position, state.yaw, { totalDuration: 3.0, heightMul: 1.65, character: p.character });
       this.events.push({
         type: 'ejectionStarted',
         playerId: p.id,
@@ -1117,7 +1324,7 @@ export class Simulation {
     this.events.push({ type: 'explosion', position: { ...state.position }, size: 34 });
     const groundZ = this.terrain.getGroundHeightAt(state.position.x, state.position.y);
     if (state.position.z > groundZ + 4) {
-      this.wrecks.spawn(state.position, state.velocity, state.yaw, state.pitch, state.roll, false);
+      this.wrecks.spawn(state.position, state.velocity, state.yaw, state.pitch, state.roll, false, p.character);
     }
     this.events.push({
       type: 'playerCrashed',
@@ -1129,7 +1336,7 @@ export class Simulation {
 
     p.weapons.cannonEnergy = 1;
     p.weapons.cannonOverheated = false;
-    p.ejection.start(state.position, state.yaw);
+    p.ejection.start(state.position, state.yaw, { character: p.character });
     this.events.push({
       type: 'ejectionStarted',
       playerId: p.id,
@@ -1214,7 +1421,7 @@ export class Simulation {
     this.boss.clear();
     this.levelDirector?.startLevel(1);
 
-    p.ejection.start(p.state.position, p.state.yaw);
+    p.ejection.start(p.state.position, p.state.yaw, { character: p.character });
     this.events.push({
       type: 'ejectionStarted',
       playerId: p.id,
@@ -1247,7 +1454,7 @@ export class Simulation {
   forceEjection(playerId: PlayerId): void {
     const p = this.players.get(playerId);
     if (!p || p.ejection.isActive()) return;
-    p.ejection.start(p.state.position, p.state.yaw);
+    p.ejection.start(p.state.position, p.state.yaw, { character: p.character });
     this.events.push({
       type: 'ejectionStarted',
       playerId,

@@ -12,7 +12,7 @@ import type { AircraftState, Vector3 } from '../types';
  * field names are not sent 20 times a second. `decodeSnapshot(encodeSnapshot(s))` equals `s`.
  * The order below IS the protocol: change it only together with PROTOCOL_VERSION.
  */
-export const PROTOCOL_VERSION = 5;
+export const PROTOCOL_VERSION = 10;
 
 type Num = number;
 export interface CompactSnapshot {
@@ -82,7 +82,7 @@ function encodePlayer(p: PlayerSnapshot): unknown[] {
       s.barrelRollDir,
       bit(s.boostLockedOut === true),
     ],
-    [bit(e.active), e.elapsed, ...vec(e.origin), e.yaw],
+    [bit(e.active), e.elapsed, ...vec(e.origin), e.yaw, e.character === 'mech-trooper' ? 1 : 0],
     [
       w.cannonCooldown,
       w.missileCooldown,
@@ -108,6 +108,25 @@ function encodePlayer(p: PlayerSnapshot): unknown[] {
       d.yaw, d.pitch, d.orbitAngle, d.orbitRadius, d.orbitSpeed,
       d.targetId, d.retargetTimer, d.shotTimer, d.interceptTimer,
     ]),
+    p.character === 'mech-trooper' ? 1 : 0,
+    // Mech dual-lock additions (appended at v10): second slot + both hands.
+    w.lock2TargetId ?? -1,
+    w.lock2Timer ?? 0,
+    bit(w.lock2TargetKind === 'player'),
+    w.mechArms?.left.cooldown ?? 0,
+    w.mechArms?.left.aimTimer ?? 0,
+    w.mechArms?.left.targetId ?? -1,
+    bit(w.mechArms?.left.targetKind === 'player'),
+    w.mechArms?.left.joints.pitch ?? 0,
+    w.mechArms?.left.joints.abduct ?? 0,
+    w.mechArms?.left.joints.elbow ?? 0,
+    w.mechArms?.right.cooldown ?? 0,
+    w.mechArms?.right.aimTimer ?? 0,
+    w.mechArms?.right.targetId ?? -1,
+    bit(w.mechArms?.right.targetKind === 'player'),
+    w.mechArms?.right.joints.pitch ?? 0,
+    w.mechArms?.right.joints.abduct ?? 0,
+    w.mechArms?.right.joints.elbow ?? 0,
   ];
 }
 
@@ -139,7 +158,13 @@ function decodePlayer(t: unknown[]): PlayerSnapshot {
     name: t[1] as string,
     team: t[2] as number,
     state,
-    ejection: { active: e[0] === 1, elapsed: e[1], origin: { x: e[2], y: e[3], z: e[4] }, yaw: e[5] },
+    ejection: {
+      active: e[0] === 1,
+      elapsed: e[1],
+      origin: { x: e[2], y: e[3], z: e[4] },
+      yaw: e[5],
+      character: e[6] === 1 ? 'mech-trooper' : 'pilot',
+    },
     weapons: {
       cannonCooldown: w[0],
       cannonEnergy: w[6] ?? 1,
@@ -149,6 +174,33 @@ function decodePlayer(t: unknown[]): PlayerSnapshot {
       lockTargetId: w[3],
       lockTargetKind: w[4] === 1 ? 'player' : 'enemy',
       lockTimer: w[5],
+      lock2TargetId: (t[18] as number) ?? -1,
+      lock2Timer: (t[19] as number) ?? 0,
+      lock2TargetKind: t[20] === 1 ? 'player' : 'enemy',
+      mechArms: {
+        left: {
+          cooldown: (t[21] as number) ?? 0,
+          aimTimer: (t[22] as number) ?? 0,
+          targetId: (t[23] as number) ?? -1,
+          targetKind: t[24] === 1 ? 'player' : 'enemy',
+          joints: {
+            pitch: (t[25] as number) ?? 0,
+            abduct: (t[26] as number) ?? 0,
+            elbow: (t[27] as number) ?? 0,
+          },
+        },
+        right: {
+          cooldown: (t[28] as number) ?? 0,
+          aimTimer: (t[29] as number) ?? 0,
+          targetId: (t[30] as number) ?? -1,
+          targetKind: t[31] === 1 ? 'player' : 'enemy',
+          joints: {
+            pitch: (t[32] as number) ?? 0,
+            abduct: (t[33] as number) ?? 0,
+            elbow: (t[34] as number) ?? 0,
+          },
+        },
+      },
     },
     cooldowns: { evade: c[0], emp: c[1], repair: c[2] },
     score: t[7] as number,
@@ -181,6 +233,7 @@ function decodePlayer(t: unknown[]): PlayerSnapshot {
       shotTimer: d[10],
       interceptTimer: d[11],
     })),
+    character: t[17] === 1 ? 'mech-trooper' : 'pilot',
   };
 }
 
@@ -205,7 +258,7 @@ export function encodeSnapshot(s: SimSnapshot): CompactSnapshot {
     ]),
     w: s.wrecks.map((w) => [
       ...vec(w.position), ...vec(w.velocity), w.yaw, w.pitch, w.roll, w.spinRoll, w.spinPitch,
-      w.smokeTimer, bit(w.isEnemy), w.canopyOpen,
+      w.smokeTimer, bit(w.isEnemy), w.canopyOpen, w.character === 'mech-trooper' ? 1 : 0, w.restTimer ?? 0,
     ]),
     g: [s.matchElapsed, s.matchResult],
   };
@@ -263,6 +316,8 @@ export function decodeSnapshot(c: CompactSnapshot): SimSnapshot {
     smokeTimer: t[11],
     isEnemy: t[12] === 1,
     canopyOpen: t[13] ?? 0,
+    character: t[14] === 1 ? 'mech-trooper' : 'pilot',
+    restTimer: t[15] ?? 0,
   }));
   return {
     tick: c.k[0],

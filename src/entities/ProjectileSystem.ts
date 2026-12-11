@@ -1,4 +1,5 @@
 import { projectPoint } from '../engine/Projection';
+import { bodyVecToWorld, SHOULDER_POS } from './IronManKinematics';
 import { NO_ID, type PlayerId } from '../sim/ids';
 import type { AircraftState, CameraState, RenderableItem, Vector3 } from '../types';
 
@@ -39,12 +40,18 @@ export class ProjectileSystem {
     }
   }
 
-  /** Spawns the cannon bolts. Cooldown is owned by the firing player's weapon state. */
+  /**
+   * Spawns the cannon bolts. Cooldown is owned by the firing player's weapon state.
+   * The jet fires twin wing guns; the Mech Trooper's bolts leave its shoulders
+   * beside the head instead (mechShoulders), via the same body-frame transform
+   * the sim uses for its missile hands.
+   */
   fire(
     aircraft: AircraftState,
     spreadShot: boolean,
     ownerId: PlayerId = NO_ID,
-    ownerTeam = 0
+    ownerTeam = 0,
+    opts: { mechShoulders?: boolean } = {}
   ): void {
 
     const sinYaw = Math.sin(aircraft.yaw);
@@ -65,12 +72,32 @@ export class ProjectileSystem {
     for (const side of sides) {
       const fwd = side === 0 ? 13 : 1;
       const lat = side * 12;
-      this.spawn(
-        {
+      let origin: Vector3;
+      if (opts.mechShoulders) {
+        // Shoulder guns beside the head (slightly up the back side so the
+        // bolts visibly leave the pauldrons in chase view); the optional
+        // center bolt leaves from the head crest.
+        const local =
+          side === 0
+            ? { x: 0, f: 14, z: 1 }
+            : { x: side * SHOULDER_POS.x, f: SHOULDER_POS.f, z: SHOULDER_POS.z + 2 };
+        const off = bodyVecToWorld(local, aircraft.yaw, aircraft.pitch, aircraft.roll);
+        // Mech FK is in voxels; the hull runs 0.5 world units per voxel.
+        const VOX = 0.5;
+        origin = {
+          x: aircraft.position.x + off.x * VOX,
+          y: aircraft.position.y + off.y * VOX,
+          z: aircraft.position.z + off.z * VOX,
+        };
+      } else {
+        origin = {
           x: aircraft.position.x + sinYaw * fwd + rightX * lat,
           y: aircraft.position.y + cosYaw * fwd + rightY * lat,
           z: aircraft.position.z + (side === 0 ? 2 : 1),
-        },
+        };
+      }
+      this.spawn(
+        origin,
         {
           x: sinYaw * cosPitch * speed,
           y: cosYaw * cosPitch * speed,

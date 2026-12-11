@@ -67,7 +67,7 @@ export class Aircraft {
     this.trailCount = 0;
     const cy = Math.cos(tangentYaw);
     const sy = Math.sin(tangentYaw);
-    const wingSpan = 11.2;
+    const wingSpan = 14.3;
     for (let s = 14; s >= 0; s--) {
       const back = 5.5 + s * 6.5;
       this.trailHead = (this.trailHead + 1) % CONTRAIL_MAX;
@@ -129,8 +129,11 @@ export class Aircraft {
       const sp = Math.sin(this.state.pitch);
       const cy = Math.cos(this.state.yaw);
       const sy = Math.sin(this.state.yaw);
-      const wingSpan = 11.2;
-      const wingBack = -5.5;
+      // Wingtip trailing corner of the jet atlas (21.5 voxels out, aft edge of
+      // the squared tip): 21.5 * 0.667 ≈ 14.3 lateral, F ≈ -7.1 in world units.
+      // The old ±11.2 / -5.5 emitter sat buried inside the wing chord.
+      const wingSpan = 14.3;
+      const wingBack = -7.1;
 
       this.trailHead = (this.trailHead + 1) % CONTRAIL_MAX;
       if (this.trailCount < CONTRAIL_MAX) this.trailCount++;

@@ -143,8 +143,12 @@ export function decideCloudLod(
 }
 const MAX_BANDS = 4;
 const MAX_CRUMBS = 160;
-/** Chance that a removed voxel throws off a visible crumb. */
-const CRUMB_CHANCE = 0.45;
+/**
+ * Chance that a removed voxel throws off a visible crumb. Disabled (0): the
+ * shattered debris particles read as clutter around the aircraft; the carve
+ * tunnel itself (voxels eroding away) is unaffected and still clears clouds.
+ */
+const CRUMB_CHANCE = 0;
 
 // 4 tones per weather: [deep underside, shadow wall, sunlit wall, top ledge].
 // Face hierarchy in every weather: top ledge is pure white, sunlit/shadow walls
@@ -212,7 +216,9 @@ export class CloudField {
     for (let i = 0; i < count; i++) {
       const rx = rng.range(56, 98);
       const ry = rx * rng.range(0.68, 0.9);
-      const puffCount = 12 + rng.int(0, 6);
+      // Fewer lobes than before: clouds are wispier, so an aircraft's carve
+      // tunnel visibly splits them instead of ploughing through a solid mass.
+      const puffCount = 11 + rng.int(0, 5);
       const puffs: CloudPuffShape[] = [];
 
       // A broad, overlapping lower deck keeps gaps between the cloud puffs from exposing the sea.
@@ -331,6 +337,7 @@ export class CloudField {
   }
 
   private spawnCrumb(x: number, y: number, z: number): void {
+    if (CRUMB_CHANCE <= 0) return;
     const c = this.erodeCloud;
     if (!c) return;
     const h = ((x * 73856093) ^ (y * 19349663) ^ (z * 83492791)) >>> 0;

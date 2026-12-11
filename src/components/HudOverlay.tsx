@@ -26,6 +26,16 @@ const PHASE_MESSAGES: Record<EjectionPhase, string> = {
   departure: 'RESCUE JET DEPARTING // STANDBY',
 };
 
+const PHASE_MESSAGES_MECH: Record<EjectionPhase, string> = {
+  idle: '',
+  eject: 'MECH DESTROYED // REPLACEMENT INBOUND',
+  parachute: 'REPLACEMENT UNIT DESCENDING',
+  rendezvous: 'REPLACEMENT ARRIVING...',
+  boarding: 'LAUNCH BURN',
+  closing: 'FLIGHT SYSTEMS READY',
+  departure: 'REPLACEMENT DEPARTING // STANDBY',
+};
+
 export const HudOverlay: React.FC<HudOverlayProps> = ({
   onAction,
   bindings: bindingsProp,
@@ -84,6 +94,8 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
     trainingMode,
     ejectionPhase,
     ejectionRemainingSec,
+    ejectionCharacter,
+    mechHands,
     lockProgress,
     missileCooldown,
     cannonEnergy,
@@ -417,6 +429,32 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
               <span className={`hud-value${lockProgress >= 1 ? ' hud-accent' : ''}`}>
                 {missileCooldown > 0 ? `${Math.ceil(missileCooldown)}s` : lockProgress >= 1 ? 'LOCK' : 'RDY'}
               </span>
+              {mechHands && (
+                <span className="ml-2 inline-flex items-center gap-1 align-middle" title="Mech missile hands: fill = aiming, emptying = cooling down">
+                  {(
+                    [
+                      ['L', mechHands.left],
+                      ['R', mechHands.right],
+                    ] as const
+                  ).map(([label, hand]) => {
+                    const frac = hand.aim > 0 ? hand.aim : hand.cooldown > 0 ? Math.max(0, 1 - hand.cooldown / 2) : 1;
+                    return (
+                      <span key={label} className="inline-flex items-center gap-0.5">
+                        <span className="hud-label">{label}</span>
+                        <span className="inline-block h-2 w-8 border border-emerald-300/60 bg-slate-900/70 align-middle">
+                          <span
+                            className="block h-full"
+                            style={{
+                              width: `${Math.round(frac * 100)}%`,
+                              background: hand.aim > 0 ? '#22d3ee' : hand.cooldown > 0 ? '#64748b' : '#34d399',
+                            }}
+                          />
+                        </span>
+                      </span>
+                    );
+                  })}
+                </span>
+              )}
             </span>
             {(empUnlocked || repairUnlocked) && (
               <span>
@@ -599,7 +637,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
 
       {ejectionPhase !== 'idle' && (
         <div className="absolute top-[18%] left-1/2 -translate-x-1/2 -translate-y-1/2 px-4 py-2 bg-slate-900/90 border border-amber-400 text-amber-200 font-bold text-xs tracking-widest whitespace-nowrap text-center">
-          <div>{PHASE_MESSAGES[ejectionPhase]}</div>
+          <div>{(ejectionCharacter === 'mech-trooper' ? PHASE_MESSAGES_MECH : PHASE_MESSAGES)[ejectionPhase]}</div>
           {(ejectionRemainingSec ?? 0) > 0.05 && (
             <div className="text-[10px] text-sky-300 mt-0.5">
               RESPAWN IN {ejectionRemainingSec!.toFixed(1)}S

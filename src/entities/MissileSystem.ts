@@ -318,19 +318,22 @@ export class MissileSystem {
     pitch: number,
     targetId: EntityId,
     inheritSpeed = 160,
-    opts: Partial<MissileOwnerInfo> & { targetKind?: MissileTargetKind } = {}
+    opts: Partial<MissileOwnerInfo> & { targetKind?: MissileTargetKind; fromHand?: boolean } = {}
   ): void {
     // Alternate under-wing pylons; missile drops slightly, then ignites and curves onto the target.
+    // Mech hand launches spawn exactly at the hand along the aim direction instead.
     this.pylonSide = -this.pylonSide;
-    const launchPitch = pitch - 0.16;
+    const launchPitch = opts.fromHand ? pitch : pitch - 0.16;
     const cp = Math.cos(launchPitch);
     this.spawn({
       owner: 'player',
-      position: {
-        x: origin.x + Math.cos(yaw) * this.pylonSide * 9 + Math.sin(yaw) * 8,
-        y: origin.y - Math.sin(yaw) * this.pylonSide * 9 + Math.cos(yaw) * 8,
-        z: origin.z - 5,
-      },
+      position: opts.fromHand
+        ? { ...origin }
+        : {
+            x: origin.x + Math.cos(yaw) * this.pylonSide * 9 + Math.sin(yaw) * 8,
+            y: origin.y - Math.sin(yaw) * this.pylonSide * 9 + Math.cos(yaw) * 8,
+            z: origin.z - 5,
+          },
       direction: {
         x: Math.sin(yaw) * cp,
         y: Math.cos(yaw) * cp,
@@ -994,9 +997,13 @@ export class MissileSystem {
       const pal = isEnemy ? ENEMY_STYLE : PLAYER_STYLE;
 
       // ── Smoke trail: project every node once, draw as sleek 1-2px Bayer-dithered trail ──
+      // One renderable per segment, ordered by that segment's own depth, so a
+      // segment passing behind the firing aircraft (or any sprite) is occluded
+      // by it instead of painting over it — a single trail-wide depth (from the
+      // nearest node) drew the whole trail over the mech when the launch point
+      // sat camera-side of the hull centre.
       if (m.trailCount > 0) {
         const nodes: TrailNode[] = [];
-        let trailDepth = Infinity;
         for (let k = 0; k < m.trailCount; k++) {
           const idx = (m.trailHead - k + TRAIL_POINTS) % TRAIL_POINTS;
           const o = idx * TRAIL_STRIDE;
@@ -1008,30 +1015,36 @@ export class MissileSystem {
             opts
           );
           if (!p.visible) {
-            nodes.push({ visible: false, x: 0, y: 0, u, scale: 0, seed: 0 });
+            nodes.push({ visible: false, x: 0, y: 0, d: 0, u, scale: 0, seed: 0 });
             continue;
           }
           if (depthBuffer) {
             const px = Math.min(width - 1, Math.max(0, Math.round(p.screenX)));
             const py = Math.min(height - 1, Math.max(0, Math.round(p.screenY)));
             if (p.depth > depthBuffer[py * width + px] + 12) {
-              nodes.push({ visible: false, x: 0, y: 0, u, scale: 0, seed: 0 });
+              nodes.push({ visible: false, x: 0, y: 0, d: 0, u, scale: 0, seed: 0 });
               continue;
             }
           }
-          if (p.depth < trailDepth) trailDepth = p.depth;
-          nodes.push({ visible: true, x: p.screenX, y: p.screenY, u, scale: p.scale, seed: m.trail[o + 4] });
+          nodes.push({ visible: true, x: p.screenX, y: p.screenY, d: p.depth, u, scale: p.scale, seed: m.trail[o + 4] });
         }
-        if (trailDepth !== Infinity) {
-          let headNode: { x: number; y: number; scale: number } | null = null;
+        if (nodes.some((n) => n.visible)) {
+          let headNode: { x: number; y: number; d: number } | null = null;
           if (m.alive) {
             const hp = projectPoint(m.position, camera, opts);
-            if (hp.visible) headNode = { x: hp.screenX, y: hp.screenY, scale: hp.scale };
+            if (hp.visible) headNode = { x: hp.screenX, y: hp.screenY, d: hp.depth };
           }
-          out.push({
-            depth: trailDepth + 2,
-            draw: (ctx) => drawTrail(ctx, nodes, headNode, pal),
-          });
+          for (let k = nodes.length - 1; k >= 0; k--) {
+            const a = nodes[k];
+            if (!a.visible) continue;
+            const b = k > 0 ? nodes[k - 1] : null;
+            const next =
+              b && b.visible ? { x: b.x, y: b.y, d: b.d } : k === 0 && headNode ? headNode : null;
+            out.push({
+              depth: next ? (a.d + next.d) / 2 : a.d,
+              draw: (ctx) => drawTrailSegment(ctx, a, next, k, pal),
+            });
+          }
         }
       }
 
@@ -1126,6 +1139,8 @@ interface TrailNode {
   visible: boolean;
   x: number;
   y: number;
+  /** Camera depth of this node (for per-segment draw ordering). */
+  d: number;
   u: number;
   scale: number;
   seed: number;
@@ -1190,26 +1205,21 @@ function trailColor(u: number, s: MissileStyle): string {
   return s.trailFade;
 }
 
-function drawTrail(
+/** One trail segment (node `a` toward the next node/head), depth-ordered by the caller. */
+function drawTrailSegment(
   ctx: CanvasRenderingContext2D,
-  nodes: readonly TrailNode[],
-  head: { x: number; y: number; scale: number } | null,
+  a: TrailNode,
+  next: { x: number; y: number } | null,
+  k: number,
   s: MissileStyle
 ): void {
   // Crisp 1-2px ordered-stipple smoke trail without blurry globalAlpha overlap
-  for (let k = nodes.length - 1; k >= 0; k--) {
-    const a = nodes[k];
-    if (!a.visible) continue;
-    if (a.u > 0.55 && ((k + Math.round(a.seed * 7)) & 1) === 1) continue;
-    if (a.u > 0.78 && ((k + Math.round(a.seed * 13)) % 3) !== 0) continue;
-
-    const b = k > 0 ? nodes[k - 1] : null;
-    const next = b && b.visible ? { x: b.x, y: b.y } : k === 0 && head ? head : null;
-    const thick = a.u < 0.25 ? (a.scale > 0.5 ? 2 : 1) : 1;
-    ctx.fillStyle = trailColor(a.u, s);
-    if (next && a.u < 0.6) plotLine(ctx, a.x, a.y, next.x, next.y, thick);
-    else dot(ctx, a.x - thick * 0.5, a.y - thick * 0.5, thick);
-  }
+  if (a.u > 0.55 && ((k + Math.round(a.seed * 7)) & 1) === 1) return;
+  if (a.u > 0.78 && ((k + Math.round(a.seed * 13)) % 3) !== 0) return;
+  const thick = a.u < 0.25 ? (a.scale > 0.5 ? 2 : 1) : 1;
+  ctx.fillStyle = trailColor(a.u, s);
+  if (next && a.u < 0.6) plotLine(ctx, a.x, a.y, next.x, next.y, thick);
+  else dot(ctx, a.x - thick * 0.5, a.y - thick * 0.5, thick);
 }
 
 function drawMissileBody(ctx: CanvasRenderingContext2D, d: BodyDraw): void {

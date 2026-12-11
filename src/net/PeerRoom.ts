@@ -1,6 +1,7 @@
 import { Peer, type PeerJSOption } from 'peerjs';
 import type { HostMessage } from './protocol';
 import { PeerEndpoint, type DataConnectionLike } from './PeerEndpoint';
+import { isCharacterId, type CharacterId } from '../sim/PlayerSim';
 
 /** The part of a PeerJS `Peer` we use. Lets tests inject a fake signaling hub. */
 export interface PeerLike {
@@ -41,7 +42,7 @@ export interface HostRoom {
 
 export interface HostRoomHandlers {
   /** A client finished connecting. Call `HostSession.acceptPeer` (or reject by closing). */
-  onClient(endpoint: PeerEndpoint, info: { name: string; resumeToken?: string }): void;
+  onClient(endpoint: PeerEndpoint, info: { name: string; resumeToken?: string; character: CharacterId }): void;
   onError(err: Error): void;
 }
 
@@ -69,10 +70,11 @@ export async function createHostRoom(opts: RoomOptions, handlers: HostRoomHandle
     }
     peer.on('connection', (c) => {
       const conn = c as IncomingConnection;
-      const meta = (conn.metadata ?? {}) as { name?: string; resumeToken?: unknown };
+      const meta = (conn.metadata ?? {}) as { name?: string; resumeToken?: unknown; character?: unknown };
       const endpoint = new PeerEndpoint(conn);
       handlers.onClient(endpoint, {
         name: String(meta.name ?? 'Pilot').slice(0, 16),
+        character: isCharacterId(meta.character) ? meta.character : 'pilot',
         resumeToken: typeof meta.resumeToken === 'string' && /^[a-zA-Z0-9_-]{16,80}$/.test(meta.resumeToken)
           ? meta.resumeToken
           : undefined,
@@ -99,6 +101,7 @@ export interface JoinOptions extends RoomOptions {
   name: string;
   timeoutMs?: number;
   resumeToken?: string;
+  character?: CharacterId;
 }
 
 function getResumeToken(code: string, supplied?: string): string {
@@ -137,7 +140,7 @@ export async function joinRoom(opts: JoinOptions): Promise<JoinedRoom> {
   const conn = peer.connect(roomCodeToPeerId(opts.code), {
     reliable: true,
     serialization: 'json',
-    metadata: { name: opts.name, resumeToken },
+    metadata: { name: opts.name, resumeToken, character: opts.character ?? 'pilot' },
   });
   const endpoint = new PeerEndpoint(conn);
 

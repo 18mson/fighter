@@ -2,6 +2,7 @@ import type { CameraMode } from '../types';
 import type { WeatherMode } from '../world/Ocean';
 import type { QualityPreset } from './GameConfig';
 import type { BossId } from '../sim/boss/BossDefs';
+import type { CharacterId } from '../sim/PlayerSim';
 
 export interface QueryHarnessParams {
   seed?: number;
@@ -15,6 +16,8 @@ export interface QueryHarnessParams {
   et?: number;
   /** Stage a boss entrance for visual QA (?boss=final). */
   boss?: BossId;
+  /** Force the local character hull for visual QA (?character=mech-trooper). */
+  character?: CharacterId;
 }
 
 export function parseQueryHarness(
@@ -54,6 +57,9 @@ export function parseQueryHarness(
     bossRaw === 'bulwark' || bossRaw === 'carrier' || bossRaw === 'specter' || bossRaw === 'final'
       ? bossRaw
       : undefined;
+  const characterRaw = params.get('character');
+  const character: CharacterId | undefined =
+    characterRaw === 'mech-trooper' || characterRaw === 'mech' ? 'mech-trooper' : characterRaw === 'pilot' ? 'pilot' : undefined;
 
-  return { seed, cam, weather, time, freeze, quality, pose, eject, et, boss };
+  return { seed, cam, weather, time, freeze, quality, pose, eject, et, boss, character };
 }

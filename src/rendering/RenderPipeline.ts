@@ -9,8 +9,9 @@ import type { EnemyManager } from '../entities/EnemyManager';
 import type { IncomingMissileStatus, MissileSystem } from '../entities/MissileSystem';
 import type { ProjectileSystem } from '../entities/ProjectileSystem';
 import type { WreckSystem } from '../entities/WreckSystem';
+import { MechPlayerRenderer } from '../entities/MechPlayerRenderer';
 import { WingmanRenderer } from '../entities/WingmanRenderer';
-import type { PlayerSim } from '../sim/PlayerSim';
+import type { CharacterId, PlayerSim } from '../sim/PlayerSim';
 import type { WingmanDroneState } from '../sim/WingmanDrone';
 import type { LaserSystem } from '../sim/enemies/LaserSystem';
 import type { CameraMode, CameraState, RenderableItem, Vector3 } from '../types';
@@ -43,7 +44,14 @@ export interface RenderSceneInput {
   lockTargetPosition: Vector3 | null;
   /** Every other pilot in the match, drawn like the local aircraft. */
   remotePlayers: readonly PlayerSim[];
+  /** Local player's mech arm state (aim joints/cooldowns), when flying the mech. */
+  localMechArms?: PlayerSim['weapons']['mechArms'];
+  /** World position of the second lock slot's target, or null. */
+  lock2TargetPosition?: Vector3 | null;
+  /** Second slot marking progress 0..1 (mech dual lock). */
+  lock2Progress?: number;
   localWingmen: readonly WingmanDroneState[];
+  localCharacter: CharacterId;
   simulationTime: number;
   localTeam: number;
   lockProgress: number;
@@ -77,6 +85,7 @@ export interface RenderSceneInput {
 export class RenderPipeline {
   private readonly depthSorter = new DepthSorter();
   private readonly wingmanRenderer = new WingmanRenderer();
+  private readonly mechRenderer = new MechPlayerRenderer();
   private readonly profiler = new RenderProfiler();
   readonly terrainRaycaster = new TerrainRaycaster();
   private readonly renderables: RenderableItem[] = [];
@@ -164,6 +173,22 @@ export class RenderPipeline {
         width,
         height
       );
+    } else if (scene.localCharacter === 'mech-trooper') {
+      // The mech replaces the jet hull; like the jet it hides once the cockpit camera settles.
+      if (!(cameraMode === 'cockpit' && scene.cockpitHudVisible)) {
+        this.mechRenderer.collectRenderables(
+          scene.aircraft.state,
+          camera,
+          cameraMode === 'overhead' ? 'overhead' : 'chase',
+          world.time,
+          this.renderables,
+          width,
+          height,
+          depthBuf,
+          undefined,
+          scene.localMechArms
+        );
+      }
     } else {
       scene.aircraft.collectRenderables(
         camera,
@@ -177,6 +202,10 @@ export class RenderPipeline {
         world.time,
         depthBuf
       );
+    }
+    // Escort drones follow the pilot regardless of hull (jet or mech); they
+    // stay hidden while the local ejection sequence is playing.
+    if (!scene.ejection.isActive()) {
       this.wingmanRenderer.collectRenderables(
         scene.localWingmen,
         scene.simulationTime,
@@ -201,6 +230,21 @@ export class RenderPipeline {
           width,
           height
         );
+      } else if (other.character === 'mech-trooper') {
+        this.mechRenderer.collectRenderables(
+          other.state,
+          camera,
+          'chase',
+          world.time,
+          this.renderables,
+          width,
+          height,
+          depthBuf,
+          other.team === scene.localTeam
+            ? 'sepia(0.55) saturate(1.35) hue-rotate(125deg)'
+            : 'sepia(0.6) saturate(1.7) hue-rotate(345deg)',
+          other.weapons.mechArms
+        );
       } else {
         other.airframe.collectRenderables(
           camera,
@@ -215,6 +259,8 @@ export class RenderPipeline {
             ? 'sepia(0.55) saturate(1.35) hue-rotate(125deg)'
             : 'sepia(0.6) saturate(1.7) hue-rotate(345deg)'
         );
+      }
+      if (!other.ejection.isActive()) {
         this.wingmanRenderer.collectRenderables(
           other.wingmen,
           scene.simulationTime,
@@ -286,6 +332,9 @@ export class RenderPipeline {
     }
     if (!scene.ejection.isActive() && scene.lockTargetPosition && scene.lockProgress > 0) {
       scene.hud.renderLockReticle(ctx, camera, scene.lockTargetPosition, scene.lockProgress);
+    }
+    if (!scene.ejection.isActive() && scene.lock2TargetPosition && (scene.lock2Progress ?? 0) > 0) {
+      scene.hud.renderLockReticle(ctx, camera, scene.lock2TargetPosition, scene.lock2Progress ?? 0);
     }
 
     if (!scene.ejection.isActive() && scene.incoming.ringVisible) {

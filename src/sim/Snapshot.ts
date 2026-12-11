@@ -5,7 +5,7 @@ import type { ProjectileState } from '../entities/ProjectileSystem';
 import type { WreckState } from '../entities/WreckSystem';
 import type { AircraftState, Vector3 } from '../types';
 import type { PlayerId } from './ids';
-import { PlayerSim, type PlayerCooldowns, type PlayerWeapons } from './PlayerSim';
+import { isCharacterId, PlayerSim, type CharacterId, type PlayerCooldowns, type PlayerWeapons } from './PlayerSim';
 import type { Simulation } from './Simulation';
 import type { MatchResult } from './GameMode';
 import { syncWingmen, type WingmanDroneState } from './WingmanDrone';
@@ -16,7 +16,7 @@ export interface PlayerSnapshot {
   name: string;
   team: number;
   state: AircraftState;
-  ejection: { active: boolean; elapsed: number; origin: Vector3; yaw: number };
+  ejection: { active: boolean; elapsed: number; origin: Vector3; yaw: number; character?: CharacterId };
   weapons: PlayerWeapons;
   cooldowns: PlayerCooldowns;
   score: number;
@@ -29,6 +29,8 @@ export interface PlayerSnapshot {
   progression: { level: number; killsInLevel: number; buffs: BuffId[] };
   /** Escort drones. Optional so snapshots from older peers still apply (formation is rebuilt). */
   wingmen?: WingmanDroneState[];
+  /** Chosen character hull. Optional for old snapshots; defaults to the jet pilot. */
+  character?: CharacterId;
 }
 
 export interface SimSnapshot {
@@ -76,6 +78,7 @@ export function takeSnapshot(sim: Simulation): SimSnapshot {
         buffs: [...p.progression.activeBuffs],
       },
       wingmen: p.wingmen.map((d) => ({ ...d, position: { ...d.position } })),
+      character: p.character,
     })),
     enemies: sim.enemies.exportState(),
     projectiles: sim.projectiles.exportState(),
@@ -119,6 +122,7 @@ export function applyPlayerSnapshot(sim: Simulation, ps: PlayerSnapshot): Player
   for (const id of ps.progression.buffs) p.progression.applyBuff(id);
   p.progression.level = ps.progression.level;
   p.progression.killsInLevel = ps.progression.killsInLevel;
+  p.character = isCharacterId(ps.character) ? ps.character : 'pilot';
   if (ps.wingmen) {
     p.wingmen = ps.wingmen.map((d) => ({ ...d, position: { ...d.position } }));
   } else {

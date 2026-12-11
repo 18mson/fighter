@@ -3,6 +3,7 @@ import type { NetworkQuality } from '../core/MatchDriver';
 import type { BuffId } from '../core/RoguelikeManager';
 import type { GameMode } from '../sim/GameMode';
 import type { InputIntent } from '../sim/InputIntent';
+import type { CharacterId } from '../sim/PlayerSim';
 import { Simulation, type TerrainQuery } from '../sim/Simulation';
 import type { SimEvent } from '../sim/SimEvents';
 import { HostSession } from './HostSession';
@@ -16,6 +17,7 @@ export interface OnlineHostOptions {
   mode: GameMode;
   terrain: TerrainQuery;
   name: string;
+  character?: CharacterId;
   iceServers: RTCIceServer[];
   peerFactory?: PeerFactory;
   onRoomReady(code: string): void;
@@ -54,7 +56,7 @@ export class OnlineHostDriver implements MatchDriver {
 
   constructor(private readonly opts: OnlineHostOptions) {
     this.sim = new Simulation({ seed: opts.seed, mode: opts.mode, terrain: opts.terrain });
-    this.sim.addPlayer(opts.name, undefined, this.localPlayerId);
+    this.sim.addPlayer(opts.name, undefined, this.localPlayerId, opts.character ?? 'pilot');
     this.host = new HostSession(this.sim, { reconnectGraceMs: 15_000 });
     if (typeof document !== 'undefined') {
       if (document.hidden) this.hiddenSince = Date.now();
@@ -76,7 +78,7 @@ export class OnlineHostDriver implements MatchDriver {
         const room = await createHostRoom(
           { iceServers: this.opts.iceServers, peerFactory: this.opts.peerFactory },
           {
-            onClient: (endpoint, info) => this.admit(endpoint, info.name, info.resumeToken),
+            onClient: (endpoint, info) => this.admit(endpoint, info.name, info.resumeToken, info.character),
             onError: (err) => this.opts.onError(err.message),
           }
         );
@@ -117,7 +119,7 @@ export class OnlineHostDriver implements MatchDriver {
     }
   }
 
-  private admit(endpoint: PeerEndpoint, name: string, suppliedToken?: string): void {
+  private admit(endpoint: PeerEndpoint, name: string, suppliedToken?: string, character?: CharacterId): void {
     const resumeToken = suppliedToken ?? this.newResumeToken();
     const slot = this.resumeSlots.get(resumeToken);
     const canResume = !!slot && !slot.active && slot.expiresAt >= Date.now();
@@ -136,7 +138,7 @@ export class OnlineHostDriver implements MatchDriver {
     if (slot?.timer) clearTimeout(slot.timer);
     this.resumeSlots.set(resumeToken, { playerId: id, active: true, expiresAt: Number.POSITIVE_INFINITY });
     this.endpoints.add(endpoint);
-    this.host.acceptPeer(id, name, endpoint, resumeToken);
+    this.host.acceptPeer(id, name, endpoint, resumeToken, character ?? 'pilot');
     // Registered after acceptPeer so the pilot is already removed when we recount.
     endpoint.onClose(() => {
       this.endpoints.delete(endpoint);

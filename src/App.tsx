@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BuffModal } from './components/BuffModal';
+import { CharacterSelect } from './components/CharacterSelect';
+import { MechPreview } from './components/MechPreview';
 import { DebugPanel } from './components/DebugPanel';
 import { GameOverModal } from './components/GameOverModal';
 import { HudOverlay, type HudAction } from './components/HudOverlay';
@@ -19,6 +21,7 @@ import { OnlineHostDriver } from './net/OnlineHostDriver';
 import { joinRoom } from './net/PeerRoom';
 import { GAME_MODES, type PvpRules } from './sim/GameMode';
 import { useAppStore } from './store/appStore';
+import { useCharacterStore } from './store/characterStore';
 import { usePracticeStore } from './store/practiceStore';
 import { MENU_CSS } from './ui/menu/menuStyle';
 import { loadSettings, saveSettings } from './ui/SettingsPanel';
@@ -89,7 +92,11 @@ export const App: React.FC = () => {
     if (!canvas) return;
     usePracticeStore.getState().stopPractice();
     gameRef.current?.destroy();
-    const game = new Game(canvas);
+    // [ HARDCORE ]: the only run that can unlock the Mech Trooper (finish = Iron Man down).
+    const game = new Game(canvas, undefined, undefined, undefined, {
+      character: useCharacterStore.getState().character,
+      hardcoreUnlock: true,
+    });
     gameRef.current = game;
     setActiveInput(game.getInput());
     setScreen('playing');
@@ -103,6 +110,7 @@ export const App: React.FC = () => {
     gameRef.current?.destroy();
     const game = new Game(canvas, undefined, undefined, undefined, {
       mode: { ...GAME_MODES.single, noGameOver: true },
+      character: useCharacterStore.getState().character,
     });
     gameRef.current = game;
     setActiveInput(game.getInput());
@@ -115,7 +123,10 @@ export const App: React.FC = () => {
     if (!canvas) return;
     gameRef.current?.destroy();
     usePracticeStore.getState().startPractice();
-    const game = new Game(canvas, undefined, undefined, undefined, { practice: true });
+    const game = new Game(canvas, undefined, undefined, undefined, {
+      practice: true,
+      character: useCharacterStore.getState().character,
+    });
     gameRef.current = game;
     setActiveInput(game.getInput());
     setScreen('playing');
@@ -147,12 +158,14 @@ export const App: React.FC = () => {
         seed,
         mode,
         localPlayerName: name,
+        character: useCharacterStore.getState().character,
         driverFactory: (terrain) =>
           new OnlineHostDriver({
             seed,
             mode,
             terrain,
             name,
+            character: useCharacterStore.getState().character,
             iceServers,
             onRoomReady: (code) => showBanner('info', `Room code: ${code}`, code),
             lobby: activeLobby,
@@ -173,7 +186,8 @@ export const App: React.FC = () => {
       if (!canvas) return;
       showBanner('info', `Connecting to ${code.toUpperCase()}…`);
       try {
-        const joined = await joinRoom({ code, name, iceServers });
+        const character = useCharacterStore.getState().character;
+        const joined = await joinRoom({ code, name, iceServers, character });
         const mode = modeFromWelcome(joined.welcome.mode);
         hideBanner();
         gameRef.current?.destroy();
@@ -181,10 +195,12 @@ export const App: React.FC = () => {
           seed: joined.welcome.seed,
           mode,
           localPlayerName: name,
+          character,
           driverFactory: (terrain) =>
             new OnlineClientDriver(joined, {
               name,
               terrain,
+              character,
               onDisconnect: (reason) => showBanner('error', `${reason} Reload the page to play again.`),
             }),
         });
@@ -218,6 +234,14 @@ export const App: React.FC = () => {
       setScreen('test');
       return;
     }
+    if (path === '/mech') {
+      setScreen('mech');
+      return;
+    }
+    if (path === '/characters') {
+      setScreen('characters');
+      return;
+    }
 
     const params = new URLSearchParams(window.location.search);
     const hostParam = params.get('host');
@@ -243,6 +267,7 @@ export const App: React.FC = () => {
       practice: startPractice,
       host: (kind, name, pvpRules) => startHost(kind, name, pvpRules),
       join: (code, name) => void startJoin(code, name),
+      character: () => setScreen('characters'),
     }),
     [startHost, startJoin, startOffline, startPractice, startTraining]
   );
@@ -283,6 +308,8 @@ export const App: React.FC = () => {
       )}
 
       {screen === 'test' && <TestPage />}
+      {screen === 'characters' && <CharacterSelect onBack={() => setScreen('menu')} />}
+      {screen === 'mech' && <MechPreview />}
 
       {banner && <RoomBanner banner={banner} />}
     </div>

@@ -11,22 +11,41 @@ export interface CarveSample {
   radius: number;
 }
 
-/** Jet fighter (~23 unit wingspan; contact is ~2x the airframe so the erosion reads clearly): nose, body, plus a wing sample each side. */
+/**
+ * Jet fighter (~29 unit wingspan; contact deliberately wider than the airframe
+ * so the tunnel reads clearly as the jet passes): nose, body, plus a wing
+ * sample each side past the tips.
+ */
 export const JET_CARVE_PROFILE: readonly CarveSample[] = [
-  { right: 0, up: 0, fwd: 10, radius: 10 },
-  { right: 0, up: 0, fwd: 0, radius: 14 },
-  { right: -17, up: 0, fwd: -1, radius: 8 },
-  { right: 17, up: 0, fwd: -1, radius: 8 },
+  { right: 0, up: 0, fwd: 10, radius: 11 },
+  { right: 0, up: 0, fwd: 0, radius: 15 },
+  { right: -17, up: 0, fwd: -1, radius: 9 },
+  { right: 17, up: 0, fwd: -1, radius: 9 },
+];
+
+/**
+ * Mech Trooper humanoid (~27 units long, fists ~21 units apart): a wide body
+ * channel from head to hips plus hand and foot samples, all inflated past the
+ * hull so the cloud visibly parts around the whole figure.
+ */
+export const MECH_CARVE_PROFILE: readonly CarveSample[] = [
+  { right: 0, up: 1, fwd: 10, radius: 13 },
+  { right: 0, up: 0, fwd: 1, radius: 18 },
+  { right: 0, up: 0, fwd: -8, radius: 15 },
+  { right: -11, up: -2, fwd: -2, radius: 10 },
+  { right: 11, up: -2, fwd: -2, radius: 10 },
+  { right: -3, up: -1, fwd: -15, radius: 10 },
+  { right: 3, up: -1, fwd: -15, radius: 10 },
 ];
 
 /** Level-7 Carrier boss (~120 unit span): wide tunnel, inner nacelle tunnels, long wing slits. */
 export const CARRIER_CARVE_PROFILE: readonly CarveSample[] = [
-  { right: 0, up: 0, fwd: 0, radius: 26 },
-  { right: -30, up: 0, fwd: -4, radius: 15 },
-  { right: 30, up: 0, fwd: -4, radius: 15 },
-  { right: -54, up: -1, fwd: -8, radius: 10 },
-  { right: 54, up: -1, fwd: -8, radius: 10 },
-  { right: 0, up: 11, fwd: -26, radius: 9 },
+  { right: 0, up: 0, fwd: 0, radius: 32 },
+  { right: -30, up: 0, fwd: -4, radius: 18 },
+  { right: 30, up: 0, fwd: -4, radius: 18 },
+  { right: -54, up: -1, fwd: -8, radius: 13 },
+  { right: 54, up: -1, fwd: -8, radius: 13 },
+  { right: 0, up: 11, fwd: -26, radius: 11 },
 ];
 
 export interface CarvePose {

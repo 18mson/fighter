@@ -106,7 +106,7 @@ export class SpriteStackRenderer {
   constructor(
     atlas: HTMLCanvasElement,
     private readonly data: SpriteStackData,
-    opts: { bufSize?: number } = {}
+    opts: { bufSize?: number; keepInterior?: boolean } = {}
   ) {
     this.bufSize = opts.bufSize ?? DEFAULT_BUF_SIZE;
     this.bufHalf = this.bufSize >> 1;
@@ -130,7 +130,13 @@ export class SpriteStackRenderer {
       for (let y = 0; y < H; y++) {
         for (let x = 0; x < W; x++) {
           if (!solid(x, y, z)) continue;
+          // Interior voxels are normally culled (neighbors paint over them).
+          // Thin shapes like the mech's thruster flames (radius ~2 voxels) must
+          // keep them: with the center column culled, block rounding at some
+          // scales/yaws leaves a 1px uncovered slot down the middle of the
+          // flame, which the outline pass then paints as a dark line.
           if (
+            !opts.keepInterior &&
             solid(x - 1, y, z) &&
             solid(x + 1, y, z) &&
             solid(x, y - 1, z) &&

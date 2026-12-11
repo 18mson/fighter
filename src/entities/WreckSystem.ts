@@ -6,6 +6,8 @@ import {
   renderJetWithCanopy,
   type RescueJetRenderers,
 } from '../sprites/AircraftSprite';
+import { MechTrooperModel, MECH_HULL_SCALE } from '../sprites/MechTrooperModel';
+import type { CharacterId } from '../sim/PlayerSim';
 import type { SimEvent } from '../sim/SimEvents';
 import type { CameraState, RenderableItem, Vector3 } from '../types';
 import { clamp, wrapAngle } from '../utils/MathUtils';
@@ -23,6 +25,10 @@ interface Wreck {
   isEnemy: boolean;
   /** Player wreck canopy: swings open from its hinge after the crash and stays open. */
   canopyOpen: number;
+  /** Hull that was destroyed: jet wrecks render the jet, mech wrecks render the tumbling mech. */
+  character: CharacterId;
+  /** Mech wrecks rest on the ground this long after impact before despawning (0 = still falling). */
+  restTimer?: number;
 }
 
 const MAX_WRECKS = 8;
@@ -32,6 +38,7 @@ export type WreckState = Omit<Wreck, 'active'>;
 export class WreckSystem {
   private readonly pool: Wreck[] = [];
   private rescueRenderers: RescueJetRenderers | null = null;
+  private readonly mechModel = new MechTrooperModel();
 
   private ensureRescueRenderers(): RescueJetRenderers | null {
     if (this.rescueRenderers) return this.rescueRenderers;
@@ -54,6 +61,7 @@ export class WreckSystem {
         smokeTimer: 0,
         isEnemy: false,
         canopyOpen: 0,
+        character: 'pilot',
       });
     }
   }
@@ -64,7 +72,8 @@ export class WreckSystem {
     yaw: number,
     pitch: number,
     roll: number,
-    isEnemy: boolean
+    isEnemy: boolean,
+    character: CharacterId = 'pilot'
   ): void {
     for (let i = 0; i < this.pool.length; i++) {
       const w = this.pool[i];
@@ -87,6 +96,8 @@ export class WreckSystem {
         w.smokeTimer = 0;
         w.isEnemy = isEnemy;
         w.canopyOpen = 0;
+        w.character = character;
+        w.restTimer = 0;
         return;
       }
     }
@@ -109,6 +120,8 @@ export class WreckSystem {
       Object.assign(w, st, { active: true });
       w.position = { ...st.position };
       w.velocity = { ...st.velocity };
+      w.character = st.character ?? 'pilot';
+      w.restTimer = st.restTimer ?? 0;
     });
   }
 
@@ -120,6 +133,22 @@ export class WreckSystem {
     for (let i = 0; i < this.pool.length; i++) {
       const w = this.pool[i];
       if (!w.active) continue;
+
+      // Mech wrecks that already hit the ground stay put a while, still
+      // smoking, instead of vanishing on impact.
+      if (w.character === 'mech-trooper' && (w.restTimer ?? 0) > 0) {
+        w.restTimer = (w.restTimer ?? 0) - dt;
+        w.smokeTimer -= dt;
+        if (w.smokeTimer <= 0) {
+          w.smokeTimer = 0.032;
+          events.push({ type: 'wreckSmoke', position: { ...w.position } });
+        }
+        if ((w.restTimer ?? 0) <= 0) {
+          w.active = false;
+          events.push({ type: 'wreckImpact', position: { ...w.position } });
+        }
+        continue;
+      }
 
       w.velocity.z -= 72 * dt;
       w.velocity.x *= Math.max(0, 1 - 0.18 * dt);
@@ -133,7 +162,7 @@ export class WreckSystem {
       w.pitch = Math.max(-1.2, w.pitch + w.spinPitch * dt);
       // The player's canopy hinges open from the wreck's own body right after
       // the crash (the pilot launches through the opening) and stays open.
-      if (!w.isEnemy && w.canopyOpen < 1) {
+      if (!w.isEnemy && w.character !== 'mech-trooper' && w.canopyOpen < 1) {
         w.canopyOpen = clamp(w.canopyOpen + dt / CANOPY_OPEN_SECONDS, 0, 1);
       }
 
@@ -145,11 +174,23 @@ export class WreckSystem {
 
       const groundZ = getGroundHeight(w.position.x, w.position.y);
       if (w.position.z <= groundZ) {
-        w.active = false;
-        events.push({
-          type: 'wreckImpact',
-          position: { x: w.position.x, y: w.position.y, z: groundZ },
-        });
+        if (w.character === 'mech-trooper') {
+          w.position.z = groundZ;
+          w.velocity = { x: 0, y: 0, z: 0 };
+          w.spinRoll = 0;
+          w.spinPitch = 0;
+          w.restTimer = 2.5;
+          events.push({
+            type: 'wreckImpact',
+            position: { x: w.position.x, y: w.position.y, z: groundZ },
+          });
+        } else {
+          w.active = false;
+          events.push({
+            type: 'wreckImpact',
+            position: { x: w.position.x, y: w.position.y, z: groundZ },
+          });
+        }
       }
     }
   }
@@ -174,6 +215,34 @@ export class WreckSystem {
         const px = Math.min(width - 1, Math.max(0, Math.round(proj.screenX)));
         const py = Math.min(height - 1, Math.max(0, Math.round(proj.screenY)));
         if (proj.depth > depthBuffer[py * width + px] + 16) continue;
+      }
+
+      // Destroyed mech: the old unit keeps tumbling as a wreck (no flames, it
+      // is dead) instead of vanishing or leaving a jet-shaped wreck behind.
+      if (w.character === 'mech-trooper') {
+        const mechModel = this.mechModel;
+        const relativeYaw = wrapAngle(w.yaw - camera.yaw);
+        const wreckPitch = w.pitch;
+        const wreckRoll = w.roll;
+        out.push({
+          depth: proj.depth,
+          draw: (ctx) => {
+            mechModel.render(ctx, {
+              screenX: proj.screenX,
+              screenY: proj.screenY,
+              scale: proj.scale * 1.04 * MECH_HULL_SCALE,
+              relativeYaw,
+              cameraPitch: camera.pitch,
+              cameraRoll: camera.roll,
+              pitch: wreckPitch,
+              roll: wreckRoll,
+              pose: 'fly',
+              flames: { hand: 0, foot: 0, back: 0 },
+              timeSec: 0,
+            });
+          },
+        });
+        continue;
       }
 
       const renderer = w.isEnemy ? enemySprite : playerSprite;

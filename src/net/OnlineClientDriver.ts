@@ -3,6 +3,7 @@ import type { NetworkQuality } from '../core/MatchDriver';
 import type { BuffId } from '../core/RoguelikeManager';
 import { GAME_MODES, type GameMode, type GameModeKind, type PvpRules } from '../sim/GameMode';
 import type { InputIntent } from '../sim/InputIntent';
+import type { CharacterId } from '../sim/PlayerSim';
 import type { Simulation, TerrainQuery } from '../sim/Simulation';
 import type { SimEvent } from '../sim/SimEvents';
 import { PROTOCOL_VERSION } from './codec';
@@ -37,7 +38,7 @@ export class OnlineClientDriver implements MatchDriver {
 
   constructor(
     private readonly joined: JoinedRoom,
-    opts: { name: string; terrain: TerrainQuery; onDisconnect(reason: string): void }
+    opts: { name: string; terrain: TerrainQuery; onDisconnect(reason: string): void; character?: CharacterId }
   ) {
     assertCompatible(joined.welcome);
     this.localPlayerId = joined.welcome.playerId;
@@ -48,6 +49,7 @@ export class OnlineClientDriver implements MatchDriver {
       mode: modeFromWelcome(joined.welcome.mode, joined.welcome.pvpRules),
       terrain: opts.terrain,
       endpoint: joined.endpoint,
+      character: opts.character ?? 'pilot',
     });
     joined.endpoint.onClose(() => {
       if (this.closed) return;

@@ -6,7 +6,9 @@ import {
   renderJetWithCanopy,
   type RescueJetRenderers,
 } from '../sprites/AircraftSprite';
+import { MechTrooperModel, MECH_HULL_SCALE, type MechPose } from '../sprites/MechTrooperModel';
 import { createPilotAtlas } from '../sprites/PilotSprite';
+import type { CharacterId } from '../sim/PlayerSim';
 import type { CameraState, RenderableItem, Vector3 } from '../types';
 import { clamp, wrapAngle } from '../utils/MathUtils';
 
@@ -101,9 +103,19 @@ export class EjectionSequence {
   private pilotSit: SpriteStackRenderer | null = null;
   private rescueRenderers: RescueJetRenderers | null = null;
 
+  // Mech branch: the destroyed unit is gone (that is the wreck's job); this
+  // sequence flies in a fresh replacement unit, hover descent then launch.
+  private character: CharacterId = 'pilot';
+  private mechModel: MechTrooperModel | null = null;
+  private mechPose: MechPose = 'hover';
+  private mechBlendTo: MechPose | null = null;
+  private mechBlendT = 0;
+  private mechFlames = { hand: 0, foot: 0, back: 0 };
+
   private ensureRenderers(): void {
-    if (this.rescueRenderers && this.pilotStand) return;
     if (typeof document === 'undefined') return;
+    if (!this.mechModel) this.mechModel = new MechTrooperModel();
+    if (this.rescueRenderers && this.pilotStand) return;
     const ps = createPilotAtlas('standing');
     const pt = createPilotAtlas('seated');
     this.pilotStand = new SpriteStackRenderer(ps.canvas, ps.stack);
@@ -198,8 +210,86 @@ export class EjectionSequence {
     return { pos: { f, r: 0, u }, roll: 0, pitch, speed, visible: true };
   }
 
+  /**
+   * Replacement mech path in the crash-local frame. Before the rendezvous it
+   * descends from the sky to the same anchor the rescue jet uses; after that
+   * it reuses the jet Hermite (boarding → closing → departure) so speed and
+   * handoff match the pilot sequence exactly.
+   */
+  private computeMechLocal(t: number): { pos: LocalPos; roll: number; speed: number } {
+    if (t >= RESCUE_TIMELINE.RENDEZVOUS_END) {
+      const j = this.computeJetLocal(t);
+      return { pos: j.pos, roll: j.roll, speed: j.speed };
+    }
+    const hm = this.heightMul;
+    const pAt5 = this.computePilotLocal(RESCUE_TIMELINE.RENDEZVOUS_END);
+    const f5 = pAt5.f - 7.1 * JET_WORLD_PER_VOXEL;
+    const u5 = pAt5.u - (1.2 * JET_WORLD_PER_VOXEL + PILOT_BOARD_DROP_VOXELS * PILOT_WORLD_PER_VOXEL);
+    const span = RESCUE_TIMELINE.RENDEZVOUS_END;
+    const posAt = (tt: number): LocalPos => {
+      const s = clamp(tt / span, 0, 1);
+      // Spawn high above the hover anchor so the replacement drops into frame
+      // from the top of the screen instead of starting centred.
+      const f = hermite(s, f5 - 2, 10 * span, f5, 55 * span);
+      const u = hermite(s, 110 * hm, -30 * span, u5, -12 * span);
+      const swayFade = 1 - smoothstep01((tt - 3.6) / 1.1);
+      return { f, r: Math.sin(tt * 2.1) * 4.2 * swayFade, u };
+    };
+    const pos = posAt(t);
+    const tLo = Math.max(0, t - 0.02);
+    const tHi = Math.min(span, t + 0.02);
+    const a = posAt(tLo);
+    const b = posAt(tHi);
+    const speed = Math.hypot(b.f - a.f, b.u - a.u) / Math.max(1e-6, tHi - tLo);
+    const roll = 0.16 * Math.sin(t * 2.1) * (1 - smoothstep01((t - 3.6) / 1.1));
+    return { pos, roll, speed };
+  }
+
+  /** Branch for the Mech Trooper: no canopy/pilot/parachute; a fresh unit drops in and launches. */
+  private evaluateMechAt(t: number): void {
+    const mech = this.computeMechLocal(t);
+    this.pilotPos = this.localToWorld(mech.pos);
+    this.jetPos = { ...this.pilotPos };
+    this.jetVisible = false;
+    this.jetRoll = mech.roll;
+    this.jetPitch = 0;
+    this.pilotPitch = 0;
+    this.pilotRoll = mech.roll;
+    this.jetSpeed = mech.speed;
+    this.canopyOpen = 0;
+    this.parachuteOpen = 0;
+    this.attachedToJet = true;
+    this.seated = false;
+    if (t < RESCUE_TIMELINE.PARACHUTE_END) {
+      this.phase = t < RESCUE_TIMELINE.EJECT_END ? 'eject' : 'parachute';
+      this.mechPose = 'hover';
+      this.mechBlendTo = null;
+      this.mechBlendT = 0;
+      this.mechFlames = { hand: 0, foot: 0.65 + 0.35 * Math.sin(t * 6), back: 0.35 };
+    } else if (t < RESCUE_TIMELINE.RENDEZVOUS_END) {
+      const up = clamp((t - RESCUE_TIMELINE.PARACHUTE_END) / 1.4, 0, 1);
+      this.phase = 'rendezvous';
+      this.mechPose = 'hover';
+      this.mechBlendTo = 'cruise';
+      this.mechBlendT = up;
+      this.mechFlames = { hand: 0, foot: 1, back: 1 };
+    } else {
+      this.phase =
+        t < RESCUE_TIMELINE.BOARDING_END ? 'boarding' : t < RESCUE_TIMELINE.CLOSING_END ? 'closing' : 'departure';
+      this.mechPose = 'cruise';
+      this.mechBlendTo = null;
+      this.mechBlendT = 0;
+      this.mechFlames =
+        this.phase === 'departure' ? { hand: 0, foot: 1.1, back: 1.2 } : { hand: 0, foot: 1, back: 1 };
+    }
+  }
+
   private evaluateAt(t: number): void {
     const clampedT = clamp(t, 0, RESCUE_TIMELINE.TOTAL);
+    if (this.character === 'mech-trooper') {
+      this.evaluateMechAt(clampedT);
+      return;
+    }
     const jet = this.computeJetLocal(clampedT);
     this.jetPos = this.localToWorld(jet.pos);
     this.jetVisible = jet.visible;
@@ -292,6 +382,15 @@ export class EjectionSequence {
     return this.phase;
   }
 
+  getCharacter(): CharacterId {
+    return this.character;
+  }
+
+  /** World position of the mech hover anchor (descent end / conversion start). */
+  getMechAnchorPosition(): Vector3 {
+    return this.localToWorld(this.computeMechLocal(RESCUE_TIMELINE.RENDEZVOUS_END).pos);
+  }
+
   getElapsed(): number {
     return this.elapsed;
   }
@@ -328,9 +427,14 @@ export class EjectionSequence {
     return Math.max(0, ((RESCUE_TIMELINE.TOTAL - this.elapsed) / RESCUE_TIMELINE.TOTAL) * this.totalDuration);
   }
 
-  start(crashPos: Vector3, yaw: number, opts?: { totalDuration?: number; heightMul?: number }): void {
+  start(
+    crashPos: Vector3,
+    yaw: number,
+    opts?: { totalDuration?: number; heightMul?: number; character?: CharacterId }
+  ): void {
     this.active = true;
     this.elapsed = 0;
+    this.character = opts?.character ?? 'pilot';
     this.totalDuration = Math.max(0.5, opts?.totalDuration ?? RESCUE_TIMELINE.TOTAL);
     this.heightMul = Math.max(0.5, opts?.heightMul ?? 1.0);
     this.originPos = { ...crashPos };
@@ -341,7 +445,15 @@ export class EjectionSequence {
   }
 
   /** Network/snapshot support: the sequence is a pure function of (origin, yaw, elapsed). */
-  exportState(): { active: boolean; elapsed: number; origin: Vector3; yaw: number; totalDuration?: number; heightMul?: number } {
+  exportState(): {
+    active: boolean;
+    elapsed: number;
+    origin: Vector3;
+    yaw: number;
+    totalDuration?: number;
+    heightMul?: number;
+    character?: CharacterId;
+  } {
     return {
       active: this.active,
       elapsed: this.elapsed,
@@ -349,16 +461,27 @@ export class EjectionSequence {
       yaw: this.jetYaw,
       totalDuration: this.totalDuration,
       heightMul: this.heightMul,
+      character: this.character,
     };
   }
 
-  importState(st: { active: boolean; elapsed: number; origin: Vector3; yaw: number; totalDuration?: number; heightMul?: number }): void {
+  importState(st: {
+    active: boolean;
+    elapsed: number;
+    origin: Vector3;
+    yaw: number;
+    totalDuration?: number;
+    heightMul?: number;
+    character?: CharacterId;
+  }): void {
     if (!st.active) {
       this.active = false;
       this.phase = 'idle';
+      if (st.character === 'mech-trooper' || st.character === 'pilot') this.character = st.character;
       return;
     }
     this.start(st.origin, st.yaw, { totalDuration: st.totalDuration, heightMul: st.heightMul });
+    if (st.character === 'mech-trooper' || st.character === 'pilot') this.character = st.character;
     this.elapsed = st.elapsed;
     this.evaluateAt(st.elapsed);
   }
@@ -431,6 +554,65 @@ export class EjectionSequence {
       const sy = Math.min(h - 1, Math.max(0, Math.round(py)));
       return depth > depthBuffer[sy * w + sx] + tol;
     };
+
+    // Mech branch: draw the replacement unit only, and only once it has had
+    // time to arrive. Before EJECT_END it is still out of frame above while
+    // the destroyed unit tumbles as a wreck below. No rescue jet, canopy,
+    // pilot, or parachute here.
+    if (this.character === 'mech-trooper') {
+      if (this.elapsed < RESCUE_TIMELINE.EJECT_END) return;
+      const mechProj = projectPoint(this.pilotPos, camera, { width: w, height: h });
+      if (mechProj.visible && !isOccluded(mechProj.screenX, mechProj.screenY, mechProj.depth, 16)) {
+        if (getGroundHeight) {
+          const gz = getGroundHeight(this.pilotPos.x, this.pilotPos.y);
+          const psProj = projectPoint({ x: this.pilotPos.x, y: this.pilotPos.y, z: gz + 0.5 }, camera, { width: w, height: h });
+          if (psProj.visible && !isOccluded(psProj.screenX, psProj.screenY, psProj.depth, 12)) {
+            const sr = Math.max(2, Math.round(5 * psProj.scale));
+            out.push({
+              depth: psProj.depth + 0.2,
+              draw: (ctx) => {
+                ctx.fillStyle = '#081020';
+                const ix = Math.round(psProj.screenX);
+                const iy = Math.round(psProj.screenY);
+                for (let dy = -sr; dy <= sr; dy++) {
+                  for (let dx = -sr; dx <= sr; dx++) {
+                    if (dx * dx + dy * dy <= sr * sr && ((dx + dy) & 1) === 0) {
+                      ctx.fillRect(ix + dx, iy + dy, 1, 1);
+                    }
+                  }
+                }
+              },
+            });
+          }
+        }
+        const model = this.mechModel;
+        const pose = this.mechPose;
+        const blendTo = this.mechBlendTo;
+        const blendT = this.mechBlendT;
+        const flames = { ...this.mechFlames };
+        const mRoll = this.pilotRoll;
+        out.push({
+          depth: mechProj.depth - 0.5,
+          draw: (ctx) => {
+            model?.render(ctx, {
+              screenX: mechProj.screenX,
+              screenY: mechProj.screenY,
+              scale: mechProj.scale * 1.04 * MECH_HULL_SCALE,
+              relativeYaw: yawRel,
+              cameraPitch: camera.pitch,
+              cameraRoll: camera.roll,
+              pitch: 0,
+              roll: mRoll,
+              pose,
+              poseBlend: blendTo ? { to: blendTo, t: blendT } : undefined,
+              flames,
+              timeSec,
+            });
+          },
+        });
+      }
+      return;
+    }
 
     // 1. Rescue jet + seated/boarding pilot inside jet transform + hinged canopy + shadow + afterburners
     if (this.jetVisible) {

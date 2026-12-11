@@ -18,6 +18,8 @@ export interface GameOverState {
   elapsedSec: number;
   victory?: boolean;
   deaths?: number;
+  /** True when this victory newly unlocked the Mech Trooper (Hardcore only). */
+  characterUnlocked?: boolean;
 }
 
 const INITIAL_GAME_OVER: GameOverState = {

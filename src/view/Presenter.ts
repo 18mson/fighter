@@ -22,9 +22,10 @@ import { useGameStore } from '../store/gameStore';
 import type { HudAction } from '../components/HudOverlay';
 import { HUD, type EvadeFeedback } from '../ui/HUD';
 import { saveSettings, type GameSettings } from '../ui/SettingsPanel';
-import { expLerp, radToDeg, wrapAngle } from '../utils/MathUtils';
+import { clamp, expLerp, radToDeg, wrapAngle } from '../utils/MathUtils';
+import { MECH_AIM_TIME } from '../sim/MechArms';
 import type { Vector3 } from '../types';
-import { CARRIER_CARVE_PROFILE, JET_CARVE_PROFILE } from '../world/CloudCarve';
+import { CARRIER_CARVE_PROFILE, JET_CARVE_PROFILE, MECH_CARVE_PROFILE } from '../world/CloudCarve';
 import type { World } from '../world/World';
 import { EnemyView } from './EnemyView';
 import { TimeDilation, type DilationPulse } from './TimeDilation';
@@ -418,15 +419,22 @@ export class Presenter {
         RESCUE_TIMELINE.CLOSING_END,
         RESCUE_TIMELINE.TOTAL
       );
-      this.sound.setRescueJet(
-        { distance: this.smoothRescueDistance, pan: jetSpatial.pan },
-        local.ejection.getJetSpeed(),
-        this.rescueClosingSpeed,
-        gainScale
-      );
+      // Mech replacement units stay silent while descending from the sky; the
+      // loop only drives their launch burn from the boarding phase on.
+      const mechEject = local.ejection.getCharacter() === 'mech-trooper';
+      if (mechEject && local.ejection.getElapsed() < RESCUE_TIMELINE.BOARDING_END) {
+        this.sound.setRescueJet(null);
+      } else {
+        this.sound.setRescueJet(
+          { distance: this.smoothRescueDistance, pan: jetSpatial.pan },
+          local.ejection.getJetSpeed(),
+          this.rescueClosingSpeed,
+          gainScale
+        );
+      }
       const phase = local.ejection.getPhase();
       if (this.prevEjectionPhase !== null && phase !== this.prevEjectionPhase) {
-        if (phase === 'rendezvous') this.sound.playRescueFlyby(jetSpatial, false);
+        if (phase === 'rendezvous' && !mechEject) this.sound.playRescueFlyby(jetSpatial, false);
         else if (phase === 'departure') this.sound.playRescueFlyby(jetSpatial, true);
       }
       this.prevEjectionPhase = phase;
@@ -498,9 +506,13 @@ export class Presenter {
 
     // Every aircraft cuts the clouds it flies through (holes heal on their own).
     // Run before world.update so this frame's contacts erode clouds on the same frame.
-    if (!ejecting) this.world.carveClouds('local', local.state);
+    if (!ejecting) {
+      this.world.carveClouds('local', local.state, local.character === 'mech-trooper' ? MECH_CARVE_PROFILE : JET_CARVE_PROFILE);
+    }
     for (const pilot of this.sim.players.values()) {
-      if (pilot.id !== this.localId && pilot.phase === 'alive') this.world.carveClouds(`p:${pilot.id}`, pilot.state);
+      if (pilot.id !== this.localId && pilot.phase === 'alive') {
+        this.world.carveClouds(`p:${pilot.id}`, pilot.state, pilot.character === 'mech-trooper' ? MECH_CARVE_PROFILE : JET_CARVE_PROFILE);
+      }
     }
     for (const e of this.sim.enemies.getEnemies()) {
       if (!e.alive) continue;
@@ -826,7 +838,12 @@ export class Presenter {
     this.bossCamActive = false;
     this.bossCinematicActive = false;
     const local = this.local;
-    this.rescueCamera.reset(crashPos, yaw);
+    this.rescueCamera.reset(
+      crashPos,
+      yaw,
+      local.ejection.getCharacter() === 'mech-trooper' ? 1.6 : 1,
+      local.ejection.getCharacter() === 'mech-trooper' ? local.ejection.getMechAnchorPosition() : undefined
+    );
     this.rescueCamera.updateTimeline(
       0,
       0,
@@ -857,6 +874,17 @@ export class Presenter {
     const local = this.local;
     const mods = local.progression.modifiers;
     const lockProgress = local.weapons.lockTimer / Math.max(0.1, mods.lockTimeMul);
+    const lock2Progress = local.weapons.lock2Timer / Math.max(0.1, mods.lockTimeMul);
+    const mechHands = {
+      left: {
+        aim: clamp(local.weapons.mechArms.left.aimTimer / MECH_AIM_TIME, 0, 1),
+        cooldown: local.weapons.mechArms.left.cooldown,
+      },
+      right: {
+        aim: clamp(local.weapons.mechArms.right.aimTimer / MECH_AIM_TIME, 0, 1),
+        cooldown: local.weapons.mechArms.right.cooldown,
+      },
+    };
     const evadeReady = local.cooldowns.evade <= 0;
     const cameraMode = this.camera.getMode();
     const cockpitHudVisible = this.camera.isCockpitSettled();
@@ -891,7 +919,7 @@ export class Presenter {
           invulnerable: this.sim.isBossShielded(),
         }
       : null;
-    const hudKey = `${cameraMode}|${cockpitHudVisible ? 1 : 0}|${this.renderer.quality}|${this.world.weather}|${this.sound.isMuted()}|${ejectionPhase}|${hitMarker}|${damageVisible}|${this.evadeFeedback}|${evadeReady}|${incoming.inEvadeWindow}|${incoming.count}|${local.score}|${local.deaths}|${local.progression.level}|${missionProg?.current ?? local.progression.killsInLevel}|${mission?.phase ?? ''}|${boss?.phase ?? 0}|${local.regen.active ? 1 : 0}|${laserWarning ? 1 : 0}|${this.sim.matchResult ? 1 : 0}|${lockedReady}|${local.weapons.cannonOverheated}|${this.objectiveHintTimer > 0 ? this.objectiveHint : ''}|${this.comboCount}|${this.grazeTimer > 0 ? 1 : 0}|${this.transientBanner ?? ''}|${this.evadeFeedback === 'perfect' ? this.perfectChain : 0}|${this.paused ? 1 : 0}|${this.bossCinematicActive ? 1 : 0}`;
+    const hudKey = `${cameraMode}|${cockpitHudVisible ? 1 : 0}|${this.renderer.quality}|${this.world.weather}|${this.sound.isMuted()}|${ejectionPhase}|${local.ejection.getCharacter()}|${hitMarker}|${damageVisible}|${this.evadeFeedback}|${evadeReady}|${incoming.inEvadeWindow}|${incoming.count}|${local.score}|${local.deaths}|${local.progression.level}|${missionProg?.current ?? local.progression.killsInLevel}|${mission?.phase ?? ''}|${boss?.phase ?? 0}|${local.regen.active ? 1 : 0}|${laserWarning ? 1 : 0}|${this.sim.matchResult ? 1 : 0}|${lockedReady}|${local.weapons.cannonOverheated}|${this.objectiveHintTimer > 0 ? this.objectiveHint : ''}|${this.comboCount}|${this.grazeTimer > 0 ? 1 : 0}|${this.transientBanner ?? ''}|${this.evadeFeedback === 'perfect' ? this.perfectChain : 0}|${this.paused ? 1 : 0}|${this.bossCinematicActive ? 1 : 0}`;
 
     if (hudKey !== this.lastHudKey || nowMs - this.lastHudPushMs >= 50) {
       this.lastHudKey = hudKey;
@@ -921,7 +949,10 @@ export class Presenter {
         trainingMode: Boolean(this.sim.mode.noGameOver),
         ejectionPhase,
         ejectionRemainingSec: local.ejection.getRemainingSeconds(),
+        ejectionCharacter: local.ejection.getCharacter(),
         lockProgress,
+        lock2Progress,
+        mechHands: local.character === 'mech-trooper' ? mechHands : undefined,
         missileCooldown: local.weapons.missileCooldown,
         cannonEnergy: local.weapons.cannonEnergy,
         cannonOverheated: local.weapons.cannonOverheated,
@@ -1015,6 +1046,17 @@ export class Presenter {
       }
     }
 
+    let lock2TargetPosition: Vector3 | null = null;
+    if (w.lock2TargetId >= 0) {
+      if (w.lock2TargetKind === 'enemy') {
+        const e = this.sim.enemies.getEnemyById(w.lock2TargetId);
+        if (e && e.alive) lock2TargetPosition = e.position;
+      } else {
+        const t = this.sim.getPlayer(w.lock2TargetId);
+        if (t && t.phase === 'alive') lock2TargetPosition = t.state.position;
+      }
+    }
+
     // Lock-on completion edge: snap sound + spark at the target, once per lock.
     if (lockedReady && !this.prevLockReady && lockTargetPosition) {
       this.sound.playLockSnap();
@@ -1039,12 +1081,16 @@ export class Presenter {
       ejection: local.ejection,
       remotePlayers: [...this.sim.players.values()].filter((p) => p.id !== this.localId),
       localWingmen: local.wingmen,
+      localCharacter: local.character,
       simulationTime: this.sim.time,
       localTeam: local.team,
       spriteRenderer: this.spriteRenderer,
       hud: this.hud,
       lockTargetPosition,
       lockProgress,
+      lock2TargetPosition,
+      lock2Progress,
+      localMechArms: local.character === 'mech-trooper' ? local.weapons.mechArms : undefined,
       incoming: local.incoming ?? EMPTY_INCOMING_STATUS,
       ringSmooth: this.ringSmooth,
       evadeReady,

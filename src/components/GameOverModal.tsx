@@ -35,6 +35,14 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({ onRetry, onMenu })
         <div className="mt-1 text-xs tracking-widest text-slate-400">
           {victory ? 'ALL SECTORS CLEARED' : 'AIRCRAFT DESTROYED'}
         </div>
+        {gameOver.characterUnlocked && (
+          <div className="mt-3 border border-emerald-400/70 bg-emerald-400/10 px-3 py-2 text-xs font-bold tracking-[0.18em] text-emerald-300">
+            MECH TROOPER UNLOCKED
+            <div className="mt-0.5 text-[10px] font-normal tracking-widest text-emerald-200/80">
+              Pick it in the main menu under CHARACTER
+            </div>
+          </div>
+        )}
 
         <div className="mt-5 grid grid-cols-4 gap-2 border-y border-slate-700/70 py-3 text-xs">
           <div>

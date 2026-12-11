@@ -17,6 +17,8 @@ import { LEVEL_DEFS } from '../sim/levels/LevelDefs';
 import type { BossId } from '../sim/boss/BossDefs';
 import { pollGamepadPausePressed, readGamepadIntent } from './GamepadSource';
 import { parseQueryHarness, type QueryHarnessParams } from './QueryHarness';
+import { shouldUnlockMechTrooper, useCharacterStore } from '../store/characterStore';
+import type { CharacterId } from '../sim/PlayerSim';
 import { useGameStore } from '../store/gameStore';
 import { usePracticeStore } from '../store/practiceStore';
 
@@ -29,6 +31,10 @@ export interface GameOptions {
   driverFactory?: (terrain: World) => MatchDriver;
   /** Runs guided step-by-step Practice tutorial mode. */
   practice?: boolean;
+  /** Character hull for the local player (defaults to the jet pilot). */
+  character?: CharacterId;
+  /** Hardcore runs only: completing the run (Iron Man defeated) unlocks the Mech Trooper. */
+  hardcoreUnlock?: boolean;
 }
 
 /**
@@ -46,6 +52,7 @@ export class Game {
   private readonly world: World;
   private readonly frozen: boolean;
   private readonly practiceDirector: PracticeDirector | null = null;
+  private readonly hardcoreUnlock: boolean;
   private keyBindings: KeyBindingsMap;
   private gamepadBindings: GamepadBindingsMap;
 
@@ -61,6 +68,8 @@ export class Game {
     this.keyBindings = settings.keyBindings;
     this.gamepadBindings = settings.gamepadBindings;
     const seed = options.seed ?? harness.seed ?? Math.floor(Math.random() * 900000) + 100000;
+    this.hardcoreUnlock = options.hardcoreUnlock ?? false;
+    const localCharacter = options.character ?? harness.character ?? 'pilot';
 
     this.world = new World(seed);
     this.world.weather = harness.weather ?? settings.weather;
@@ -94,13 +103,16 @@ export class Game {
         terrain: this.world,
         enemyCount: options.practice ? 0 : undefined,
       });
-      const offlineLocal = sim.addPlayer(options.localPlayerName ?? 'Pilot');
+      const offlineLocal = sim.addPlayer(options.localPlayerName ?? 'Pilot', undefined, undefined, localCharacter);
       applyHarnessPose(harness, offlineLocal.state);
       this.driver = new OfflineDriver(sim, offlineLocal.id);
     }
     this.sim = this.driver.sim;
     this.localPlayerId = this.driver.localPlayerId;
     const local = this.sim.getPlayer(this.localPlayerId)!;
+    // Online drivers also receive the character (host metadata / client replica);
+    // setting it here keeps the local hull right regardless of driver.
+    local.character = localCharacter;
 
     this.loop = new GameLoop(
       (dt) => this.update(dt),
@@ -258,6 +270,9 @@ export class Game {
       }
       const events = this.driver.step(dt, intent);
       this.presenter.onSimStep(dt, events);
+      if (shouldUnlockMechTrooper(events, this.hardcoreUnlock) && useCharacterStore.getState().unlockMechTrooper()) {
+        useGameStore.setState((s) => ({ gameOver: { ...s.gameOver, characterUnlocked: true } }));
+      }
       this.practiceDirector?.onTick(dt, intent, events, this.presenter.camera.getMode());
     }
 

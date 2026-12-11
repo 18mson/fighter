@@ -5,6 +5,7 @@ import { drawPilot, SUITS } from '../ui/menu/avatar';
 import { STAGE_H, STAGE_W } from '../ui/menu/layout';
 import { MENU_CSS } from '../ui/menu/menuStyle';
 import { ControlsPanel } from './ControlsPanel';
+import { useCharacterStore } from '../store/characterStore';
 import { loadSettings, saveSettings } from '../ui/SettingsPanel';
 import type { AllBindings } from '../core/KeyBindings';
 
@@ -14,6 +15,7 @@ export interface OnlineMenuHandlers {
   practice(): void;
   host(kind: 'coop' | 'pvp', name: string, pvpRules?: PvpRules): void;
   join(code: string, name: string): void;
+  character(): void;
 }
 
 interface OnlineMenuProps {
@@ -67,6 +69,58 @@ function blip(freq = 660, dur = 0.05): void {
   }
 }
 
+/** Pixel mech-head icon, shown on the character button when the Mech Trooper is selected. */
+const MechIcon: React.FC<{ className?: string }> = ({ className = '' }) => (
+  <svg
+    className={`shrink-0 ${className}`}
+    viewBox="0 0 20 20"
+    fill="currentColor"
+    shapeRendering="crispEdges"
+    aria-hidden="true"
+  >
+    <path
+      fillRule="evenodd"
+      d="M9 0h2v3h2l3 2v8l-2 3H6l-2-3V5l3-2h2V0zM6 8h8v3H6V8zM4 17h4v2H4v-2zM12 17h4v2h-4v-2z"
+    />
+  </svg>
+);
+
+/**
+ * Icon-only character pick button shown under the pilot name. The icon matches
+ * the selected character (jet for Pilot, mech head for Mech Trooper) with a
+ * lock badge while the mech is still locked; the full state stays in the
+ * accessible label and tooltip.
+ */
+const CharacterButton: React.FC<{
+  mech: boolean;
+  locked: boolean;
+  label: string;
+  onSelect(): void;
+  className?: string;
+  id?: string;
+}> = ({ mech, locked, label, onSelect, className = '', id }) => (
+  <button
+    type="button"
+    id={id}
+    onClick={onSelect}
+    aria-label={label}
+    title={label}
+    className={`relative cursor-pointer transition active:translate-y-0.5 focus-visible:outline-3 focus-visible:outline-[#fff7b0] ${className}`}
+  >
+    {mech ? <MechIcon className="h-5 w-5" /> : <TinyJet className="h-4 w-6" />}
+    {locked && (
+      <svg
+        className="absolute -top-1 -right-1 h-3 w-2.5 text-amber-300"
+        viewBox="0 0 10 12"
+        aria-hidden="true"
+      >
+        <path d="M3 5V3.2a2 2 0 014 0V5" fill="none" stroke="currentColor" strokeWidth="1.6" />
+        <rect x="1.5" y="5" width="7" height="6" fill="currentColor" shapeRendering="crispEdges" />
+      </svg>
+    )}
+  </button>
+);
+
 const TinyJet: React.FC<{ flip?: boolean; className?: string }> = ({ flip = false, className = '' }) => (
   <svg
     className={`w-5 h-3.5 shrink-0 ${flip ? '-scale-x-100' : ''} ${className}`}
@@ -110,6 +164,13 @@ export const OnlineMenu: React.FC<OnlineMenuProps> = ({
     () => typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches,
     []
   );
+  const character = useCharacterStore((s) => s.character);
+  const mechUnlocked = useCharacterStore((s) => s.mechUnlocked);
+  const characterButtonLabel = `Change character (current: ${character === 'mech-trooper' ? 'Mech Trooper' : 'Pilot'}${mechUnlocked ? '' : ', mech locked'})`;
+  const openCharacter = (): void => {
+    blip(660);
+    leave(() => handlers.character());
+  };
 
   const [name, setName] = useState<string>(() =>
     (storage.get(NAME_KEY) ?? `Pilot${Math.floor(Math.random() * 90 + 10)}`).slice(0, 16)
@@ -690,6 +751,14 @@ export const OnlineMenu: React.FC<OnlineMenuProps> = ({
                         }}
                       />
                     </label>
+                    <CharacterButton
+                      id="fm-character"
+                      mech={character === 'mech-trooper'}
+                      locked={!mechUnlocked}
+                      label={characterButtonLabel}
+                      onSelect={openCharacter}
+                      className="self-start flex h-8 w-11 items-center justify-center rounded-sm border border-emerald-300/70 bg-emerald-400/14 text-emerald-100 hover:bg-emerald-300/30 hover:border-white"
+                    />
                     {statusText && (
                       <div
                         className={`text-[11px] leading-tight truncate ${
@@ -821,6 +890,13 @@ export const OnlineMenu: React.FC<OnlineMenuProps> = ({
                 setName(e.target.value);
                 storage.set(NAME_KEY, e.target.value);
               }}
+            />
+            <CharacterButton
+              mech={character === 'mech-trooper'}
+              locked={!mechUnlocked}
+              label={characterButtonLabel}
+              onSelect={openCharacter}
+              className="self-start flex min-h-11 w-12 items-center justify-center rounded-sm border-2 border-emerald-300/80 bg-emerald-950/90 text-emerald-100"
             />
           </div>
         </div>

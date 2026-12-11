@@ -5,7 +5,7 @@ import type { BuffId } from '../core/RoguelikeManager';
 import type { GameMode } from '../sim/GameMode';
 import { intentToFlightInput, type InputIntent } from '../sim/InputIntent';
 import type { PlayerId } from '../sim/ids';
-import type { PlayerSim } from '../sim/PlayerSim';
+import type { CharacterId, PlayerSim } from '../sim/PlayerSim';
 import type { SimEvent } from '../sim/SimEvents';
 import { Simulation, type TerrainQuery } from '../sim/Simulation';
 import { applyPlayerSnapshot, applySnapshot, type SimSnapshot } from '../sim/Snapshot';
@@ -26,6 +26,7 @@ export interface ClientConfig {
   interpolationDelayMs?: number;
   enemyCount?: number;
   now?: () => number;
+  character?: CharacterId;
 }
 
 export interface ClientStats {
@@ -112,7 +113,7 @@ export class ClientSession {
       terrain: cfg.terrain,
       enemyCount: cfg.enemyCount ?? 0, // the host decides; the replica resizes to match each snapshot
     });
-    this.sim.addPlayer(cfg.name, undefined, cfg.playerId);
+    this.sim.addPlayer(cfg.name, undefined, cfg.playerId, cfg.character ?? 'pilot');
     this.endpoint.onMessage((raw) => this.enqueueHostMessage(raw as HostMessage));
   }
 

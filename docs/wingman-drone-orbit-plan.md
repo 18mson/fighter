@@ -1,6 +1,6 @@
 # Plan: Wingman Drone Orbit Dinamis + Deteksi Kapal Musuh Terdekat
 
-Status: **sudah diimplementasikan** (semua musuh hidup jadi kandidat target, termasuk boss). Verifikasi: `src/sim/wingmanDrone.test.ts` hijau, `npm run build` lolos. Catatan: snapshot jaringan ikut berubah, `PROTOCOL_VERSION` di `src/net/codec.ts` naik 4 → 5 (field wingmen ditambahkan di akhir tuple player).
+Status: **sudah diimplementasikan** (semua musuh hidup jadi kandidat target, termasuk boss). Verifikasi: `src/sim/wingmanDrone.test.ts` hijau, `npm run build` lolos. Catatan: snapshot jaringan ikut berubah, `PROTOCOL_VERSION` di `src/net/codec.ts` naik 4 → 5 (field wingmen ditambahkan di akhir tuple player), lalu 5 → 6 saat karakter Mech Trooper ditambahkan.
 Buff terkait: `wingman_drone` di `src/core/RoguelikeManager.ts:189` (maks. 2 drone per player).
 
 ## 1. Kondisi sekarang (audit)

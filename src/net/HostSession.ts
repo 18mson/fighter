@@ -1,6 +1,7 @@
 import { createNeutralIntent, type InputIntent } from '../sim/InputIntent';
 import { BUFF_BY_ID } from '../core/RoguelikeManager';
 import type { PlayerId } from '../sim/ids';
+import { isCharacterId, type CharacterId } from '../sim/PlayerSim';
 import type { SimEvent } from '../sim/SimEvents';
 import type { Simulation } from '../sim/Simulation';
 import { encodeSnapshot, encodeSnapshotDelta, PROTOCOL_VERSION, type CompactSnapshot } from './codec';
@@ -81,11 +82,19 @@ export class HostSession {
    * Registers a remote pilot. In production the lobby (Supabase) decides `playerId`, seed and mode
    * before the WebRTC link even exists; the welcome message just confirms it.
    */
-  acceptPeer(playerId: PlayerId, name: string, endpoint: NetEndpoint, resumeToken?: string): void {
+  acceptPeer(
+    playerId: PlayerId,
+    name: string,
+    endpoint: NetEndpoint,
+    resumeToken?: string,
+    character: CharacterId = 'pilot'
+  ): void {
     const reconnectTimer = this.reconnectTimers.get(playerId);
     if (reconnectTimer) clearTimeout(reconnectTimer);
     this.reconnectTimers.delete(playerId);
-    if (!this.sim.players.has(playerId)) this.sim.addPlayer(name, undefined, playerId);
+    if (!this.sim.players.has(playerId)) {
+      this.sim.addPlayer(name, undefined, playerId, isCharacterId(character) ? character : 'pilot');
+    }
     const peer: Peer = {
       playerId,
       endpoint,

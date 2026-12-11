@@ -14,6 +14,7 @@ import type { WeatherMode } from '../world/Ocean';
 import type { MatchResult } from '../sim/GameMode';
 import type { LevelPhase } from '../sim/levels/MissionTypes';
 import type { NetworkQuality } from '../core/MatchDriver';
+import type { CharacterId } from '../sim/PlayerSim';
 import { CockpitRenderer, type CockpitData } from './cockpit/CockpitRenderer';
 
 export interface HudState {
@@ -41,6 +42,15 @@ export interface HudState {
   trainingMode?: boolean;
   ejectionPhase: EjectionPhase;
   ejectionRemainingSec?: number;
+  /** Hull flying the ejection (jet pilot vs replacement mech); selects banner text. */
+  ejectionCharacter?: CharacterId;
+  /** Second lock slot marking progress 0..1 (mech dual lock). */
+  lock2Progress?: number;
+  /** Per-hand aim/cooldown display for the mech's missile hands. */
+  mechHands?: {
+    left: { aim: number; cooldown: number };
+    right: { aim: number; cooldown: number };
+  };
   lockProgress: number;
   missileCooldown: number;
   cannonEnergy: number;
@@ -202,15 +212,26 @@ export class HUD {
       ? `<div class="hud-network ${networkQuality.quality}" role="status" aria-label="Network ${networkQuality.quality}">${networkQuality.quality === 'host' ? 'HOST' : networkQuality.quality === 'background' ? 'HOST TAB WAS HIDDEN' : `NET ${networkQuality.rttMs}ms ±${networkQuality.jitterMs}ms · ${networkQuality.quality.toUpperCase()}${networkQuality.clockOffsetMs === null ? '' : ` · SYNC ${networkQuality.clockOffsetMs >= 0 ? '+' : ''}${networkQuality.clockOffsetMs}ms`}`}</div>`
       : '';
 
-    const phaseMessages: Record<EjectionPhase, string> = {
-      idle: '',
-      eject: 'EJECTING PILOT!',
-      parachute: 'PARACHUTE DEPLOYED // RESCUE JET INBOUND',
-      rendezvous: 'RESCUE JET ON APPROACH...',
-      boarding: 'BOARDING NEW AIRCRAFT...',
-      closing: 'CANOPY LOCKED // IGNITION',
-      departure: 'RESCUE JET DEPARTING // STANDBY',
-    };
+    const phaseMessages: Record<EjectionPhase, string> =
+      state.ejectionCharacter === 'mech-trooper'
+        ? {
+            idle: '',
+            eject: 'MECH DESTROYED // REPLACEMENT INBOUND',
+            parachute: 'REPLACEMENT UNIT DESCENDING',
+            rendezvous: 'REPLACEMENT ARRIVING...',
+            boarding: 'LAUNCH BURN',
+            closing: 'FLIGHT SYSTEMS READY',
+            departure: 'REPLACEMENT DEPARTING // STANDBY',
+          }
+        : {
+            idle: '',
+            eject: 'EJECTING PILOT!',
+            parachute: 'PARACHUTE DEPLOYED // RESCUE JET INBOUND',
+            rendezvous: 'RESCUE JET ON APPROACH...',
+            boarding: 'BOARDING NEW AIRCRAFT...',
+            closing: 'CANOPY LOCKED // IGNITION',
+            departure: 'RESCUE JET DEPARTING // STANDBY',
+          };
 
     const crashBanner =
       ejectionPhase !== 'idle'

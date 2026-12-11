@@ -6,9 +6,19 @@ import type { AircraftState } from '../types';
 import { HealthRegen } from './HealthRegen';
 import type { EntityId, PlayerId } from './ids';
 import type { LockTargetKind } from './LockOn';
+import { createMechArmState, type MechArmState } from './MechArms';
 import type { WingmanDroneState } from './WingmanDrone';
 
 export type PlayerPhase = 'alive' | 'ejecting' | 'respawning';
+
+/** Playable characters. The mech is a cosmetic hull over the same flight model (see MechTrooperModel). */
+export type CharacterId = 'pilot' | 'mech-trooper';
+
+export const CHARACTER_IDS: readonly CharacterId[] = ['pilot', 'mech-trooper'];
+
+export function isCharacterId(value: unknown): value is CharacterId {
+  return value === 'pilot' || value === 'mech-trooper';
+}
 
 export interface PlayerWeapons {
   cannonCooldown: number;
@@ -19,6 +29,12 @@ export interface PlayerWeapons {
   lockTargetId: EntityId;
   lockTargetKind: LockTargetKind;
   lockTimer: number;
+  /** Second marking slot (mech dual lock); unused by the jet pilot. */
+  lock2TargetId: EntityId;
+  lock2TargetKind: LockTargetKind;
+  lock2Timer: number;
+  /** Per-hand aim/cooldown state for the Mech Trooper's missile hands. */
+  mechArms: { left: MechArmState; right: MechArmState };
 }
 
 export interface PlayerCooldowns {
@@ -46,6 +62,10 @@ export class PlayerSim {
     lockTargetId: -1,
     lockTargetKind: 'enemy',
     lockTimer: 0,
+    lock2TargetId: -1,
+    lock2TargetKind: 'enemy',
+    lock2Timer: 0,
+    mechArms: { left: createMechArmState(), right: createMechArmState() },
   };
 
   readonly cooldowns: PlayerCooldowns = { evade: 0, emp: 0, repair: 0 };
@@ -63,12 +83,17 @@ export class PlayerSim {
   incoming: IncomingMissileStatus = EMPTY_INCOMING_STATUS;
   /** Buff cards waiting for this player to pick one (null when none). */
   pendingBuffs: readonly BuffDefinition[] | null = null;
+  /** Chosen character hull (jet pilot or Mech Trooper). Cosmetic: shared flight model and weapons. */
+  character: CharacterId = 'pilot';
 
   constructor(
     readonly id: PlayerId,
     readonly name: string,
-    readonly team: number
-  ) {}
+    readonly team: number,
+    character: CharacterId = 'pilot'
+  ) {
+    this.character = character;
+  }
 
   get state(): AircraftState {
     return this.airframe.state;
@@ -82,5 +107,11 @@ export class PlayerSim {
   resetLock(): void {
     this.weapons.lockTargetId = -1;
     this.weapons.lockTimer = 0;
+    this.weapons.lock2TargetId = -1;
+    this.weapons.lock2Timer = 0;
+    for (const arm of [this.weapons.mechArms.left, this.weapons.mechArms.right]) {
+      arm.aimTimer = 0;
+      arm.targetId = -1;
+    }
   }
 }

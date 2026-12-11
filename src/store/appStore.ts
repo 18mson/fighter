@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import type { LobbyService } from '../net/lobby/LobbyService';
 
-export type AppScreen = 'menu' | 'playing' | 'test';
+export type AppScreen = 'menu' | 'playing' | 'test' | 'characters' | 'mech';
 
 export interface BannerState {
   kind: 'info' | 'error';
