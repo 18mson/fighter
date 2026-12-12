@@ -99,7 +99,14 @@ export interface HudState {
   regenCooldown?: number;
   regenCapRatio?: number;
   laserWarning?: boolean;
-  mission?: { phase: LevelPhase; levelName: string; label: string; current: number; target: number } | null;
+  mission?: {
+    phase: LevelPhase;
+    levelName: string;
+    label: string;
+    current: number;
+    target: number;
+    modifiers?: readonly { name: string; description: string }[];
+  } | null;
   objectiveHint?: string | null;
   boss?: { displayName: string; health: number; maxHealth: number; phase: number; maxPhases: number; invulnerable: boolean } | null;
 }

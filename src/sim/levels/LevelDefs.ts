@@ -26,6 +26,7 @@ export const LEVEL_DEFS: readonly LevelDef[] = [
       { kind: 'laser_gunner', count: 1 },
       { kind: 'warder', count: 1 },
     ],
+    objectiveHint: 'RUDAL: pecahkan perisai Warder. Setelah gelembung biru padam, habisi dengan laser.',
   },
   {
     id: 4,
@@ -42,6 +43,7 @@ export const LEVEL_DEFS: readonly LevelDef[] = [
       { kind: 'interceptor', count: 3 },
       { kind: 'warder', count: 1 },
     ],
+    objectiveHint: 'Warder ikut menjaga area: pecahkan perisainya dengan rudal, lalu habisi dengan laser.',
   },
   {
     id: 6,
@@ -53,12 +55,14 @@ export const LEVEL_DEFS: readonly LevelDef[] = [
       { kind: 'laser_gunner', count: 2 },
       { kind: 'warder', count: 2 },
     ],
+    objectiveHint: 'Ada dua Warder. Gunakan rudal untuk membuka perisai mereka, lalu lanjutkan dengan laser.',
   },
   {
     id: 7,
     name: 'BOSS: Carrier',
     mission: { type: 'boss', boss: 'carrier' },
     roster: [{ kind: 'drone', count: 2 }],
+    objectiveHint: 'Carrier kebal selama drone pelindung masih hidup. Hancurkan semua drone pelindung, lalu serang Carrier.',
   },
   {
     id: 8,
@@ -84,8 +88,91 @@ export const LEVEL_DEFS: readonly LevelDef[] = [
   },
 ];
 
+/** Variant levels drawn into early/mid/late slots (Fase 2). Ids do not equal slots. */
+export const LEVEL_VARIANTS: readonly LevelDef[] = [
+  {
+    id: 11,
+    name: 'Crosswind',
+    mission: { type: 'eliminate', count: 5 },
+    roster: [
+      { kind: 'striker', count: 3 },
+      { kind: 'interceptor', count: 2 },
+    ],
+    objectiveHint: 'Striker bergerak cepat dan menyerang dari samping. Jaga jarak dan kunci mereka satu per satu.',
+  },
+  {
+    id: 12,
+    name: 'Picket Line',
+    mission: { type: 'priority', kind: 'interceptor', count: 4 },
+    roster: [
+      { kind: 'interceptor', count: 4 },
+      { kind: 'warder', count: 1 },
+    ],
+    objectiveHint: 'Incar interceptor-nya. Warder di belakang hanya bisa dibuka perisainya dengan rudal.',
+  },
+  {
+    id: 13,
+    name: 'Aegis Screen',
+    mission: { type: 'eliminate', count: 8 },
+    roster: [
+      { kind: 'aegis', count: 2 },
+      { kind: 'warder', count: 1 },
+      { kind: 'interceptor', count: 3 },
+      { kind: 'striker', count: 2 },
+    ],
+    objectiveHint: 'Perisai Aegis lebih kuat terhadap rudal — tembak dengan laser/cannon untuk membukanya.',
+  },
+  {
+    id: 14,
+    name: 'Refuel Run',
+    mission: { type: 'survive', seconds: 60 },
+    roster: [
+      { kind: 'interceptor', count: 3 },
+      { kind: 'drone', count: 2 },
+    ],
+  },
+  {
+    id: 15,
+    name: 'Emberstorm',
+    mission: { type: 'survive', seconds: 60 },
+    roster: [
+      { kind: 'striker', count: 2 },
+      { kind: 'drone', count: 3 },
+      { kind: 'laser_gunner', count: 1 },
+    ],
+  },
+];
+
+export const ALL_LEVEL_DEFS: readonly LevelDef[] = [...LEVEL_DEFS, ...LEVEL_VARIANTS];
+
+/** Slots 1-3 are sampled (distinct) from this pool; canonical defs are ids 1/2/3. */
+export const LEVEL_POOL_EARLY: readonly LevelDef[] = [
+  LEVEL_DEFS[0],
+  LEVEL_DEFS[1],
+  LEVEL_DEFS[2],
+  LEVEL_VARIANTS[0],
+  LEVEL_VARIANTS[1],
+];
+/** Slots 5-6 are sampled (distinct) from this pool; canonical defs are ids 5/6. */
+export const LEVEL_POOL_MID: readonly LevelDef[] = [
+  LEVEL_DEFS[4],
+  LEVEL_DEFS[5],
+  LEVEL_VARIANTS[2],
+  LEVEL_VARIANTS[3],
+];
+/** Slot 8 is sampled from this pool; canonical def is id 8. */
+export const LEVEL_POOL_LATE: readonly LevelDef[] = [LEVEL_DEFS[7], LEVEL_VARIANTS[4]];
+
+/** Boss anchors never move: slot 4 Bulwark, 7 Carrier, 9 Specter, 10 Iron Man. */
+export const BOSS_ANCHOR_BY_SLOT: Readonly<Record<number, LevelDef>> = {
+  4: LEVEL_DEFS[3],
+  7: LEVEL_DEFS[6],
+  9: LEVEL_DEFS[8],
+  10: LEVEL_DEFS[9],
+};
+
 export function getLevelDef(level: number): LevelDef {
-  const found = LEVEL_DEFS.find((d) => d.id === level);
+  const found = ALL_LEVEL_DEFS.find((d) => d.id === level);
   if (found) return found;
   return {
     id: level,

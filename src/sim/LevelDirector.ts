@@ -1,6 +1,14 @@
+import { SeededRandom } from '../core/Random';
 import { BOSS_DEFS, type BossId } from './boss/BossDefs';
 import type { EnemyKindId } from './enemies/EnemyKinds';
-import { getLevelDef } from './levels/LevelDefs';
+import {
+  BOSS_ANCHOR_BY_SLOT,
+  LEVEL_POOL_EARLY,
+  LEVEL_POOL_LATE,
+  LEVEL_POOL_MID,
+  getLevelDef,
+} from './levels/LevelDefs';
+import { generateLevelModifiers, type LevelModifierDefinition } from './levels/LevelModifiers';
 import type { LevelDef, LevelPhase, MissionProgress } from './levels/MissionTypes';
 
 export const BRIEFING_DURATION = 2.4;
@@ -26,6 +34,41 @@ export interface LevelDirectorStepResult {
  * Drives the structured roguelike level state machine:
  * briefing -> combat -> cleared -> buff_pick -> briefing (level + 1) | game_over.
  */
+function sampleDistinct<T>(rng: SeededRandom, pool: readonly T[], count: number): T[] {
+  const copy = [...pool];
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = rng.int(0, i);
+    const tmp = copy[i];
+    copy[i] = copy[j];
+    copy[j] = tmp;
+  }
+  return copy.slice(0, count);
+}
+
+/**
+ * Builds the 10-slot run table from the run seed: slots 1-3 and 5-6 sample distinct
+ * defs from their pools, slot 8 samples one, bosses anchor slots 4/7/9/10.
+ * `level` stays the slot number (scaling); `levelDef.id` is the def identity.
+ */
+export function buildRunTable(runSeed: number): LevelDef[] {
+  const rng = new SeededRandom((runSeed ^ 0x51ab3d7) >>> 0);
+  const table: LevelDef[] = new Array(10);
+  const early = sampleDistinct(rng, LEVEL_POOL_EARLY, 3);
+  const mid = sampleDistinct(rng, LEVEL_POOL_MID, 2);
+  const late = sampleDistinct(rng, LEVEL_POOL_LATE, 1);
+  table[0] = early[0];
+  table[1] = early[1];
+  table[2] = early[2];
+  table[3] = BOSS_ANCHOR_BY_SLOT[4];
+  table[4] = mid[0];
+  table[5] = mid[1];
+  table[6] = BOSS_ANCHOR_BY_SLOT[7];
+  table[7] = late[0];
+  table[8] = BOSS_ANCHOR_BY_SLOT[9];
+  table[9] = BOSS_ANCHOR_BY_SLOT[10];
+  return table;
+}
+
 export class LevelDirector {
   phase: LevelPhase = 'briefing';
   level = 1;
@@ -35,11 +78,33 @@ export class LevelDirector {
   elapsedSec = 0;
   surviveTimer = 0;
   waveTimer = 0;
-  levelDef: LevelDef = getLevelDef(1);
+  readonly runSeed: number;
+  /** Slot index 0..9 → level def for this run (seeded at construction). */
+  readonly slotTable: readonly LevelDef[];
+  /** Slot index 0..9 → modifiers (boss slots are always empty). */
+  readonly modifiersBySlot: readonly (readonly LevelModifierDefinition[])[];
+  levelDef: LevelDef;
+
+  constructor(runSeed = 1) {
+    this.runSeed = runSeed >>> 0;
+    this.slotTable = buildRunTable(this.runSeed);
+    this.modifiersBySlot = this.slotTable.map((def, i) =>
+      def.mission.type === 'boss' ? [] : generateLevelModifiers(this.runSeed, i + 1)
+    );
+    this.levelDef = this.slotTable[0];
+  }
+
+  getModifiersForSlot(slot: number): readonly LevelModifierDefinition[] {
+    return this.modifiersBySlot[slot - 1] ?? [];
+  }
+
+  getCurrentModifiers(): readonly LevelModifierDefinition[] {
+    return this.getModifiersForSlot(this.level);
+  }
 
   startLevel(level: number): void {
     this.level = level;
-    this.levelDef = getLevelDef(level);
+    this.levelDef = this.slotTable[level - 1] ?? getLevelDef(level);
     this.phase = 'briefing';
     this.phaseTimer = BRIEFING_DURATION;
     this.missionKills = 0;

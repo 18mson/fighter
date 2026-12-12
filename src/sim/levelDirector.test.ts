@@ -3,6 +3,7 @@ import { PracticeDirector } from '../core/PracticeDirector';
 import { GAME_MODES } from './GameMode';
 import { createNeutralIntent, type InputIntent } from './InputIntent';
 import { BRIEFING_DURATION, CLEARED_DURATION } from './LevelDirector';
+import { getLevelDef } from './levels/LevelDefs';
 import { Simulation } from './Simulation';
 import type { SimEvent } from './SimEvents';
 
@@ -36,7 +37,7 @@ describe('LevelDirector & structured single-player flow (G0-G1)', () => {
     expect(sim.enemies.getAliveCount()).toBe(0);
   });
 
-  it('progresses briefing -> combat (4 enemies, no respawn) -> cleared -> buff_pick -> level 2', () => {
+  it('progresses briefing -> combat (no respawn) -> cleared -> buff_pick -> next slots', () => {
     const sim = new Simulation({ seed: 42, mode: GAME_MODES.single, terrain: FLAT });
     const p = sim.addPlayer('Ace');
     const dir = sim.levelDirector!;
@@ -45,36 +46,41 @@ describe('LevelDirector & structured single-player flow (G0-G1)', () => {
     expect(sim.enemies.getAliveCount()).toBe(0);
     expect(sim.enemies.isRespawnEnabled()).toBe(false);
 
-    // Advance past briefing
+    const killAll = () => {
+      for (const e of [...sim.enemies.getEnemies()]) {
+        if (!e.alive) continue;
+        sim.enemies.damageEnemy(e.id, 9999);
+        (sim as unknown as { onEnemyKilled: (pos: typeof e.position, id: number, k: number) => void }).onEnemyKilled(
+          e.position,
+          e.id,
+          p.id
+        );
+      }
+    };
+
+    // Advance past briefing: slot 1 def comes from the seeded early pool.
     stepTicks(sim, Math.ceil(BRIEFING_DURATION / DT) + 2);
     expect(dir.phase).toBe('combat');
-    expect(sim.enemies.getAliveCount()).toBe(4);
+    const slot1Count = sim.enemies.getAliveCount();
+    const roster1 = (dir.levelDef.roster ?? []).reduce((sum, r) => sum + r.count, 0);
+    expect(slot1Count).toBeGreaterThanOrEqual(roster1);
 
     // Kill 1 enemy and wait > 4s (old respawn timer): it must NOT respawn
     const firstEnemy = sim.enemies.getEnemies()[0];
-    sim.enemies.damageEnemy(firstEnemy.id, 999);
+    sim.enemies.damageEnemy(firstEnemy.id, 9999);
     (sim as unknown as { onEnemyKilled: (pos: typeof firstEnemy.position, id: number, k: number) => void }).onEnemyKilled(
       firstEnemy.position,
       firstEnemy.id,
       p.id
     );
     stepTicks(sim, Math.ceil(5.0 / DT));
-    expect(sim.enemies.getAliveCount()).toBe(3);
+    expect(sim.enemies.getAliveCount()).toBe(slot1Count - 1);
 
-    // Launch an incoming enemy missile, then kill remaining 3 enemies
+    // Launch an incoming enemy missile, then kill the remaining enemies
     sim.missiles.launchEnemyTwinSalvo({ x: 500, y: 0, z: 150 }, p.state.position, p.id);
     expect(sim.missiles.getActiveEnemyMissileCount(p.id)).toBe(2);
 
-    for (const e of sim.enemies.getEnemies()) {
-      if (!e.alive) continue;
-      sim.enemies.damageEnemy(e.id, 999);
-      (sim as unknown as { onEnemyKilled: (pos: typeof e.position, id: number, k: number) => void }).onEnemyKilled(
-        e.position,
-        e.id,
-        p.id
-      );
-    }
-
+    killAll();
     expect(dir.phase).toBe('cleared');
     expect(sim.missiles.getActiveEnemyMissileCount(p.id)).toBe(0);
 
@@ -84,7 +90,7 @@ describe('LevelDirector & structured single-player flow (G0-G1)', () => {
     expect(p.pendingBuffs).not.toBeNull();
     expect(buffEvents.some((e) => e.type === 'buffOffer')).toBe(true);
 
-    // Choose buff -> briefing for level 2 -> combat spawns 6 enemies
+    // Choose buff -> briefing for slot 2 -> combat spawns that slot's roster
     const picked = sim.chooseBuff(p.id, p.pendingBuffs![0].id);
     expect(picked).toBe(true);
     expect(dir.level).toBe(2);
@@ -93,28 +99,25 @@ describe('LevelDirector & structured single-player flow (G0-G1)', () => {
 
     stepTicks(sim, Math.ceil(BRIEFING_DURATION / DT) + 2);
     expect(dir.phase).toBe('combat');
-    expect(sim.enemies.getAliveCount()).toBe(6);
-    expect(sim.enemies.getEnemies().filter((e) => e.kind === 'interceptor')).toHaveLength(4);
-    expect(sim.enemies.getEnemies().filter((e) => e.kind === 'striker')).toHaveLength(2);
-
-    // Clear level 2 -> buff_pick -> level 3 spawns 4 interceptor + 2 striker + 1 laser_gunner + 1 warder
-    for (const e of sim.enemies.getEnemies()) {
-      if (!e.alive) continue;
-      sim.enemies.damageEnemy(e.id, 999);
-      (sim as unknown as { onEnemyKilled: (pos: typeof e.position, id: number, k: number) => void }).onEnemyKilled(
-        e.position,
-        e.id,
-        p.id
-      );
+    const roster2 = (dir.levelDef.roster ?? []).reduce((sum, r) => sum + r.count, 0);
+    expect(sim.enemies.getAliveCount()).toBeGreaterThanOrEqual(roster2);
+    // Spawned kinds match the active def's roster (plus at most a Swarm-modifier wing).
+    for (const entry of dir.levelDef.roster ?? []) {
+      expect(
+        sim.enemies.getEnemies().filter((e) => e.kind === entry.kind).length
+      ).toBeGreaterThanOrEqual(entry.count);
     }
+
+    // Clear slot 2 -> buff_pick -> slot 3 combat
+    killAll();
     stepTicks(sim, Math.ceil(CLEARED_DURATION / DT) + 2);
     expect(dir.phase).toBe('buff_pick');
     sim.chooseBuff(p.id, p.pendingBuffs![0].id);
     stepTicks(sim, Math.ceil(BRIEFING_DURATION / DT) + 2);
     expect(dir.level).toBe(3);
     expect(dir.phase).toBe('combat');
-    expect(sim.enemies.getAliveCount()).toBe(8);
-    expect(sim.enemies.getEnemies().filter((e) => e.kind === 'laser_gunner')).toHaveLength(1);
+    const roster3 = (dir.levelDef.roster ?? []).reduce((sum, r) => sum + r.count, 0);
+    expect(sim.enemies.getAliveCount()).toBeGreaterThanOrEqual(roster3);
   });
 
   it('triggers game_over on death in single mode without resetting run', () => {
@@ -191,12 +194,14 @@ describe('LevelDirector & structured single-player flow (G0-G1)', () => {
     const p = sim.addPlayer('Ace');
     const dir = sim.levelDirector!;
 
-    // Level 5: priority 3 lancers
+    // Slot 5 forced to the canonical Hunters def to exercise priority mechanics
+    // (pool sampling itself is covered in levelPool.test.ts).
     dir.startLevel(5);
+    dir.levelDef = getLevelDef(5);
     stepTicks(sim, Math.ceil(BRIEFING_DURATION / DT) + 2);
     expect(dir.phase).toBe('combat');
-    // Roster: 3 lancer + 3 interceptor + 1 warder.
-    expect(sim.enemies.getAliveCount()).toBe(7);
+    // Roster: 3 lancer + 3 interceptor + 1 warder (+ possible Swarm wing).
+    expect(sim.enemies.getAliveCount()).toBeGreaterThanOrEqual(7);
 
     const interceptors = sim.enemies.getEnemies().filter((e) => e.kind === 'interceptor');
     const lancers = sim.enemies.getEnemies().filter((e) => e.kind === 'lancer');
@@ -224,12 +229,15 @@ describe('LevelDirector & structured single-player flow (G0-G1)', () => {
     expect(dir.phase).toBe('cleared');
     expect(sim.enemies.getAliveCount()).toBe(0);
 
-    // Level 8: survive 75s + clear remaining
+    // Slot 8: survive (Crossfire 75s or Emberstorm 60s from the late pool) + clear remaining
     dir.startLevel(8);
+    const surviveSeconds =
+      dir.levelDef.mission.type === 'survive' ? dir.levelDef.mission.seconds : 0;
+    expect(surviveSeconds).toBeGreaterThan(0);
     stepTicks(sim, Math.ceil(BRIEFING_DURATION / DT) + 2);
     expect(dir.phase).toBe('combat');
-    expect(dir.surviveTimer).toBeCloseTo(75, 1);
-    dir.update(75, sim.enemies.getAliveCount());
+    expect(dir.surviveTimer).toBeCloseTo(surviveSeconds, 1);
+    dir.update(surviveSeconds, sim.enemies.getAliveCount());
     expect(dir.surviveTimer).toBe(0);
     expect(dir.phase).toBe('combat');
     sim.enemies.clearAllEnemies();

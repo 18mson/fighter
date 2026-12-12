@@ -27,6 +27,7 @@ import { MECH_AIM_TIME } from '../sim/MechArms';
 import type { Vector3 } from '../types';
 import { CARRIER_CARVE_PROFILE, JET_CARVE_PROFILE, MECH_CARVE_PROFILE } from '../world/CloudCarve';
 import type { World } from '../world/World';
+import type { WeatherMode } from '../world/Ocean';
 import { EnemyView } from './EnemyView';
 import { TimeDilation, type DilationPulse } from './TimeDilation';
 import {
@@ -137,6 +138,8 @@ export class Presenter {
   private lastHudKey = '';
   private objectiveHint = '';
   private objectiveHintTimer = 0;
+  /** Weather to restore after a Storm-modifier level (null = no storm override active). */
+  private preStormWeather: WeatherMode | null = null;
   private lastObjectivePhaseKey = '';
 
   private readonly onWindowResize = (): void => {
@@ -566,21 +569,25 @@ export class Presenter {
   private updateObjectiveHint(dt: number): void {
     const director = this.sim.levelDirector;
     if (!director) return;
-    const key = `${director.level}:${director.phase}`;
+    const key = `${director.level}:${director.levelDef.id}:${director.phase}`;
     if (key !== this.lastObjectivePhaseKey) {
       this.lastObjectivePhaseKey = key;
-      if (director.phase === 'briefing' && director.level === 3) {
-        this.objectiveHint = 'RUDAL: pecahkan perisai Warder. Setelah gelembung biru padam, habisi dengan laser.';
-        this.objectiveHintTimer = 6;
-      } else if (director.phase === 'briefing' && director.level === 5) {
-        this.objectiveHint = 'Warder ikut menjaga area: pecahkan perisainya dengan rudal, lalu habisi dengan laser.';
-        this.objectiveHintTimer = 6;
-      } else if (director.phase === 'briefing' && director.level === 6) {
-        this.objectiveHint = 'Ada dua Warder. Gunakan rudal untuk membuka perisai mereka, lalu lanjutkan dengan laser.';
-        this.objectiveHintTimer = 6;
-      } else if (director.phase === 'briefing' && director.level === 7) {
-        this.objectiveHint = 'Carrier kebal selama drone pelindung masih hidup. Hancurkan semua drone pelindung, lalu serang Carrier.';
-        this.objectiveHintTimer = 6;
+      if (director.phase === 'briefing') {
+        if (director.levelDef.objectiveHint) {
+          this.objectiveHint = director.levelDef.objectiveHint;
+          this.objectiveHintTimer = 6;
+        }
+        // Storm modifier is presentation-only: apply for this level, restore after.
+        if (director.getCurrentModifiers().some((m) => m.id === 'storm') && this.preStormWeather === null) {
+          this.preStormWeather = this.world.weather;
+          if (this.world.weather !== 'storm') this.world.weather = 'storm';
+        }
+      } else if (
+        (director.phase === 'cleared' || director.phase === 'game_over' || director.phase === 'run_complete') &&
+        this.preStormWeather !== null
+      ) {
+        this.world.weather = this.preStormWeather;
+        this.preStormWeather = null;
       }
     } else {
       this.objectiveHintTimer = Math.max(0, this.objectiveHintTimer - dt);
@@ -927,6 +934,7 @@ export class Presenter {
           label: missionProg.label,
           current: missionProg.current,
           target: missionProg.target,
+          modifiers: dir.getCurrentModifiers().map((m) => ({ name: m.name, description: m.description })),
         }
       : null;
     const laserWarning = this.sim.lasers.hasWarningFor(this.localId);

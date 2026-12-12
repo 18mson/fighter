@@ -525,6 +525,15 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
           <div className="text-xs font-bold tracking-[0.14em] text-white mt-0.5">
             MISSION: {mission.label}
           </div>
+          {(mission.modifiers?.length ?? 0) > 0 && (
+            <div className="mt-1.5 flex flex-col gap-0.5">
+              {mission.modifiers!.map((m) => (
+                <div key={m.name} className="text-[10px] font-bold tracking-[0.12em] text-amber-300">
+                  {m.name.toUpperCase()}: <span className="text-amber-100/80">{m.description}</span>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
 

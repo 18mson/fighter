@@ -130,7 +130,7 @@ export class Simulation {
       this.ids
     );
     if (useDirector) {
-      this.levelDirector = new LevelDirector();
+      this.levelDirector = new LevelDirector(this.seed);
       this.enemies.setRespawnEnabled(false);
       this.coopGameOver = false;
     this.enemies.clearAllEnemies();
@@ -336,7 +336,17 @@ export class Simulation {
         const dirRes = this.levelDirector.update(dt, this.enemies.getAliveCount());
         const firstPlayer = this.players.values().next().value as PlayerSim | undefined;
         if (dirRes.spawnWave && firstPlayer) {
+          const beforeIds = new Set(this.enemies.getEnemies().map((e) => e.id));
           this.enemies.spawnRoster(dirRes.spawnWave.roster, firstPlayer.state.position, firstPlayer.state.yaw);
+          if (this.levelDirector.getCurrentModifiers().some((m) => m.id === 'swarm')) {
+            const droneCount = Math.max(2, Math.ceil(dirRes.spawnWave.roster.reduce((s, r) => s + r.count, 0) / 2));
+            this.enemies.spawnAdditionalRoster(
+              [{ kind: 'drone', count: droneCount }],
+              firstPlayer.state.position,
+              firstPlayer.state.yaw
+            );
+          }
+          this.applyLevelModifiersToNewEnemies(beforeIds);
           this.events.push({
             type: 'levelPhase',
             phase: this.levelDirector.phase,
@@ -374,7 +384,9 @@ export class Simulation {
           });
         }
         if (dirRes.appendWave && firstPlayer) {
+          const beforeIds = new Set(this.enemies.getEnemies().map((e) => e.id));
           this.enemies.spawnAdditionalRoster(dirRes.appendWave, firstPlayer.state.position, firstPlayer.state.yaw);
+          this.applyLevelModifiersToNewEnemies(beforeIds);
         }
         if (dirRes.cleared && firstPlayer) {
           this.missiles.clearAllIncomingEnemyMissiles(firstPlayer.id);
@@ -388,13 +400,17 @@ export class Simulation {
           });
         }
         if (dirRes.openBuffPick && firstPlayer) {
-          const bonus = firstPlayer.progression.extraOfferPending;
+          const scrapBonus = firstPlayer.progression.extraOfferPending;
           firstPlayer.progression.extraOfferPending = false;
+          const modifierReward = this.levelDirector
+            .getCurrentModifiers()
+            .some((m) => m.rewardBonus);
+          const offerCount = Math.min(4, 3 + (scrapBonus ? 1 : 0) + (modifierReward ? 1 : 0));
           const cards = firstPlayer.progression.drawOfferCards(
             this.seed,
             this.levelDirector.level,
             firstPlayer.progression.pickCount,
-            bonus ? 4 : 3,
+            offerCount,
             { character: firstPlayer.character }
           );
           firstPlayer.pendingBuffs = cards;
@@ -1181,6 +1197,35 @@ export class Simulation {
           }
         }
       }
+    }
+  }
+
+  /**
+   * Applies the current slot's stat modifiers to enemies spawned since `beforeIds`.
+   * (Storm/Swarm are presentation/wave effects handled elsewhere; boss slots have none.)
+   */
+  private applyLevelModifiersToNewEnemies(beforeIds: ReadonlySet<EntityId>): void {
+    if (!this.levelDirector) return;
+    const mods = this.levelDirector.getCurrentModifiers();
+    if (mods.length === 0) return;
+    const has = (id: string) => mods.some((m) => m.id === id);
+    const shielded = has('shielded_wave');
+    const overcharged = has('overcharged');
+    const hardened = has('hardened');
+    if (!shielded && !overcharged && !hardened) return;
+    for (const e of this.enemies.getEnemies()) {
+      if (!e.alive || beforeIds.has(e.id)) continue;
+      if (shielded) {
+        const shield = (e.maxShield ?? 0) + 40;
+        e.maxShield = shield;
+        e.shield = shield;
+      }
+      if (hardened) {
+        const maxHealth = Math.round((e.maxHealth ?? e.health ?? 100) * 1.5);
+        e.maxHealth = maxHealth;
+        e.health = maxHealth;
+      }
+      if (overcharged) e.speed *= 1.25;
     }
   }
 
