@@ -28,6 +28,11 @@ function firstConnectedPad(): Gamepad | null {
   return null;
 }
 
+/** First connected gamepad, for menu/UI navigation polling. */
+export function pollFirstConnectedGamepad(): Gamepad | null {
+  return firstConnectedPad();
+}
+
 /** Polls the first connected HTML5 Gamepad and returns an InputIntent. */
 export function readGamepadIntent(
   gamepadBindings: GamepadBindingsMap = DEFAULT_PAD_BINDINGS

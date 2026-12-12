@@ -11,6 +11,7 @@ export const MENU_CSS = `
 .fm-scene,.fm-avatar,.fm-avatar canvas{image-rendering:pixelated}
 .fm-scene{image-rendering:crisp-edges}
 .fm-overlay.fm-leaving{opacity:0}.fm-overlay.fm-leaving .fm-stage{transform:var(--fm-leave)!important}
+.fm-pad-focus{outline:3px solid #fff7b0!important;outline-offset:2px;box-shadow:0 0 0 5px rgba(255,247,176,.25)!important}
 .fm-fx:before{content:"";position:absolute;inset:0;background:repeating-linear-gradient(0deg,rgba(0,0,0,.14) 0 1px,transparent 1px 3px);mix-blend-mode:multiply}
 .fm-fx:after{content:"";position:absolute;inset:0;background:radial-gradient(ellipse at 50% 46%,transparent 55%,rgba(24,8,10,.55) 100%),linear-gradient(0deg,rgba(255,120,70,.08),rgba(255,160,90,.04))}
 

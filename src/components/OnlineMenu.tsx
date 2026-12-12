@@ -9,6 +9,7 @@ import { useCharacterStore } from '../store/characterStore';
 import { loadSettings, saveSettings } from '../ui/SettingsPanel';
 import type { AllBindings } from '../core/KeyBindings';
 import { dailySeedForDate, parseRunSeedInput } from '../core/runSeed';
+import { useMenuGamepadNav } from '../ui/menu/useMenuGamepadNav';
 
 export interface OnlineMenuHandlers {
   offline(): void;
@@ -298,6 +299,15 @@ export const OnlineMenu: React.FC<OnlineMenuProps> = ({
           : handlers.offline()
     );
   }, [handlers, leave]);
+
+  // Controller navigation for the whole menu (D-Pad/stick + A/B). While the
+  // controls panel is open only B (close) is honored so remap capture is safe.
+  useMenuGamepadNav(overlayRef, {
+    modalOpen: controlsOpen,
+    onBack: () => {
+      if (controlsOpen) setControlsOpen(false);
+    },
+  });
 
   const submitJoin = useCallback((): void => {
     if (code.length < 4) {
@@ -1197,6 +1207,11 @@ export const OnlineMenu: React.FC<OnlineMenuProps> = ({
         onChange={handleBindingsChange}
         onClose={() => setControlsOpen(false)}
       />
+
+      {/* Gamepad navigation hint */}
+      <div className="absolute bottom-1 left-1/2 -translate-x-1/2 z-10 pointer-events-none bg-black/45 border border-cyan-300/30 px-2.5 py-1 text-[10px] tracking-[0.18em] text-cyan-100/90 whitespace-nowrap">
+        GAMEPAD: D-PAD NAVIGATE · A SELECT · B BACK
+      </div>
 
       {/* CRT scanline overlay */}
       <div className="fm-fx absolute inset-0 pointer-events-none z-5" />
