@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { RoguelikeManager } from '../core/RoguelikeManager';
 import { GAME_MODES } from './GameMode';
 import { createNeutralIntent } from './InputIntent';
 import { Simulation } from './Simulation';
@@ -232,7 +233,7 @@ describe('Fase 1 gameplay buff effects', () => {
     expect(p.state.health).toBe(53);
   });
 
-  it('scrap magnet banks a 4th card for the next offer', () => {
+  it('scrap magnet upgrades one card rarity on the next offer (repair still 4th)', () => {
     const { sim, p } = directorSim(29);
     p.progression.applyBuff('scrap_magnet');
     const boss = sim.enemies.spawnBoss(BOSS_DEFS.bulwark, p.state.position, p.state.yaw);
@@ -250,7 +251,28 @@ describe('Fase 1 gameplay buff effects', () => {
       sim.step(DT, new Map([[p.id, createNeutralIntent()]]));
     }
     expect(p.pendingBuffs).toHaveLength(4);
+    expect(p.pendingBuffs![3].kind).toBe('repair');
     expect(p.progression.extraOfferPending).toBe(false);
+    // Same drawn ids as the un-upgraded baseline, exactly one rarity tier raised.
+    const baseline = new RoguelikeManager().drawOfferCards(29, 1, 1, 3);
+    const tier = { common: 0, rare: 1, epic: 2 } as const;
+    let upgraded = 0;
+    for (let i = 0; i < 3; i++) {
+      const got = p.pendingBuffs![i];
+      const base = baseline[i];
+      expect(got.kind).toBe('buff');
+      expect(base.kind).toBe('buff');
+      if (got.kind === 'buff' && base.kind === 'buff') {
+        expect(got.id).toBe(base.id);
+        const delta = tier[got.rarity] - tier[base.rarity];
+        expect(delta).toBeGreaterThanOrEqual(0);
+        expect(delta).toBeLessThanOrEqual(1);
+        if (delta === 1) upgraded += 1;
+      }
+    }
+    expect(upgraded).toBe(
+      baseline.some((b) => b.kind === 'buff' && b.rarity !== 'epic') ? 1 : 0
+    );
   });
 
   it('choosing a repair card heals by ratio and consumes the offer', () => {

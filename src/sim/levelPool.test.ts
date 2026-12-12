@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { RoguelikeManager } from '../core/RoguelikeManager';
 import { GAME_MODES } from './GameMode';
 import { createNeutralIntent } from './InputIntent';
 import { BRIEFING_DURATION, LevelDirector, buildRunTable } from './LevelDirector';
@@ -177,7 +178,7 @@ describe('Level modifiers (Fase 2.2)', () => {
     expect(sim.enemies.getAliveCount()).toBeGreaterThan(rosterTotal);
   });
 
-  it('a reward modifier turns the slot offer into 4 cards', () => {
+  it('a reward modifier upgrades one card rarity (repair card still present)', () => {
     const seed = findSeed((d) => d.getModifiersForSlot(1).some((m) => m.rewardBonus));
     const sim = new Simulation({ seed, mode: GAME_MODES.single, terrain: FLAT });
     const p = sim.addPlayer('Ace');
@@ -189,5 +190,19 @@ describe('Level modifiers (Fase 2.2)', () => {
       sim.step(DT, new Map([[p.id, createNeutralIntent()]]));
     }
     expect(p.pendingBuffs).toHaveLength(4);
+    expect(p.pendingBuffs![3].kind).toBe('repair');
+    // Exactly one of the 3 buff cards is one rarity tier above the un-upgraded draw.
+    const baseline = new RoguelikeManager().drawOfferCards(seed, 1, 0, 3, { character: 'pilot' });
+    const tier = { common: 0, rare: 1, epic: 2 } as const;
+    let upgraded = 0;
+    for (let i = 0; i < 3; i++) {
+      const got = p.pendingBuffs![i];
+      const base = baseline[i];
+      if (got.kind === 'buff' && base.kind === 'buff') {
+        expect(got.id).toBe(base.id);
+        if (tier[got.rarity] - tier[base.rarity] === 1) upgraded += 1;
+      }
+    }
+    expect(upgraded).toBe(baseline.some((b) => b.kind === 'buff' && b.rarity !== 'epic') ? 1 : 0);
   });
 });

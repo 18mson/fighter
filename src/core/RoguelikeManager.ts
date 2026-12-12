@@ -297,7 +297,7 @@ const BUFF_CATALOG_RAW: readonly Omit<BuffDefinition, 'kind'>[] = [
     maxStacks: 3,
     title: 'NANITE WEAVE',
     category: 'DEFENSE',
-    description: '-1.5s regen delay, +2 HP/s, +15% regen cap',
+    description: '-1.5s regen delay, +2 HP/s; director regen cap 45%/60%',
     accentColor: '#22d3ee',
     icon: pxIcon('#22d3ee', [
       [2, 1, 6, 1],
@@ -624,6 +624,8 @@ export class RoguelikeManager {
    * Fase 3 HP-as-resource rules (director single, not training): no auto-regen,
    * no perfect-heal, Titanium gives max hull only, repair cards offered.
    * Set by Simulation; false for coop/pvp/training snapshots.
+   * WARNING: if director is ever played online, this flag MUST join the snapshot
+   * (like synergiesEnabled), or replicas will apply legacy heals.
    */
   hpResourceMode = false;
   readonly activeBuffs: BuffId[] = [];
@@ -735,7 +737,7 @@ export class RoguelikeManager {
     slotLevel: number,
     pickIndex: number,
     count = 3,
-    opts?: { character?: BuffCharacterId }
+    opts?: { character?: BuffCharacterId; upgradeRarityCount?: number }
   ): BuffOfferCard[] {
     const seed =
       (runSeed ^
@@ -765,6 +767,15 @@ export class RoguelikeManager {
       }
       drawn.push(pool[picked]);
       pool.splice(picked, 1);
+    }
+    // Rarity upgrades (Scrap Magnet / reward modifiers): raise drawn cards one tier,
+    // skipping epics, without changing which cards were drawn.
+    let upgrades = opts?.upgradeRarityCount ?? 0;
+    for (let i = 0; i < drawn.length && upgrades > 0; i++) {
+      const card = drawn[i];
+      if (card.kind !== 'buff' || card.rarity === 'epic') continue;
+      drawn[i] = { ...card, rarity: card.rarity === 'common' ? 'rare' : 'epic' };
+      upgrades -= 1;
     }
     return drawn;
   }

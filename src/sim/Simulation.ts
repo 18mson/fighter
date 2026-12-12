@@ -1750,23 +1750,24 @@ export class Simulation {
   // ───────────────────────────── progression ─────────────────────────────
 
   /**
-   * Director offer: 3 buffs (+1 Scrap Magnet / reward-modifier card, max 4 total),
-   * plus — in HP-resource mode — a Repair card appended as the 4th card when a slot remains.
+   * Director offer: always 3 buff cards. Scrap Magnet / reward modifiers upgrade
+   * rarity instead of adding a card, so in HP-resource mode the Repair card is
+   * always present as the 4th card.
    */
   private drawDirectorOffer(p: PlayerSim): BuffOfferCard[] {
     if (!this.levelDirector) return [];
     const scrapBonus = p.progression.extraOfferPending;
     p.progression.extraOfferPending = false;
     const modifierReward = this.levelDirector.getCurrentModifiers().some((m) => m.rewardBonus);
-    const buffCount = Math.min(4, 3 + (scrapBonus ? 1 : 0) + (modifierReward ? 1 : 0));
+    const upgrades = (scrapBonus ? 1 : 0) + (modifierReward ? 1 : 0);
     const cards = p.progression.drawOfferCards(
       this.seed,
       this.levelDirector.level,
       p.progression.pickCount,
-      buffCount,
-      { character: p.character }
+      3,
+      { character: p.character, upgradeRarityCount: upgrades }
     );
-    if (this.isHpResourceMode() && cards.length < 4) cards.push(makeRepairOfferCard());
+    if (this.isHpResourceMode()) cards.push(makeRepairOfferCard());
     return cards;
   }
 
