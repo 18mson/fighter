@@ -21,6 +21,8 @@ export const BuffModal: React.FC = () => {
   const pickBuffIndex = useGameStore((s) => s.pickBuffIndex);
   const activeBuffs = useGameStore((s) => s.hud?.activeBuffs ?? EMPTY_BUFFS);
   const directorMode = useGameStore((s) => s.hud?.directorMode ?? false);
+  const hullHealth = useGameStore((s) => s.hud?.aircraft.health ?? 0);
+  const hullMax = useGameStore((s) => s.hud?.maxHealth ?? 100);
 
   const tagCountWith = (tag: BuffTag, extra?: BuffId): number => {
     let n = extra && BUFF_BY_ID[extra].tags.includes(tag) ? 1 : 0;
@@ -66,6 +68,18 @@ export const BuffModal: React.FC = () => {
         </div>
         <div className="text-[11px] text-slate-400 mt-1 tracking-widest">
           SELECT MODULE OR PRESS [1]–[{buffModal.cards.length}]
+        </div>
+        <div
+          className={`text-[12px] font-bold tracking-[0.18em] mt-1.5 ${
+            hullHealth / Math.max(1, hullMax) <= 0.25
+              ? 'text-red-400'
+              : hullHealth / Math.max(1, hullMax) <= 0.5
+                ? 'text-amber-300'
+                : 'text-emerald-300'
+          }`}
+          aria-label="Current hull"
+        >
+          HULL {Math.ceil(hullHealth)}/{hullMax} · {Math.round((hullHealth / Math.max(1, hullMax)) * 100)}%
         </div>
       </div>
 

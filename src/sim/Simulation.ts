@@ -1,5 +1,13 @@
 import { SeededRandom } from '../core/Random';
-import { type BuffOfferCard, type OfferCardId } from '../core/RoguelikeManager';
+import {
+  FIELD_REPAIR_CAP_RATIO,
+  FIELD_REPAIR_RATIO,
+  REPAIR_CAP_RATIO,
+  makeRepairOfferCard,
+  naniteDirectorCapRatio,
+  type BuffOfferCard,
+  type OfferCardId,
+} from '../core/RoguelikeManager';
 import { triggerBarrelRoll } from '../entities/AircraftPhysics';
 import { EnemyManager, type EnemyTarget } from '../entities/EnemyManager';
 import { isPerfectTti, MissileSystem } from '../entities/MissileSystem';
@@ -153,6 +161,7 @@ export class Simulation {
     const player = new PlayerSim(playerId, name, resolvedTeam, character);
     // Synergies are a director-only system; legacy coop/pvp never recomputes them.
     player.progression.synergiesEnabled = this.levelDirector !== null;
+    player.progression.hpResourceMode = this.isHpResourceMode();
     player.state.health = player.maxHealth;
     this.players.set(playerId, player);
     if (this.mode.kind === 'pvp') {
@@ -400,19 +409,7 @@ export class Simulation {
           });
         }
         if (dirRes.openBuffPick && firstPlayer) {
-          const scrapBonus = firstPlayer.progression.extraOfferPending;
-          firstPlayer.progression.extraOfferPending = false;
-          const modifierReward = this.levelDirector
-            .getCurrentModifiers()
-            .some((m) => m.rewardBonus);
-          const offerCount = Math.min(4, 3 + (scrapBonus ? 1 : 0) + (modifierReward ? 1 : 0));
-          const cards = firstPlayer.progression.drawOfferCards(
-            this.seed,
-            this.levelDirector.level,
-            firstPlayer.progression.pickCount,
-            offerCount,
-            { character: firstPlayer.character }
-          );
+          const cards = this.drawDirectorOffer(firstPlayer);
           firstPlayer.pendingBuffs = cards;
           this.events.push({
             type: 'buffOffer',
@@ -652,14 +649,20 @@ export class Simulation {
 
     const state = p.state;
     if (!this.mode.playersHostile) {
-      state.health = p.regen.update(
-        dt,
-        state.health,
-        p.maxHealth,
-        p.phase === 'alive',
-        mods.regenRate,
-        mods.regenCapRatio
-      );
+      if (!this.isHpResourceMode()) {
+        state.health = p.regen.update(
+          dt,
+          state.health,
+          p.maxHealth,
+          p.phase === 'alive',
+          mods.regenRate,
+          mods.regenCapRatio
+        );
+      } else if (mods.naniteWeave) {
+        // Director Nanite is the only regen left, hard-capped well below full hull.
+        const cap = naniteDirectorCapRatio(p.progression.stackCount('nanite_weave'));
+        state.health = p.regen.update(dt, state.health, p.maxHealth, p.phase === 'alive', mods.regenRate, cap);
+      }
     }
     if (p.perfectHealPending > 0) {
       const drained = Math.min(p.perfectHealPending, PERFECT_HEAL_RATE * dt);
@@ -751,7 +754,10 @@ export class Simulation {
       this.events.push({ type: 'evade', playerId: p.id, result, count: outcome.count });
       if (result === 'perfect') {
         if (mods.perfectDodger) p.perfectDodgerTimer = PERFECT_DODGER_DURATION;
-        const room = Math.max(0, p.maxHealth - state.health - p.perfectHealPending);
+        // Fase 3: no perfect-heal in director single (Perfect Dodger is the only bonus).
+        const room = this.isHpResourceMode()
+          ? 0
+          : Math.max(0, p.maxHealth - state.health - p.perfectHealPending);
         const amount = Math.min(PERFECT_HEAL_AMOUNT, room);
         if (amount > 0) {
           p.perfectHealPending += amount;
@@ -1229,6 +1235,32 @@ export class Simulation {
     }
   }
 
+  /**
+   * Fase 3 HP-as-resource applies only to structured single-player runs.
+   * Training (`noGameOver`) keeps legacy heals; coop/pvp never enter this mode.
+   */
+  private isHpResourceMode(): boolean {
+    return this.levelDirector !== null && !this.mode.noGameOver;
+  }
+
+  /**
+   * Second Wind decision, made BEFORE any fatal-hit/death event is emitted.
+   * Returns true when the player survives at 30% hull instead of dying.
+   */
+  private trySecondWind(p: PlayerSim): boolean {
+    if (!this.isHpResourceMode()) return false;
+    if (!p.progression.modifiers.secondWind || p.progression.secondWindUsed) return false;
+    p.progression.secondWindUsed = true;
+    p.state.health = Math.round(p.maxHealth * SECOND_WIND_HULL_RATIO);
+    p.invulnerabilityTimer = 3;
+    p.regen.reset();
+    p.resetLock();
+    this.missiles.clearAllIncomingEnemyMissiles(p.id);
+    this.events.push({ type: 'secondWind', playerId: p.id, position: { ...p.state.position } });
+    this.events.push({ type: 'spark', position: { ...p.state.position }, count: 18 });
+    return true;
+  }
+
   /** Damage multiplier a player's weapons currently deal (buffs + synergy + Perfect Dodger window). */
   private playerDamageMult(p: PlayerSim, kind: 'cannon' | 'missile'): number {
     const m = p.progression.modifiers;
@@ -1333,6 +1365,8 @@ export class Simulation {
       this.events.push({ type: 'reactiveArmor', position: { ...target.state.position } });
     }
     const fatal = target.state.health <= damage;
+    // Second Wind is decided before any fatal/death presentation can be emitted.
+    if (fatal && this.trySecondWind(target)) return;
     this.events.push({
       type: 'playerHit',
       playerId: target.id,
@@ -1444,23 +1478,8 @@ export class Simulation {
 
   private crashPlayer(p: PlayerSim, attackerId: PlayerId): void {
     const state = p.state;
-    // Second Wind (director single only): once per run, survive at 30% hull instead of dying.
-    if (
-      this.levelDirector &&
-      !this.mode.noGameOver &&
-      p.progression.modifiers.secondWind &&
-      !p.progression.secondWindUsed
-    ) {
-      p.progression.secondWindUsed = true;
-      state.health = Math.round(p.maxHealth * SECOND_WIND_HULL_RATIO);
-      p.invulnerabilityTimer = 3;
-      p.regen.reset();
-      p.resetLock();
-      this.missiles.clearAllIncomingEnemyMissiles(p.id);
-      this.events.push({ type: 'secondWind', playerId: p.id, position: { ...state.position } });
-      this.events.push({ type: 'spark', position: { ...state.position }, count: 18 });
-      return;
-    }
+    // Second Wind for direct crashes (terrain): no fatal hit event exists on this path.
+    if (this.trySecondWind(p)) return;
     state.health = 0;
     if (this.mode.kind === 'pvp') {
       p.deaths += 1;
@@ -1710,13 +1729,7 @@ export class Simulation {
     this.boss.clear();
     this.levelDirector.phase = 'buff_pick';
     this.levelDirector.phaseTimer = 0;
-    const cards = p.progression.drawOfferCards(
-      this.seed,
-      this.levelDirector.level,
-      p.progression.pickCount,
-      3,
-      { character: p.character }
-    );
+    const cards = this.drawDirectorOffer(p);
     p.pendingBuffs = cards;
     return { level: this.levelDirector.level, cards };
   }
@@ -1736,6 +1749,27 @@ export class Simulation {
 
   // ───────────────────────────── progression ─────────────────────────────
 
+  /**
+   * Director offer: 3 buffs (+1 Scrap Magnet / reward-modifier card, max 4 total),
+   * plus — in HP-resource mode — a Repair card appended as the 4th card when a slot remains.
+   */
+  private drawDirectorOffer(p: PlayerSim): BuffOfferCard[] {
+    if (!this.levelDirector) return [];
+    const scrapBonus = p.progression.extraOfferPending;
+    p.progression.extraOfferPending = false;
+    const modifierReward = this.levelDirector.getCurrentModifiers().some((m) => m.rewardBonus);
+    const buffCount = Math.min(4, 3 + (scrapBonus ? 1 : 0) + (modifierReward ? 1 : 0));
+    const cards = p.progression.drawOfferCards(
+      this.seed,
+      this.levelDirector.level,
+      p.progression.pickCount,
+      buffCount,
+      { character: p.character }
+    );
+    if (this.isHpResourceMode() && cards.length < 4) cards.push(makeRepairOfferCard());
+    return cards;
+  }
+
   /** Applies the card the player picked from their pending offer (buff or repair card). */
   chooseBuff(playerId: PlayerId, cardId: OfferCardId): boolean {
     const p = this.players.get(playerId);
@@ -1748,6 +1782,17 @@ export class Simulation {
       p.progression.recordRepairPick();
     } else {
       heal = p.progression.applyBuff(card.id);
+    }
+    if (this.isHpResourceMode() && heal > 0) {
+      // Fase 3 audits: chosen heals may never restore a full hull in director single.
+      if (card.kind === 'repair') {
+        heal = Math.min(heal, Math.max(0, Math.ceil(p.maxHealth * REPAIR_CAP_RATIO) - p.state.health));
+      } else if (card.id === 'emergency_repair') {
+        heal = Math.min(
+          Math.round(p.maxHealth * FIELD_REPAIR_RATIO),
+          Math.max(0, Math.round(p.maxHealth * FIELD_REPAIR_CAP_RATIO) - p.state.health)
+        );
+      }
     }
     if (heal > 0) {
       p.state.health = Math.min(p.maxHealth, p.state.health + heal);

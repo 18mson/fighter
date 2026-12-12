@@ -73,6 +73,35 @@ export interface RepairOfferCard {
 export type BuffOfferCard = BuffDefinition | RepairOfferCard;
 export type OfferCardId = BuffId | 'repair';
 
+/** Fase 3 numbers (director single only; coop/legacy keeps the original heals). */
+export const REPAIR_CARD_RATIO = 0.25;
+export const REPAIR_CAP_RATIO = 0.8;
+export const FIELD_REPAIR_RATIO = 0.3;
+export const FIELD_REPAIR_CAP_RATIO = 0.75;
+/** Director Nanite cap by stacks: 45% / 60% / 60% — never a full-hull regen. */
+export function naniteDirectorCapRatio(stacks: number): number {
+  return Math.min(0.6, 0.3 + 0.15 * Math.max(1, stacks));
+}
+
+export function makeRepairOfferCard(repairRatio = REPAIR_CARD_RATIO): RepairOfferCard {
+  return {
+    kind: 'repair',
+    id: 'repair',
+    title: 'REPAIR',
+    description: `Restore ${Math.round(repairRatio * 100)}% hull (up to ${Math.round(REPAIR_CAP_RATIO * 100)}%)`,
+    accentColor: '#4ade80',
+    icon: pxIcon('#4ade80', [
+      [4, 1, 2, 8],
+      [1, 4, 8, 2],
+    ]),
+    category: 'DEFENSE',
+    rarity: 'common',
+    tags: ['defense'],
+    maxStacks: 99,
+    repairRatio,
+  };
+}
+
 export interface PlayerModifiers {
   cannonCooldownMul: number;
   spreadShot: boolean;
@@ -110,6 +139,7 @@ export interface PlayerModifiers {
   synergyEvadeCooldownMul: number;
   missileCritSynergy: boolean;
   droneEmpSynergy: boolean;
+  naniteWeave: boolean;
 }
 
 function pxIcon(color: string, rects: readonly [number, number, number, number][]): string {
@@ -181,7 +211,7 @@ const BUFF_CATALOG_RAW: readonly Omit<BuffDefinition, 'kind'>[] = [
     maxStacks: 5,
     title: 'TITANIUM HULL',
     category: 'DEFENSE',
-    description: '+25 Max HP & heal +25 HP',
+    description: '+25 max hull',
     accentColor: '#22c55e',
     icon: pxIcon('#22c55e', [
       [2, 1, 6, 2],
@@ -198,7 +228,7 @@ const BUFF_CATALOG_RAW: readonly Omit<BuffDefinition, 'kind'>[] = [
     maxStacks: 99,
     title: 'FIELD REPAIR',
     category: 'DEFENSE',
-    description: 'Restore +50 HP immediately',
+    description: 'Restore hull immediately',
     accentColor: '#4ade80',
     icon: pxIcon('#4ade80', [
       [4, 1, 2, 8],
@@ -575,6 +605,7 @@ export function createDefaultModifiers(): PlayerModifiers {
     synergyEvadeCooldownMul: 1,
     missileCritSynergy: false,
     droneEmpSynergy: false,
+    naniteWeave: false,
   };
 }
 
@@ -589,6 +620,12 @@ export class RoguelikeManager {
   extraOfferPending = false;
   /** Synergies only recompute in director runs; set by Simulation. Coop stays legacy. */
   synergiesEnabled = false;
+  /**
+   * Fase 3 HP-as-resource rules (director single, not training): no auto-regen,
+   * no perfect-heal, Titanium gives max hull only, repair cards offered.
+   * Set by Simulation; false for coop/pvp/training snapshots.
+   */
+  hpResourceMode = false;
   readonly activeBuffs: BuffId[] = [];
   modifiers: PlayerModifiers = createDefaultModifiers();
 
@@ -755,7 +792,7 @@ export class RoguelikeManager {
         break;
       case 'reinforced_hull':
         m.maxHealth += 25;
-        heal = 25;
+        heal = this.hpResourceMode ? 0 : 25;
         break;
       case 'emergency_repair':
         heal = 50;
@@ -776,6 +813,7 @@ export class RoguelikeManager {
         }
         break;
       case 'nanite_weave':
+        m.naniteWeave = true;
         m.regenDelay = Math.max(2.5, m.regenDelay - 1.5);
         m.regenRate += 2;
         m.regenCapRatio = Math.min(1, m.regenCapRatio + 0.15);

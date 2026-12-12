@@ -312,6 +312,9 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                       <span key={i} className={`hud-seg ${i < hullFilled ? hullClass : ''}`} />
                     ))}
                   </span>
+                  <span className="hud-value ml-1">
+                    {Math.ceil(aircraft.health)}/{maxHealth}
+                  </span>
                   {regenActive ? (
                     <span className="hud-value text-cyan-300 ml-1">REGEN+</span>
                   ) : (regenCooldown ?? 0) > 0.05 && hullRatio < (regenCapRatio ?? 0.9) ? (
