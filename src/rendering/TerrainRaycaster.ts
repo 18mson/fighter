@@ -59,11 +59,13 @@ function sampleShadowBilinear(mask: Uint8Array, ox: number, oy: number, x: numbe
   if (gx < 0 || gy < 0 || gx >= SHADOW_GRID_RES - 1 || gy >= SHADOW_GRID_RES - 1) return 0;
   const ix = gx | 0;
   const iy = gy | 0;
+  const i = iy * SHADOW_GRID_RES + ix;
+  const j = i + SHADOW_GRID_RES;
+  // Most samples land in unshadowed cells: bilinear of all-zero corners is 0.
+  if (mask[i] === 0 && mask[i + 1] === 0 && mask[j] === 0 && mask[j + 1] === 0) return 0;
   const fx = gx - ix;
   const fy = gy - iy;
-  const i = iy * SHADOW_GRID_RES + ix;
   const a = mask[i] + (mask[i + 1] - mask[i]) * fx;
-  const j = i + SHADOW_GRID_RES;
   const b = mask[j] + (mask[j + 1] - mask[j]) * fx;
   return a + (b - a) * fy;
 }
@@ -433,6 +435,10 @@ export class TerrainRaycaster {
               if (wz <= h) {
                 let lo = tPrev;
                 let hi = t;
+                // Heights at lo/hi cached from the search itself (mh at each
+                // moved bound); NaN = not sampled yet, sampled once below.
+                let hLo = NaN;
+                let hHi = NaN;
                 for (let b = 0; b < 3; b++) {
                   const mid = (lo + hi) * 0.5;
                   const mh = sampleWorldHeightFast(
@@ -445,13 +451,19 @@ export class TerrainRaycaster {
                   );
                   if (camZ + rayZ * mid <= mh) {
                     hi = mid;
+                    hHi = mh;
                   } else {
                     lo = mid;
+                    hLo = mh;
                   }
                 }
                 hitRise =
-                  sampleWorldHeightFast(tiles, originTX, originTY, dim, camX + rayX * hi, camY + rayY * hi) -
-                  sampleWorldHeightFast(tiles, originTX, originTY, dim, camX + rayX * lo, camY + rayY * lo);
+                  (Number.isNaN(hHi)
+                    ? sampleWorldHeightFast(tiles, originTX, originTY, dim, camX + rayX * hi, camY + rayY * hi)
+                    : hHi) -
+                  (Number.isNaN(hLo)
+                    ? sampleWorldHeightFast(tiles, originTX, originTY, dim, camX + rayX * lo, camY + rayY * lo)
+                    : hLo);
                 hit = true;
                 hitT = hi;
                 break;
@@ -476,6 +488,8 @@ export class TerrainRaycaster {
             if (hWater > 0.02) {
               let lo = Math.max(tMin, tLastValid - 28);
               let hi = tWater;
+              let hLo = NaN;
+              let hHi = hWater;
               for (let b = 0; b < 3; b++) {
                 const mid = (lo + hi) * 0.5;
                 const mh = sampleWorldHeightFast(
@@ -488,13 +502,17 @@ export class TerrainRaycaster {
                 );
                 if (camZ + rayZ * mid <= mh) {
                   hi = mid;
+                  hHi = mh;
                 } else {
                   lo = mid;
+                  hLo = mh;
                 }
               }
               hitRise =
-                sampleWorldHeightFast(tiles, originTX, originTY, dim, camX + rayX * hi, camY + rayY * hi) -
-                sampleWorldHeightFast(tiles, originTX, originTY, dim, camX + rayX * lo, camY + rayY * lo);
+                hHi -
+                (Number.isNaN(hLo)
+                  ? sampleWorldHeightFast(tiles, originTX, originTY, dim, camX + rayX * lo, camY + rayY * lo)
+                  : hLo);
               hit = true;
               hitT = hi;
             }

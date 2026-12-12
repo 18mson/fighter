@@ -16,7 +16,7 @@ import type { WingmanDroneState } from '../sim/WingmanDrone';
 import type { LaserSystem } from '../sim/enemies/LaserSystem';
 import type { CameraMode, CameraState, RenderableItem, Vector3 } from '../types';
 import type { HUD } from '../ui/HUD';
-import type { CockpitRadarBlip } from '../ui/cockpit/CockpitRenderer';
+import type { CockpitMechHand, CockpitRadarBlip } from '../ui/cockpit/CockpitRenderer';
 import type { World } from '../world/World';
 import { renderCloudFogOverlay } from './AtmosphereRenderer';
 import type { EnemyView } from '../view/EnemyView';
@@ -79,6 +79,8 @@ export interface RenderSceneInput {
     regenActive?: boolean;
     regenCooldown?: number;
     laserWarning?: boolean;
+    /** Per-hand aim/cooldown for the mech visor pods; absent for the jet. */
+    mechHands?: { left: CockpitMechHand; right: CockpitMechHand };
   };
 }
 
@@ -407,6 +409,8 @@ export class RenderPipeline {
       displayCtx.save();
       displayCtx.imageSmoothingEnabled = false;
       scene.hud.renderCockpitOverlay(displayCtx, {
+        character: scene.localCharacter,
+        mechHands: co?.mechHands,
         aircraft: scene.aircraft.state,
         camera,
         timeSec: performance.now() * 0.001,
@@ -426,6 +430,8 @@ export class RenderPipeline {
         laserWarning: co?.laserWarning ?? false,
         lockProgress: scene.lockProgress,
         lockTargetPosition: scene.lockTargetPosition,
+        lock2Progress: scene.lock2Progress ?? 0,
+        lock2TargetPosition: scene.lock2TargetPosition ?? null,
         incoming: scene.incoming,
         evadeReady: scene.evadeReady,
         blips,

@@ -872,6 +872,8 @@ export class Presenter {
       focalOffset: dilationAmount * 36,
     });
     const local = this.local;
+    // Cockpit rig follows the flown character (jet seat vs mech head); idempotent per frame.
+    this.camera.setCharacter(local.character);
     const mods = local.progression.modifiers;
     const lockProgress = local.weapons.lockTimer / Math.max(0.1, mods.lockTimeMul);
     const lock2Progress = local.weapons.lock2Timer / Math.max(0.1, mods.lockTimeMul);
@@ -1118,6 +1120,7 @@ export class Presenter {
         regenActive: local.regen.active,
         regenCooldown: local.regen.delayTimer,
         laserWarning,
+        mechHands: local.character === 'mech-trooper' ? mechHands : undefined,
       },
     });
   }

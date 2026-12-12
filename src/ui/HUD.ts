@@ -16,6 +16,7 @@ import type { LevelPhase } from '../sim/levels/MissionTypes';
 import type { NetworkQuality } from '../core/MatchDriver';
 import type { CharacterId } from '../sim/PlayerSim';
 import { CockpitRenderer, type CockpitData } from './cockpit/CockpitRenderer';
+import { MechCockpitRenderer } from './cockpit/MechCockpitRenderer';
 
 export interface HudState {
   aircraft: AircraftState;
@@ -635,8 +636,13 @@ export class HUD {
   }
 
   private readonly cockpit = new CockpitRenderer();
+  private readonly mechCockpit = new MechCockpitRenderer();
 
   renderCockpitOverlay(ctx: CanvasRenderingContext2D, data: CockpitData): void {
-    this.cockpit.render(ctx, data);
+    if (data.character === 'mech-trooper') {
+      this.mechCockpit.render(ctx, data);
+    } else {
+      this.cockpit.render(ctx, data);
+    }
   }
 }

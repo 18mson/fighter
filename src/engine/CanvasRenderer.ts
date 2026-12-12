@@ -78,8 +78,12 @@ export class CanvasRenderer {
     const targetW = Math.max(1, Math.ceil(this.internalWidth * scale));
     const targetH = Math.max(1, Math.ceil(this.internalHeight * scale));
 
-    this.displayHeight = Math.max(540, this.internalHeight * 2);
-    this.displayWidth = Math.max(512, Math.round((this.displayHeight * aspect) / 2) * 2);
+    // Backing store stays 1:1 with the internal buffer: present() becomes a
+    // plain copy instead of a 2x canvas2d upscale every frame (a slow
+    // CPU-raster path on weaker machines), and the CSS pixelated upscale to
+    // the window is left to the compositor.
+    this.displayHeight = this.internalHeight;
+    this.displayWidth = this.internalWidth;
 
     this.displayCanvas.width = this.displayWidth;
     this.displayCanvas.height = this.displayHeight;

@@ -2,8 +2,10 @@ import { GAME_CONFIG } from '../core/GameConfig';
 import type { AircraftState, CameraMode, CameraState } from '../types';
 import { expLerp, expLerpAngle, expLerpVec3, lerpAngle } from '../utils/MathUtils';
 import type { CameraRig } from './Camera';
+import type { CharacterId } from '../sim/PlayerSim';
 import { ChaseCamera, type ChaseCameraEffects } from './ChaseCamera';
 import { CockpitCamera } from './CockpitCamera';
+import { MechCockpitCamera } from './MechCockpitCamera';
 import { OverheadCamera } from './OverheadCamera';
 
 const MODE_ORDER: CameraMode[] = ['chase', 'overhead', 'cockpit'];
@@ -31,6 +33,15 @@ export class CameraController {
     overhead: new OverheadCamera(),
     cockpit: new CockpitCamera(),
   };
+
+  private character: CharacterId = 'pilot';
+
+  /** Swaps the cockpit rig for the character being flown (jet seat vs mech head). */
+  setCharacter(character: CharacterId): void {
+    if (character === this.character) return;
+    this.character = character;
+    this.rigs.cockpit = character === 'mech-trooper' ? new MechCockpitCamera() : new CockpitCamera();
+  }
 
   private state: CameraState = {
     position: { x: 0, y: -92, z: 140 },

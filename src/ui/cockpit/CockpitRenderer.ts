@@ -4,8 +4,25 @@ import { SpriteStackRenderer } from '../../engine/SpriteStack';
 import type { IncomingMissileStatus } from '../../entities/MissileSystem';
 import { createAircraftSpriteAtlas } from '../../sprites/AircraftSprite';
 import { THERMAL_PALETTE } from '../../sprites/SpritePalette';
+import type { CharacterId } from '../../sim/PlayerSim';
 import type { AircraftState, CameraState, Vector3 } from '../../types';
 import { clamp, radToDeg, wrapAngle } from '../../utils/MathUtils';
+import {
+  DESIGN_W,
+  MARGIN,
+  d,
+  disc,
+  font,
+  frame,
+  layoutFor,
+  poly,
+  pxLine,
+  rd,
+  rect,
+  u,
+  v,
+  type Layout,
+} from './cockpitPixels';
 
 /**
  * Cockpit view, drawn procedurally in internal-resolution pixels.
@@ -24,7 +41,19 @@ export interface CockpitRadarBlip {
   kind: 'enemy' | 'missile' | 'ally' | 'rival' | 'priority' | 'boss';
 }
 
+/** Per-hand aim/cooldown for the mech's missile hands, mirrored in the visor corners. */
+export interface CockpitMechHand {
+  /** Aim progress 0..1 toward launch (0 = idle). */
+  aim: number;
+  /** Seconds until this hand can aim again. */
+  cooldown: number;
+}
+
 export interface CockpitData {
+  /** Which character is flying; selects the jet cockpit or the mech visor overlay. */
+  character?: CharacterId;
+  /** Per-hand status, present only for the mech. */
+  mechHands?: { left: CockpitMechHand; right: CockpitMechHand };
   aircraft: AircraftState;
   camera: CameraState;
   timeSec: number;
@@ -45,6 +74,9 @@ export interface CockpitData {
   laserWarning?: boolean;
   lockProgress: number;
   lockTargetPosition: Vector3 | null;
+  /** Second lock slot (mech dual lock); progress 0..1, absent for the jet. */
+  lock2Progress?: number;
+  lock2TargetPosition?: Vector3 | null;
   incoming: IncomingMissileStatus;
   evadeReady: boolean;
   blips: CockpitRadarBlip[];
@@ -57,12 +89,7 @@ export interface CockpitData {
   }>;
 }
 
-// ───────────────────────────── layout (design units for a 384 x 216 view) ─────────────────────────────
-
-const DESIGN_W = 384;
-const DESIGN_H = 216;
-const MARGIN = 10; // extra pixels around the cached layer so G-shake never exposes an edge
-
+// Jet cockpit layout (design units for a 384 x 216 view; pixel helpers live in cockpitPixels).
 const P = {
   left: { x: 28, y: 169, w: 63, h: 40 },
   swEmp: { x: 38, y: 178 },
@@ -104,76 +131,7 @@ const COL = {
   hud: '#5dffa8',
 } as const;
 
-interface Layout {
-  w: number;
-  h: number;
-  s: number;
-  ox: number;
-}
-
-const rd = Math.round;
-const u = (L: Layout, x: number): number => rd(L.ox + x * L.s);
-const v = (L: Layout, y: number): number => rd(y * L.s);
-const d = (L: Layout, n: number): number => Math.max(1, rd(n * L.s));
-
-function layoutFor(w: number, h: number): Layout {
-  const s = h / DESIGN_H;
-  return { w, h, s, ox: (w - DESIGN_W * s) / 2 };
-}
-
-// ───────────────────────────── pixel helpers ─────────────────────────────
-
-function rect(ctx: CanvasRenderingContext2D, L: Layout, x: number, y: number, w: number, h: number, c: string): void {
-  ctx.fillStyle = c;
-  ctx.fillRect(u(L, x), v(L, y), d(L, w), d(L, h));
-}
-
-function frame(ctx: CanvasRenderingContext2D, L: Layout, x: number, y: number, w: number, h: number, c: string): void {
-  ctx.strokeStyle = c;
-  ctx.lineWidth = 1;
-  ctx.strokeRect(u(L, x) + 0.5, v(L, y) + 0.5, d(L, w) - 1, d(L, h) - 1);
-}
-
-/** Integer Bresenham line, crisp 1px. */
-function pxLine(ctx: CanvasRenderingContext2D, x0: number, y0: number, x1: number, y1: number, c: string): void {
-  ctx.fillStyle = c;
-  let ax = rd(x0);
-  let ay = rd(y0);
-  const bx = rd(x1);
-  const by = rd(y1);
-  const dx = Math.abs(bx - ax);
-  const dy = -Math.abs(by - ay);
-  const sx = ax < bx ? 1 : -1;
-  const sy = ay < by ? 1 : -1;
-  let err = dx + dy;
-  for (let i = 0; i < 400; i++) {
-    ctx.fillRect(ax, ay, 1, 1);
-    if (ax === bx && ay === by) break;
-    const e2 = 2 * err;
-    if (e2 >= dy) { err += dy; ax += sx; }
-    if (e2 <= dx) { err += dx; ay += sy; }
-  }
-}
-
-function poly(ctx: CanvasRenderingContext2D, pts: ReadonlyArray<readonly [number, number]>, fill: string): void {
-  ctx.fillStyle = fill;
-  ctx.beginPath();
-  ctx.moveTo(pts[0][0], pts[0][1]);
-  for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
-  ctx.closePath();
-  ctx.fill();
-}
-
-function disc(ctx: CanvasRenderingContext2D, cx: number, cy: number, r: number, c: string): void {
-  ctx.fillStyle = c;
-  ctx.beginPath();
-  ctx.arc(cx, cy, r, 0, Math.PI * 2);
-  ctx.fill();
-}
-
-function font(ctx: CanvasRenderingContext2D, L: Layout, size = 5): void {
-  ctx.font = `bold ${Math.max(5, rd(size * L.s))}px monospace`;
-}
+// Pixel helpers (rect/frame/pxLine/poly/disc/font/layoutFor) are shared with the mech visor.
 
 // dial helpers: value 0..1 -> sweeps from 135deg to 405deg (bottom-left, clockwise, to bottom-right)
 const dialAngle = (t: number): number => (0.75 + 1.5 * clamp(t, 0, 1)) * Math.PI;
