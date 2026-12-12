@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { BuffDefinition, BuffId } from '../core/RoguelikeManager';
+import type { BuffOfferCard } from '../core/RoguelikeManager';
 import type { DebugSnapshot } from '../ui/DebugPanel';
 import type { HudState } from '../ui/HUD';
 import type { MobileControlsState } from '../ui/MobileControls';
@@ -7,8 +7,8 @@ import type { MobileControlsState } from '../ui/MobileControls';
 export interface BuffModalState {
   open: boolean;
   levelCleared: number;
-  cards: [BuffDefinition, BuffDefinition, BuffDefinition] | null;
-  onPick: ((id: BuffId) => void) | null;
+  cards: readonly BuffOfferCard[] | null;
+  onPick: ((card: BuffOfferCard) => void) | null;
 }
 
 export interface GameOverState {
@@ -62,8 +62,8 @@ interface GameStoreState {
   setDebugSnapshot: (snap: DebugSnapshot) => void;
   openBuffModal: (
     levelCleared: number,
-    cards: [BuffDefinition, BuffDefinition, BuffDefinition],
-    onPick: (id: BuffId) => void
+    cards: readonly BuffOfferCard[],
+    onPick: (card: BuffOfferCard) => void
   ) => void;
   pickBuffIndex: (idx: number) => boolean;
   closeBuffModal: () => void;
@@ -113,7 +113,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     const chosen = buffModal.cards[idx];
     const cb = buffModal.onPick;
     set({ buffModal: INITIAL_BUFF_MODAL });
-    cb(chosen.id);
+    cb(chosen);
     return true;
   },
 

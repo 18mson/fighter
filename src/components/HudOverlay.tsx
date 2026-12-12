@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { BUFF_BY_ID, type BuffId } from '../core/RoguelikeManager';
+import { BUFF_BY_ID, SYNERGY_CATALOG, type BuffId } from '../core/RoguelikeManager';
 import type { EjectionPhase } from '../entities/EjectionSequence';
 import { useGameStore } from '../store/gameStore';
 import { radToDeg } from '../utils/MathUtils';
@@ -108,6 +108,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
     grazeActive,
     transientBanner,
     paused,
+    directorMode,
     allowPause,
     cinematicActive,
     evadeReady,
@@ -150,6 +151,16 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
   for (const id of activeBuffs) {
     buffCounts.set(id, (buffCounts.get(id) ?? 0) + 1);
   }
+
+  const activeSynergies = directorMode
+    ? SYNERGY_CATALOG.filter((s) =>
+        s.requirements.every((r) => {
+          let n = 0;
+          for (const id of activeBuffs) if (BUFF_BY_ID[id]?.tags.includes(r.tag)) n += 1;
+          return n >= r.count;
+        })
+      )
+    : [];
 
   const renderBuffIcons = () => {
     if (activeBuffs.length === 0) return null;
@@ -674,6 +685,34 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
           <div className="px-6 py-4 bg-slate-900/95 border-2 border-cyan-300 text-center">
             <div className="font-bold tracking-[0.3em] text-cyan-200 text-lg">PAUSED</div>
             <div className="text-[11px] tracking-widest text-slate-300 mt-1">PRESS ESC TO RESUME</div>
+            {buffCounts.size > 0 && (
+              <div className="mt-3 max-w-xs text-left" aria-label="Current build">
+                <div className="text-[9px] font-bold tracking-[0.22em] text-slate-400">BUILD</div>
+                <div className="mt-1 flex flex-col gap-0.5">
+                  {Array.from(buffCounts.entries()).map(([id, count]) => {
+                    const def = BUFF_BY_ID[id];
+                    if (!def) return null;
+                    return (
+                      <div key={id} className="flex items-center justify-between gap-3 text-[11px] text-slate-200">
+                        <span style={{ color: def.accentColor }}>{def.title}</span>
+                        <span className="text-slate-400">
+                          x{count}/{def.maxStacks}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+                {activeSynergies.length > 0 && (
+                  <div className="mt-2 flex flex-col gap-0.5">
+                    {activeSynergies.map((s) => (
+                      <div key={s.id} className="text-[10px] font-bold tracking-wide text-amber-300">
+                        SYNERGY: {s.name.toUpperCase()} — {s.description}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
             <div className="flex items-center justify-center gap-2 mt-3">
               <button
                 type="button"

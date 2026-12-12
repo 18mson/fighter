@@ -131,7 +131,12 @@ export class Game {
       settings,
       initialQuality: harness.quality ?? settings.quality,
       getLoopStats: () => this.loop.getStats(),
-      onChooseBuff: (id) => this.driver.chooseBuff(id),
+      onChooseOfferCard: (card) => {
+        // Buff cards go through the driver (networked hosts own the pick);
+        // repair cards only exist in offline director runs for now.
+        if (card.kind === 'buff') this.driver.chooseBuff(card.id);
+        else this.sim.chooseBuff(this.localPlayerId, card.id);
+      },
       getNetStatus: () => this.driver.netStatus(),
       getNetworkQuality: () => this.driver.getNetworkQuality?.() ?? null,
       debugEnabled: import.meta.env.DEV,
@@ -194,8 +199,9 @@ export class Game {
   debugSkipLevel(): void {
     const offer = this.sim.debugSkipLevel(this.localPlayerId);
     if (offer) {
-      useGameStore.getState().openBuffModal(offer.level, offer.cards, (chosenId) => {
-        this.driver.chooseBuff(chosenId);
+      useGameStore.getState().openBuffModal(offer.level, offer.cards, (chosenCard) => {
+        if (chosenCard.kind === 'buff') this.driver.chooseBuff(chosenCard.id);
+        else this.sim.chooseBuff(this.localPlayerId, chosenCard.id);
       });
     }
   }
@@ -244,6 +250,7 @@ export class Game {
       if (this.input.wasJustPressed('Digit1')) this.presenter.pickBuffIndex(0);
       else if (this.input.wasJustPressed('Digit2')) this.presenter.pickBuffIndex(1);
       else if (this.input.wasJustPressed('Digit3')) this.presenter.pickBuffIndex(2);
+      else if (this.input.wasJustPressed('Digit4')) this.presenter.pickBuffIndex(3);
       // Offline the world holds still while you choose; online it never pauses.
       if (this.sim.mode.pauseOnBuffPick && this.driver.kind === 'offline') {
         this.input.endFrame();

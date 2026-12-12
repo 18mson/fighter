@@ -1,4 +1,4 @@
-import { RoguelikeManager, type BuffDefinition } from '../core/RoguelikeManager';
+import { RoguelikeManager, type BuffOfferCard } from '../core/RoguelikeManager';
 import { Aircraft } from '../entities/Aircraft';
 import { EjectionSequence } from '../entities/EjectionSequence';
 import { EMPTY_INCOMING_STATUS, type IncomingMissileStatus } from '../entities/MissileSystem';
@@ -41,6 +41,10 @@ export interface PlayerWeapons {
   lock2TargetId: EntityId;
   lock2TargetKind: LockTargetKind;
   lock2Timer: number;
+  /** Third marking slot (Salvo Lock, director only); unused by jet/mech otherwise. */
+  lock3TargetId: EntityId;
+  lock3TargetKind: LockTargetKind;
+  lock3Timer: number;
   /** Per-hand aim/cooldown state for the Mech Trooper's missile hands. */
   mechArms: { left: MechArmState; right: MechArmState };
 }
@@ -73,6 +77,9 @@ export class PlayerSim {
     lock2TargetId: -1,
     lock2TargetKind: 'enemy',
     lock2Timer: 0,
+    lock3TargetId: -1,
+    lock3TargetKind: 'enemy',
+    lock3Timer: 0,
     mechArms: { left: createMechArmState(), right: createMechArmState() },
   };
 
@@ -88,9 +95,13 @@ export class PlayerSim {
   lagCompensation = 0;
   /** HP granted by perfect evades, draining into health at a fast charge rate. */
   perfectHealPending = 0;
+  /** Seconds left of the Perfect Dodger damage bonus (0 = inactive). */
+  perfectDodgerTimer = 0;
+  /** Launched missiles still owed a synergy crit on their first hit. */
+  nextMissileCritCount = 0;
   incoming: IncomingMissileStatus = EMPTY_INCOMING_STATUS;
-  /** Buff cards waiting for this player to pick one (null when none). */
-  pendingBuffs: readonly BuffDefinition[] | null = null;
+  /** Offer cards waiting for this player to pick one (null when none). 1-4 cards. */
+  pendingBuffs: readonly BuffOfferCard[] | null = null;
   /** Chosen character hull (jet pilot or Mech Trooper). Cosmetic: shared flight model and weapons. */
   character: CharacterId = 'pilot';
 
@@ -129,6 +140,9 @@ export class PlayerSim {
     this.weapons.lockTimer = 0;
     this.weapons.lock2TargetId = -1;
     this.weapons.lock2Timer = 0;
+    this.weapons.lock3TargetId = -1;
+    this.weapons.lock3TargetKind = 'enemy';
+    this.weapons.lock3Timer = 0;
     for (const arm of [this.weapons.mechArms.left, this.weapons.mechArms.right]) {
       arm.aimTimer = 0;
       arm.targetId = -1;

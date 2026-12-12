@@ -97,7 +97,7 @@ describe('LevelDirector & structured single-player flow (G0-G1)', () => {
     expect(sim.enemies.getEnemies().filter((e) => e.kind === 'interceptor')).toHaveLength(4);
     expect(sim.enemies.getEnemies().filter((e) => e.kind === 'striker')).toHaveLength(2);
 
-    // Clear level 2 -> buff_pick -> level 3 spawns 4 interceptor + 2 striker + 2 laser_gunner
+    // Clear level 2 -> buff_pick -> level 3 spawns 4 interceptor + 2 striker + 1 laser_gunner + 1 warder
     for (const e of sim.enemies.getEnemies()) {
       if (!e.alive) continue;
       sim.enemies.damageEnemy(e.id, 999);
@@ -114,7 +114,7 @@ describe('LevelDirector & structured single-player flow (G0-G1)', () => {
     expect(dir.level).toBe(3);
     expect(dir.phase).toBe('combat');
     expect(sim.enemies.getAliveCount()).toBe(8);
-    expect(sim.enemies.getEnemies().filter((e) => e.kind === 'laser_gunner')).toHaveLength(2);
+    expect(sim.enemies.getEnemies().filter((e) => e.kind === 'laser_gunner')).toHaveLength(1);
   });
 
   it('triggers game_over on death in single mode without resetting run', () => {
@@ -195,7 +195,8 @@ describe('LevelDirector & structured single-player flow (G0-G1)', () => {
     dir.startLevel(5);
     stepTicks(sim, Math.ceil(BRIEFING_DURATION / DT) + 2);
     expect(dir.phase).toBe('combat');
-    expect(sim.enemies.getAliveCount()).toBe(6);
+    // Roster: 3 lancer + 3 interceptor + 1 warder.
+    expect(sim.enemies.getAliveCount()).toBe(7);
 
     const interceptors = sim.enemies.getEnemies().filter((e) => e.kind === 'interceptor');
     const lancers = sim.enemies.getEnemies().filter((e) => e.kind === 'lancer');

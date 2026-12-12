@@ -127,6 +127,10 @@ function encodePlayer(p: PlayerSnapshot): unknown[] {
     w.mechArms?.right.joints.pitch ?? 0,
     w.mechArms?.right.joints.abduct ?? 0,
     w.mechArms?.right.joints.elbow ?? 0,
+    // Salvo Lock third slot (appended; older peers decode defaults).
+    w.lock3TargetId ?? -1,
+    w.lock3Timer ?? 0,
+    bit(w.lock3TargetKind === 'player'),
   ];
 }
 
@@ -177,6 +181,9 @@ function decodePlayer(t: unknown[]): PlayerSnapshot {
       lock2TargetId: (t[18] as number) ?? -1,
       lock2Timer: (t[19] as number) ?? 0,
       lock2TargetKind: t[20] === 1 ? 'player' : 'enemy',
+      lock3TargetId: (t[35] as number) ?? -1,
+      lock3Timer: (t[36] as number) ?? 0,
+      lock3TargetKind: t[37] === 1 ? 'player' : 'enemy',
       mechArms: {
         left: {
           cooldown: (t[21] as number) ?? 0,

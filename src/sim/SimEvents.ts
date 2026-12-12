@@ -1,4 +1,4 @@
-import type { BuffDefinition } from '../core/RoguelikeManager';
+import type { BuffOfferCard } from '../core/RoguelikeManager';
 import type { Vector3 } from '../types';
 import type { EntityId, PlayerId } from './ids';
 import type { LevelPhase } from './levels/MissionTypes';
@@ -39,6 +39,8 @@ export type SimEvent =
     }
   | { type: 'emp'; playerId: PlayerId; position: Vector3 }
   | { type: 'perfectHeal'; playerId: PlayerId; amount: number; position: Vector3 }
+  | { type: 'killHeal'; playerId: PlayerId; amount: number; position: Vector3 }
+  | { type: 'secondWind'; playerId: PlayerId; position: Vector3 }
   | { type: 'repair'; playerId: PlayerId }
   | { type: 'reactiveArmor'; position: Vector3 }
   | { type: 'missileDodge'; position: Vector3 }
@@ -46,7 +48,7 @@ export type SimEvent =
   | { type: 'missileGraze'; playerId: PlayerId; position: Vector3; clearance: number }
   | { type: 'wreckSmoke'; position: Vector3 }
   | { type: 'wreckImpact'; position: Vector3 }
-  | { type: 'buffOffer'; playerId: PlayerId; level: number; cards: readonly BuffDefinition[] }
+  | { type: 'buffOffer'; playerId: PlayerId; level: number; cards: readonly BuffOfferCard[] }
   | { type: 'levelPhase'; phase: LevelPhase; level: number; levelName: string; missionLabel: string }
   | { type: 'gameOver'; level: number; kills: number; elapsedSec: number; deaths: number }
   | { type: 'runComplete'; level: number; kills: number; elapsedSec: number; deaths: number };

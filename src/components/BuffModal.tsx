@@ -1,13 +1,52 @@
 import React from 'react';
-import type { BuffId } from '../core/RoguelikeManager';
+import {
+  BUFF_BY_ID,
+  SYNERGY_CATALOG,
+  type BuffId,
+  type BuffRarity,
+  type BuffTag,
+} from '../core/RoguelikeManager';
 import { useGameStore } from '../store/gameStore';
 
 const EMPTY_BUFFS: readonly BuffId[] = [];
+
+const RARITY_META: Record<BuffRarity, { label: string; color: string }> = {
+  common: { label: 'COMMON', color: '#94a3b8' },
+  rare: { label: 'RARE', color: '#38bdf8' },
+  epic: { label: 'EPIC', color: '#e879f9' },
+};
 
 export const BuffModal: React.FC = () => {
   const buffModal = useGameStore((s) => s.buffModal);
   const pickBuffIndex = useGameStore((s) => s.pickBuffIndex);
   const activeBuffs = useGameStore((s) => s.hud?.activeBuffs ?? EMPTY_BUFFS);
+  const directorMode = useGameStore((s) => s.hud?.directorMode ?? false);
+
+  const tagCountWith = (tag: BuffTag, extra?: BuffId): number => {
+    let n = extra && BUFF_BY_ID[extra].tags.includes(tag) ? 1 : 0;
+    for (const id of activeBuffs) if (BUFF_BY_ID[id].tags.includes(tag)) n += 1;
+    return n;
+  };
+
+  const synergyHint = (cardId: BuffId): string | null => {
+    if (!directorMode) return null;
+    let almost: string | null = null;
+    for (const synergy of SYNERGY_CATALOG) {
+      const activeNow = synergy.requirements.every((r) => tagCountWith(r.tag) >= r.count);
+      if (activeNow) continue;
+      const unlocks = synergy.requirements.every((r) => tagCountWith(r.tag, cardId) >= r.count);
+      if (unlocks) return `UNLOCKS SYNERGY: ${synergy.name.toUpperCase()}`;
+      const missing = synergy.requirements.reduce(
+        (sum, r) => sum + Math.max(0, r.count - tagCountWith(r.tag)),
+        0
+      );
+      const contributes = synergy.requirements.some(
+        (r) => BUFF_BY_ID[cardId].tags.includes(r.tag) && tagCountWith(r.tag) < r.count
+      );
+      if (contributes && missing === 1 && !almost) almost = `1 lagi untuk ${synergy.name}`;
+    }
+    return almost;
+  };
 
   if (!buffModal.open || !buffModal.cards) {
     return null;
@@ -26,21 +65,30 @@ export const BuffModal: React.FC = () => {
           LEVEL {buffModal.levelCleared} UPGRADE
         </div>
         <div className="text-[11px] text-slate-400 mt-1 tracking-widest">
-          SELECT MODULE OR PRESS [1] [2] [3]
+          SELECT MODULE OR PRESS [1]–[{buffModal.cards.length}]
         </div>
       </div>
 
       <div className="flex flex-wrap justify-center gap-4 max-w-185">
         {buffModal.cards.map((card, idx) => {
-          const ownedCount = activeBuffs.filter((id) => id === card.id).length;
+          const ownedCount = card.kind === 'buff' ? activeBuffs.filter((id) => id === card.id).length : 0;
+          const rarity = RARITY_META[card.rarity];
+          const hint = card.kind === 'buff' ? synergyHint(card.id) : null;
+          const hintUnlocks = hint?.startsWith('UNLOCKS') ?? false;
           return (
             <button
-              key={card.id}
+              key={`${card.kind}:${card.id}`}
               type="button"
+              data-kind={card.kind}
+              data-rarity={card.rarity}
               className="group relative w-54 overflow-hidden rounded-sm bg-slate-950/92 border border-slate-500/40 text-slate-50 cursor-pointer text-left font-[inherit] transition-all duration-150 hover:-translate-y-1.5 focus-visible:outline-2 focus-visible:outline-white"
               style={{
                 '--card-accent': card.accentColor,
-                boxShadow: `0 10px 28px rgba(0, 0, 0, 0.65), inset 0 0 24px ${card.accentColor}14`,
+                borderColor: `${rarity.color}88`,
+                borderWidth: card.rarity === 'epic' ? 2 : 1,
+                boxShadow: `0 10px 28px rgba(0, 0, 0, 0.65), inset 0 0 24px ${card.accentColor}14${
+                  card.rarity === 'epic' ? `, 0 0 18px ${rarity.color}55` : ''
+                }`,
               } as React.CSSProperties}
               onMouseEnter={(e) => {
                 e.currentTarget.style.borderColor = card.accentColor;
@@ -97,6 +145,16 @@ export const BuffModal: React.FC = () => {
                   >
                     {card.category}
                   </span>
+                  <span
+                    className="px-1.5 py-0.5 font-extrabold border"
+                    style={{
+                      color: rarity.color,
+                      borderColor: `${rarity.color}88`,
+                      backgroundColor: `${rarity.color}18`,
+                    }}
+                  >
+                    {rarity.label}
+                  </span>
                   <div className="flex items-center gap-1">
                     <span
                       className={`px-1.5 py-0.5 font-bold border ${ownedCount > 0
@@ -104,7 +162,11 @@ export const BuffModal: React.FC = () => {
                         : 'border-emerald-400/50 bg-emerald-950/50 text-emerald-300'
                         }`}
                     >
-                      {ownedCount > 0 ? `LV ${ownedCount + 1}` : 'NEW'}
+                      {card.kind === 'repair'
+                        ? 'REPAIR'
+                        : ownedCount > 0
+                          ? `STACK ${ownedCount}/${card.maxStacks}`
+                          : 'NEW'}
                     </span>
                     <span className="px-1.5 py-0.5 border border-slate-400/50 bg-slate-900/90 text-slate-200 font-bold">
                       [{idx + 1}]
@@ -135,6 +197,34 @@ export const BuffModal: React.FC = () => {
                 <div className="text-[11px] leading-[1.45] text-slate-300 border-t border-slate-800/90 pt-2">
                   {card.description}
                 </div>
+
+                {/* Tags */}
+                <div className="flex flex-wrap gap-1">
+                  {card.tags.map((tag) => (
+                    <span
+                      key={tag}
+                      className="px-1 py-px text-[8px] font-bold tracking-[0.12em] text-slate-300 border border-slate-600/70 bg-slate-900/80"
+                    >
+                      {tag.toUpperCase()}
+                    </span>
+                  ))}
+                </div>
+
+                {/* Trade-off (red) */}
+                {card.kind === 'buff' && card.tradeoff && (
+                  <div className="text-[10px] font-bold tracking-wide text-red-400">{card.tradeoff}</div>
+                )}
+
+                {/* Synergy progress for this pick */}
+                {hint && (
+                  <div
+                    className={`text-[10px] font-bold tracking-wide ${
+                      hintUnlocks ? 'text-amber-300' : 'text-cyan-300'
+                    }`}
+                  >
+                    {hint}
+                  </div>
+                )}
               </div>
             </button>
           );

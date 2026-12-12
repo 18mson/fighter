@@ -10,6 +10,9 @@ export interface Projectile {
   life: number;
   ownerId: PlayerId;
   ownerTeam: number;
+  /** Extra enemies this bolt may pass through (Piercing Rounds). */
+  pierceRemaining: number;
+  piercedIds: number[];
 }
 
 export const CANNON_COOLDOWN = 0.14;
@@ -20,6 +23,8 @@ export interface ProjectileState {
   life: number;
   ownerId: PlayerId;
   ownerTeam: number;
+  pierceRemaining?: number;
+  piercedIds?: number[];
 }
 
 const MAX_PROJECTILES = 48;
@@ -36,6 +41,8 @@ export class ProjectileSystem {
         life: 0,
         ownerId: NO_ID,
         ownerTeam: 0,
+        pierceRemaining: 0,
+        piercedIds: [],
       });
     }
   }
@@ -51,7 +58,7 @@ export class ProjectileSystem {
     spreadShot: boolean,
     ownerId: PlayerId = NO_ID,
     ownerTeam = 0,
-    opts: { mechShoulders?: boolean } = {}
+    opts: { mechShoulders?: boolean; pierce?: number } = {}
   ): void {
 
     const sinYaw = Math.sin(aircraft.yaw);
@@ -106,7 +113,8 @@ export class ProjectileSystem {
           z: sinPitch * speed,
         },
         ownerId,
-        ownerTeam
+        ownerTeam,
+        opts.pierce ?? 0
       );
     }
   }
@@ -127,7 +135,7 @@ export class ProjectileSystem {
     );
   }
 
-  private spawn(position: Vector3, velocity: Vector3, ownerId: PlayerId, ownerTeam: number): void {
+  private spawn(position: Vector3, velocity: Vector3, ownerId: PlayerId, ownerTeam: number, pierce = 0): void {
     for (let i = 0; i < this.pool.length; i++) {
       const p = this.pool[i];
       if (!p.active) {
@@ -137,6 +145,8 @@ export class ProjectileSystem {
         p.life = 1.35;
         p.ownerId = ownerId;
         p.ownerTeam = ownerTeam;
+        p.pierceRemaining = pierce;
+        p.piercedIds.length = 0;
         return;
       }
     }
@@ -166,6 +176,8 @@ export class ProjectileSystem {
         life: p.life,
         ownerId: p.ownerId,
         ownerTeam: p.ownerTeam,
+        pierceRemaining: p.pierceRemaining,
+        piercedIds: [...p.piercedIds],
       }));
   }
 
@@ -179,6 +191,8 @@ export class ProjectileSystem {
       p.life = st.life;
       p.ownerId = st.ownerId;
       p.ownerTeam = st.ownerTeam;
+      p.pierceRemaining = st.pierceRemaining ?? 0;
+      p.piercedIds = st.piercedIds ? [...st.piercedIds] : [];
     });
   }
 

@@ -1,5 +1,5 @@
 import { SeededRandom } from '../core/Random';
-import { type BuffDefinition, type BuffId } from '../core/RoguelikeManager';
+import { type BuffOfferCard, type OfferCardId } from '../core/RoguelikeManager';
 import { triggerBarrelRoll } from '../entities/AircraftPhysics';
 import { EnemyManager, type EnemyTarget } from '../entities/EnemyManager';
 import { isPerfectTti, MissileSystem } from '../entities/MissileSystem';
@@ -64,6 +64,19 @@ const CANNON_OVERHEAT_RECHARGE_RATE = 0.28;
 /** HP awarded for a perfect evade, charged into the hull at a fast rate. */
 export const PERFECT_HEAL_AMOUNT = 50;
 export const PERFECT_HEAL_RATE = 250; // HP per second, so the bonus lands in ~0.2s
+/** Player missile base damage before damage-multiplier buffs. */
+export const PLAYER_MISSILE_DAMAGE = 100;
+/** Flare Mine zone: lifetime, radius and damage per second. */
+export const FLARE_MINE_DURATION = 4;
+export const FLARE_MINE_RADIUS = 200;
+export const FLARE_MINE_DPS = 30;
+/** Chain Missile: secondary explosion radius around the killed enemy. */
+export const CHAIN_MISSILE_RADIUS = 300;
+/** Perfect Dodger buff window after a perfect evade. */
+export const PERFECT_DODGER_DURATION = 4;
+export const PERFECT_DODGER_DAMAGE_MULT = 1.25;
+/** Second Wind survival hull fraction. */
+export const SECOND_WIND_HULL_RATIO = 0.3;
 
 /**
  * The authoritative game simulation. No canvas, no audio, no HUD, no Math.random.
@@ -101,6 +114,8 @@ export class Simulation {
   private nextPlayerId = 1;
   private matchStarted = false;
   enemiesCanFire = true;
+  /** Flare Mine zones left by EMP (director buff; expires by time, not snapshotted). */
+  private empZones: { ownerId: PlayerId; position: Vector3; until: number }[] = [];
 
   constructor(opts: SimulationOptions) {
     this.seed = opts.seed >>> 0;
@@ -136,6 +151,8 @@ export class Simulation {
     const pvpRules = this.mode.pvpRules ?? GAME_MODES.pvp.pvpRules!;
     const resolvedTeam = team ?? (this.mode.kind === 'pvp' ? (pvpRules.teams ? ((playerId - 1) % 2) + 1 : playerId) : 0);
     const player = new PlayerSim(playerId, name, resolvedTeam, character);
+    // Synergies are a director-only system; legacy coop/pvp never recomputes them.
+    player.progression.synergiesEnabled = this.levelDirector !== null;
     player.state.health = player.maxHealth;
     this.players.set(playerId, player);
     if (this.mode.kind === 'pvp') {
@@ -371,8 +388,13 @@ export class Simulation {
           });
         }
         if (dirRes.openBuffPick && firstPlayer) {
-          const cards = firstPlayer.progression.drawThreeBuffs(
-            this.seed + firstPlayer.score + this.levelDirector.level * 31
+          const bonus = firstPlayer.progression.extraOfferPending;
+          firstPlayer.progression.extraOfferPending = false;
+          const cards = firstPlayer.progression.drawOfferCards(
+            this.seed,
+            this.levelDirector.level,
+            firstPlayer.progression.pickCount,
+            bonus ? 4 : 3
           );
           firstPlayer.pendingBuffs = cards;
           this.events.push({
@@ -507,8 +529,16 @@ export class Simulation {
           this.events.push({ type: 'spark', position: { ...pos }, count: 6 });
           return;
         }
-        if (this.enemies.damageEnemy(enemyId, 100, 'missile')) {
+        const owner = this.players.get(ownerId);
+        let damage = PLAYER_MISSILE_DAMAGE * (owner ? this.playerDamageMult(owner, 'missile') : 1);
+        if (owner && owner.nextMissileCritCount > 0) {
+          owner.nextMissileCritCount -= 1;
+          damage *= 2;
+          this.events.push({ type: 'spark', position: { ...pos }, count: 14 });
+        }
+        if (this.enemies.damageEnemy(enemyId, damage, 'missile')) {
           this.onEnemyKilled(pos, enemyId, ownerId);
+          if (owner?.progression.modifiers.chainMissile) this.chainMissileExplosion(pos, enemyId, ownerId, damage);
         } else {
           if (hitEnemy?.isBoss) this.boss.onDamaged(hitEnemy.health ?? 0);
           this.events.push({ type: 'spark', position: { ...pos }, count: 10 });
@@ -520,6 +550,8 @@ export class Simulation {
         this.damagePlayer(target, this.mode.missileDamage, ownerId, pos, 'missile');
       },
     });
+
+    this.stepEmpZones(dt);
 
     this.wrecks.update(dt, (x, y) => this.terrain.getGroundHeightAt(x, y), this.events);
 
@@ -579,6 +611,7 @@ export class Simulation {
     c.emp = Math.max(0, c.emp - dt);
     c.repair = Math.max(0, c.repair - dt);
     c.evade = Math.max(0, c.evade - dt);
+    p.perfectDodgerTimer = Math.max(0, p.perfectDodgerTimer - dt);
 
     const mods = p.progression.modifiers;
 
@@ -627,13 +660,14 @@ export class Simulation {
       }
     } else if (intent.fireCannon && w.cannonCooldown <= 0 && w.cannonEnergy > 0) {
       w.cannonCooldown = CANNON_COOLDOWN * mods.cannonCooldownMul;
-      w.cannonEnergy = Math.max(0, w.cannonEnergy - CANNON_ENERGY_COST);
+      w.cannonEnergy = Math.max(0, w.cannonEnergy - CANNON_ENERGY_COST * mods.cannonEnergyCostMul);
       if (w.cannonEnergy <= 0.001) {
         w.cannonEnergy = 0;
         w.cannonOverheated = true;
       }
       this.projectiles.fire(state, mods.spreadShot, p.id, p.team, {
         mechShoulders: p.character === 'mech-trooper',
+        pierce: mods.piercingRounds,
       });
       this.events.push({ type: 'cannonFired', ownerId: p.id });
     } else if (!intent.fireCannon) {
@@ -645,6 +679,13 @@ export class Simulation {
       c.emp = mods.empCooldown;
       this.missiles.clearAllIncomingEnemyMissiles(p.id);
       this.events.push({ type: 'emp', playerId: p.id, position: { ...state.position } });
+      if (mods.empFlareMine) {
+        this.empZones.push({
+          ownerId: p.id,
+          position: { ...state.position },
+          until: this.time + FLARE_MINE_DURATION,
+        });
+      }
     }
 
     // Active tactical skill: Repair Drone
@@ -668,7 +709,7 @@ export class Simulation {
 
     // Sideways 360 barrel roll evasion
     if (intent.evade && c.evade <= 0 && triggerBarrelRoll(state, intent.yaw)) {
-      c.evade = 1.6 * mods.evadeCooldownMul;
+      c.evade = 1.6 * mods.evadeCooldownMul * mods.synergyEvadeCooldownMul;
       const outcome = this.missiles.triggerEvasionDetailed(
         state.position,
         state.velocity,
@@ -685,6 +726,7 @@ export class Simulation {
             : 'none';
       this.events.push({ type: 'evade', playerId: p.id, result, count: outcome.count });
       if (result === 'perfect') {
+        if (mods.perfectDodger) p.perfectDodgerTimer = PERFECT_DODGER_DURATION;
         const room = Math.max(0, p.maxHealth - state.health - p.perfectHealPending);
         const amount = Math.min(PERFECT_HEAL_AMOUNT, room);
         if (amount > 0) {
@@ -736,6 +778,11 @@ export class Simulation {
         if (drone.interceptTimer <= 0) {
           const pos = this.missiles.interceptNearestIncoming(player.id, drone.position, WINGMAN_INTERCEPT_RANGE);
           if (pos) this.events.push({ type: 'wingmanShot', from: { ...drone.position }, to: pos });
+          // Drone EMP Link synergy: the drone's pass also detonates every other incoming missile.
+          if (pos && player.progression.modifiers.droneEmpSynergy) {
+            this.missiles.clearAllIncomingEnemyMissiles(player.id);
+            this.events.push({ type: 'emp', playerId: player.id, position: { ...drone.position } });
+          }
           drone.interceptTimer = WINGMAN_INTERCEPT_COOLDOWN;
         }
 
@@ -752,7 +799,11 @@ export class Simulation {
           drone.shotTimer = WINGMAN_SHOT_COOLDOWN;
           continue;
         }
-        const destroyed = this.enemies.damageEnemy(enemy.id, WINGMAN_DAMAGE, 'cannon');
+        const destroyed = this.enemies.damageEnemy(
+          enemy.id,
+          WINGMAN_DAMAGE * this.playerDamageMult(player, 'cannon'),
+          'cannon'
+        );
         this.events.push({ type: 'wingmanShot', from: { ...drone.position }, to: { ...enemy.position } });
         if (destroyed) this.onEnemyKilled({ ...enemy.position }, enemy.id, player.id);
         drone.shotTimer = WINGMAN_SHOT_COOLDOWN;
@@ -770,6 +821,10 @@ export class Simulation {
     const mods = p.progression.modifiers;
     if (w.missileCooldown > 0) {
       p.resetLock();
+      return;
+    }
+    if (mods.lockSlots >= 3) {
+      this.stepSalvoLockOn(p, intent, dt);
       return;
     }
 
@@ -791,6 +846,7 @@ export class Simulation {
           p.state.speed,
           { ownerId: p.id, ownerTeam: p.team, targetKind: candidate.kind }
         );
+        if (mods.missileCritSynergy) p.nextMissileCritCount += 1;
         this.events.push({
           type: 'missileLaunched',
           ownerId: p.id,
@@ -798,7 +854,7 @@ export class Simulation {
           position: { ...p.state.position },
         });
         p.resetLock();
-        w.missileCooldown = 2.8;
+        w.missileCooldown = 2.8 * mods.missileCooldownMul;
       }
     } else if (candidate) {
       w.lockTargetId = candidate.id;
@@ -807,6 +863,74 @@ export class Simulation {
     } else {
       p.resetLock();
     }
+  }
+
+  /** Salvo Lock (jet, director): three sticky marking slots filling in parallel; one volley launches all ready missiles. */
+  private stepSalvoLockOn(p: PlayerSim, intent: InputIntent, dt: number): void {
+    const w = p.weapons;
+    const mods = p.progression.modifiers;
+    const lockDuration = 1.0 * mods.lockTimeMul;
+    const candidates = findLockCandidates(p.state.position, p.state.yaw, p.state.pitch, this.collectLockTargets(p));
+    interface Slot {
+      id: EntityId;
+      kind: LockTargetKind;
+      timer: number;
+    }
+    const slots: Slot[] = [
+      { id: w.lockTargetId, kind: w.lockTargetKind, timer: w.lockTimer },
+      { id: w.lock2TargetId, kind: w.lock2TargetKind, timer: w.lock2Timer ?? 0 },
+      { id: w.lock3TargetId ?? -1, kind: w.lock3TargetKind, timer: w.lock3Timer ?? 0 },
+    ];
+    const used = new Set<string>();
+    for (const slot of slots) {
+      if (slot.id < 0) continue;
+      if (candidates.some((c) => c.id === slot.id && c.kind === slot.kind)) {
+        slot.timer = Math.min(lockDuration, slot.timer + dt);
+        used.add(`${slot.kind}:${slot.id}`);
+      } else {
+        slot.id = -1;
+        slot.timer = 0;
+      }
+    }
+    for (const slot of slots) {
+      if (slot.id >= 0) continue;
+      const c = candidates.find((cand) => !used.has(`${cand.kind}:${cand.id}`));
+      if (c) {
+        slot.id = c.id;
+        slot.kind = c.kind;
+        slot.timer = Math.min(lockDuration, dt);
+        used.add(`${c.kind}:${c.id}`);
+      }
+    }
+    w.lockTargetId = slots[0].id;
+    w.lockTargetKind = slots[0].kind;
+    w.lockTimer = slots[0].timer;
+    w.lock2TargetId = slots[1].id;
+    w.lock2TargetKind = slots[1].kind;
+    w.lock2Timer = slots[1].timer;
+    w.lock3TargetId = slots[2].id;
+    w.lock3TargetKind = slots[2].kind;
+    w.lock3Timer = slots[2].timer;
+
+    if (!intent.fireMissile) return;
+    const ready = slots.filter((s) => s.id >= 0 && s.timer >= lockDuration);
+    if (ready.length === 0) return;
+    for (const slot of ready) {
+      this.missiles.launchPlayerMissile(p.state.position, p.state.yaw, p.state.pitch, slot.id, p.state.speed, {
+        ownerId: p.id,
+        ownerTeam: p.team,
+        targetKind: slot.kind,
+      });
+      if (mods.missileCritSynergy) p.nextMissileCritCount += 1;
+      this.events.push({
+        type: 'missileLaunched',
+        ownerId: p.id,
+        enemy: false,
+        position: { ...p.state.position },
+      });
+    }
+    p.resetLock();
+    w.missileCooldown = 2.8 * mods.missileCooldownMul;
   }
 
   /** Mech dual marking: two sticky slots filling in parallel from cone candidates. */
@@ -986,6 +1110,7 @@ export class Simulation {
           p.state.speed,
           { ownerId: p.id, ownerTeam: p.team, targetKind: arm.targetKind, fromHand: true }
         );
+        if (p.progression.modifiers.missileCritSynergy) p.nextMissileCritCount += 1;
         this.events.push({ type: 'missileLaunched', ownerId: p.id, enemy: false, position: { ...handWorld } });
         arm.cooldown = MECH_HAND_COOLDOWN;
         cancelAim(side);
@@ -1024,12 +1149,21 @@ export class Simulation {
         const dy = b.position.y - e.position.y;
         const dz = b.position.z - e.position.z;
         if (dx * dx + dy * dy + dz * dz <= hitRadiusSq) {
-          b.active = false;
+          if (b.piercedIds.includes(e.id)) continue;
+          b.piercedIds.push(e.id);
           if (e.isBoss && this.isBossShielded()) {
+            b.active = false;
             this.events.push({ type: 'spark', position: { ...b.position }, count: 4 });
             continue;
           }
-          const destroyed = this.enemies.damageEnemy(e.id, ENEMY_CANNON_DAMAGE, 'cannon');
+          if (b.pierceRemaining > 0) b.pierceRemaining -= 1;
+          else b.active = false;
+          const owner = this.players.get(b.ownerId);
+          const destroyed = this.enemies.damageEnemy(
+            e.id,
+            ENEMY_CANNON_DAMAGE * (owner ? this.playerDamageMult(owner, 'cannon') : 1),
+            'cannon'
+          );
           if (destroyed) {
             this.onEnemyKilled({ ...e.position }, e.id, b.ownerId);
             break;
@@ -1038,6 +1172,58 @@ export class Simulation {
             this.events.push({ type: 'spark', position: { ...b.position }, count: 6 });
           }
         }
+      }
+    }
+  }
+
+  /** Damage multiplier a player's weapons currently deal (buffs + synergy + Perfect Dodger window). */
+  private playerDamageMult(p: PlayerSim, kind: 'cannon' | 'missile'): number {
+    const m = p.progression.modifiers;
+    let mult = (kind === 'cannon' ? m.cannonDamageMult : m.missileDamageMult) * m.synergyDamageMult;
+    if (m.perfectDodger && p.perfectDodgerTimer > 0) mult *= PERFECT_DODGER_DAMAGE_MULT;
+    return mult;
+  }
+
+  /** Chain Missile: the killing missile's explosion also hurts the nearest other enemy. */
+  private chainMissileExplosion(pos: Vector3, killedId: EntityId, ownerId: PlayerId, damage: number): void {
+    const owner = this.players.get(ownerId);
+    if (!owner) return;
+    let nearest: { id: EntityId; position: Vector3 } | null = null;
+    let bestSq = CHAIN_MISSILE_RADIUS * CHAIN_MISSILE_RADIUS;
+    for (const e of this.enemies.getEnemies()) {
+      if (!e.alive || e.id === killedId) continue;
+      const dx = e.position.x - pos.x;
+      const dy = e.position.y - pos.y;
+      const dz = e.position.z - pos.z;
+      const dSq = dx * dx + dy * dy + dz * dz;
+      if (dSq <= bestSq) {
+        bestSq = dSq;
+        nearest = e;
+      }
+    }
+    if (!nearest) return;
+    this.events.push({ type: 'explosion', position: { ...nearest.position }, size: 22 });
+    const destroyed = this.enemies.damageEnemy(
+      nearest.id,
+      damage * owner.progression.modifiers.chainDamageRatio,
+      'missile'
+    );
+    if (destroyed) this.onEnemyKilled({ ...nearest.position }, nearest.id, ownerId);
+  }
+
+  /** Flare Mine zones tick damage onto nearby enemies until they expire. */
+  private stepEmpZones(dt: number): void {
+    if (this.empZones.length === 0) return;
+    this.empZones = this.empZones.filter((z) => z.until > this.time);
+    for (const zone of this.empZones) {
+      for (const e of this.enemies.getEnemies()) {
+        if (!e.alive) continue;
+        const dx = e.position.x - zone.position.x;
+        const dy = e.position.y - zone.position.y;
+        const dz = e.position.z - zone.position.z;
+        if (dx * dx + dy * dy + dz * dz > FLARE_MINE_RADIUS * FLARE_MINE_RADIUS) continue;
+        const destroyed = this.enemies.damageEnemy(e.id, FLARE_MINE_DPS * dt, 'cannon');
+        if (destroyed) this.onEnemyKilled({ ...e.position }, e.id, zone.ownerId);
       }
     }
   }
@@ -1135,8 +1321,18 @@ export class Simulation {
     const killer = this.players.get(killerId);
     if (!killer) return;
     killer.score += 1;
+    // Vampiric Kills: a small heal per kill (main controlled heal source after Fase 3).
+    if (killer.phase === 'alive' && killer.progression.modifiers.healOnKill > 0) {
+      const heal = Math.min(killer.progression.modifiers.healOnKill, killer.maxHealth - killer.state.health);
+      if (heal > 0) {
+        killer.state.health += heal;
+        this.events.push({ type: 'killHeal', playerId: killer.id, amount: heal, position: { ...pos } });
+      }
+    }
     if (this.levelDirector) {
       if (e?.isBoss) {
+        // Scrap Magnet: boss kill banks +1 card on the next buff offer.
+        if (killer.progression.modifiers.scrapMagnet) killer.progression.extraOfferPending = true;
         this.boss.clear();
         this.coopGameOver = false;
     this.enemies.clearAllEnemies();
@@ -1195,6 +1391,23 @@ export class Simulation {
 
   private crashPlayer(p: PlayerSim, attackerId: PlayerId): void {
     const state = p.state;
+    // Second Wind (director single only): once per run, survive at 30% hull instead of dying.
+    if (
+      this.levelDirector &&
+      !this.mode.noGameOver &&
+      p.progression.modifiers.secondWind &&
+      !p.progression.secondWindUsed
+    ) {
+      p.progression.secondWindUsed = true;
+      state.health = Math.round(p.maxHealth * SECOND_WIND_HULL_RATIO);
+      p.invulnerabilityTimer = 3;
+      p.regen.reset();
+      p.resetLock();
+      this.missiles.clearAllIncomingEnemyMissiles(p.id);
+      this.events.push({ type: 'secondWind', playerId: p.id, position: { ...state.position } });
+      this.events.push({ type: 'spark', position: { ...state.position }, count: 18 });
+      return;
+    }
     state.health = 0;
     if (this.mode.kind === 'pvp') {
       p.deaths += 1;
@@ -1434,7 +1647,7 @@ export class Simulation {
   /** Debug helper: clears current combat and opens the buff pick offer for the current level. */
   debugSkipLevel(playerId: PlayerId): {
     level: number;
-    cards: [BuffDefinition, BuffDefinition, BuffDefinition];
+    cards: BuffOfferCard[];
   } | null {
     const p = this.players.get(playerId);
     if (!p || !this.levelDirector) return null;
@@ -1444,8 +1657,11 @@ export class Simulation {
     this.boss.clear();
     this.levelDirector.phase = 'buff_pick';
     this.levelDirector.phaseTimer = 0;
-    const cards = p.progression.drawThreeBuffs(
-      this.seed + p.score + this.levelDirector.level * 31
+    const cards = p.progression.drawOfferCards(
+      this.seed,
+      this.levelDirector.level,
+      p.progression.pickCount,
+      3
     );
     p.pendingBuffs = cards;
     return { level: this.levelDirector.level, cards };
@@ -1466,14 +1682,24 @@ export class Simulation {
 
   // ───────────────────────────── progression ─────────────────────────────
 
-  /** Applies the buff the player picked from their pending cards. */
-  chooseBuff(playerId: PlayerId, buffId: BuffId): boolean {
+  /** Applies the card the player picked from their pending offer (buff or repair card). */
+  chooseBuff(playerId: PlayerId, cardId: OfferCardId): boolean {
     const p = this.players.get(playerId);
-    if (!p || !p.pendingBuffs || !p.pendingBuffs.some((b) => b.id === buffId)) return false;
-    const heal = p.progression.applyBuff(buffId);
+    if (!p || !p.pendingBuffs) return false;
+    const card = p.pendingBuffs.find((b) => b.id === cardId);
+    if (!card) return false;
+    let heal = 0;
+    if (card.kind === 'repair') {
+      heal = Math.round(p.maxHealth * card.repairRatio);
+      p.progression.recordRepairPick();
+    } else {
+      heal = p.progression.applyBuff(card.id);
+    }
     if (heal > 0) {
       p.state.health = Math.min(p.maxHealth, p.state.health + heal);
     }
+    // A pick can shrink the hull (Glass Cannon); never sit above the new max.
+    if (p.state.health > p.maxHealth) p.state.health = p.maxHealth;
     p.progression.advanceLevel();
     p.pendingBuffs = null;
     if (this.levelDirector) {

@@ -4,7 +4,7 @@ import { CameraController } from '../camera/CameraController';
 import { RescueCamera } from '../camera/RescueCamera';
 import { BossCinematicCamera } from '../camera/BossCinematicCamera';
 import type { InputManager } from '../core/InputManager';
-import type { BuffId } from '../core/RoguelikeManager';
+import type { BuffOfferCard } from '../core/RoguelikeManager';
 import { type QualityPreset } from '../core/GameConfig';
 import type { LoopStats } from '../core/GameLoop';
 import type { NetworkQuality } from '../core/MatchDriver';
@@ -54,8 +54,8 @@ export interface PresenterDeps {
   settings: GameSettings;
   initialQuality: QualityPreset;
   getLoopStats: () => LoopStats;
-  /** Relays the player's buff pick to whoever owns the simulation (local sim or the host). */
-  onChooseBuff: (id: BuffId) => void;
+  /** Relays the player's offer-card pick to whoever owns the simulation (local sim or the host). */
+  onChooseOfferCard: (card: BuffOfferCard) => void;
   /** Master switch for the perfect-evade slow-mo pulse (setting). Default true. */
   slowMoEnabled?: boolean;
   /** ESC pause is offline-only: online the host owns the tick rate. */
@@ -689,6 +689,16 @@ export class Presenter {
         this.sound.playPerfectHeal();
         this.particles.emitSpark(ev.position, 14);
         break;
+      case 'killHeal':
+        if (!mine(ev.playerId)) break;
+        this.particles.emitSpark(ev.position, 8);
+        break;
+      case 'secondWind':
+        if (!mine(ev.playerId)) break;
+        this.showTransientBanner('SECOND WIND!', 1.8);
+        this.particles.emitShockwaveRing(ev.position, 26);
+        this.sound.playWarningBeep(false);
+        break;
       case 'reactiveArmor':
         this.particles.emitArmorFlash(ev.position);
         this.particles.emitShockwaveRing(ev.position, 14);
@@ -814,13 +824,9 @@ export class Presenter {
         break;
       case 'buffOffer':
         if (mine(ev.playerId)) {
-          useGameStore.getState().openBuffModal(
-            ev.level,
-            [ev.cards[0], ev.cards[1], ev.cards[2]],
-            (chosenId) => {
-              this.deps.onChooseBuff(chosenId);
-            }
-          );
+          useGameStore.getState().openBuffModal(ev.level, ev.cards, (chosenCard) => {
+            this.deps.onChooseOfferCard(chosenCard);
+          });
         }
         break;
       case 'gameOver':
@@ -949,6 +955,7 @@ export class Presenter {
         bestScore: this.settings.bestScore,
         deaths: local.deaths,
         trainingMode: Boolean(this.sim.mode.noGameOver),
+        directorMode: this.sim.levelDirector !== null,
         ejectionPhase,
         ejectionRemainingSec: local.ejection.getRemainingSeconds(),
         ejectionCharacter: local.ejection.getCharacter(),

@@ -41,6 +41,8 @@ export interface HudState {
   bestScore: number;
   deaths?: number;
   trainingMode?: boolean;
+  /** True in structured single-player runs (rarity/synergy UI applies). */
+  directorMode?: boolean;
   ejectionPhase: EjectionPhase;
   ejectionRemainingSec?: number;
   /** Hull flying the ejection (jet pilot vs replacement mech); selects banner text. */
