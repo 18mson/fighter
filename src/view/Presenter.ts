@@ -5,6 +5,7 @@ import { RescueCamera } from '../camera/RescueCamera';
 import { BossCinematicCamera } from '../camera/BossCinematicCamera';
 import type { InputManager } from '../core/InputManager';
 import type { BuffOfferCard } from '../core/RoguelikeManager';
+import { recordRun } from '../core/runStats';
 import { type QualityPreset } from '../core/GameConfig';
 import type { LoopStats } from '../core/GameLoop';
 import type { NetworkQuality } from '../core/MatchDriver';
@@ -57,6 +58,8 @@ export interface PresenterDeps {
   getLoopStats: () => LoopStats;
   /** Relays the player's offer-card pick to whoever owns the simulation (local sim or the host). */
   onChooseOfferCard: (card: BuffOfferCard) => void;
+  /** Offline director single: rerolling the seed starts a fresh run (handled by Game/App). */
+  onRerollSeed?: () => void;
   /** Master switch for the perfect-evade slow-mo pulse (setting). Default true. */
   slowMoEnabled?: boolean;
   /** ESC pause is offline-only: online the host owns the tick rate. */
@@ -297,10 +300,15 @@ export class Presenter {
       saveSettings(this.settings);
     }
     if (pressed('qualityToggle')) this.cycleQuality();
-    // Re-rolling the island is only allowed offline; online the host owns the seed.
-    if (pressed('rerollSeed') && this.sim.mode.kind === 'single') {
-      const nextSeed = Math.floor(Math.random() * 900000) + 100000;
-      this.world.regenerate(nextSeed, this.local.state.position);
+    // Single-player reroll starts a fresh run with a new seed (offline director).
+    // Without an app-level handler (e.g. loopback demo), keep the legacy island-only reroll.
+    if (pressed('rerollSeed') && this.sim.mode.kind === 'single' && !this.sim.mode.noGameOver) {
+      if (this.deps.onRerollSeed) {
+        this.deps.onRerollSeed();
+      } else {
+        const nextSeed = Math.floor(Math.random() * 900000) + 100000;
+        this.world.regenerate(nextSeed, this.local.state.position);
+      }
     }
   }
 
@@ -864,10 +872,12 @@ export class Presenter {
         }
         break;
       case 'gameOver':
-        useGameStore.getState().openGameOver(ev.level, ev.kills, ev.elapsedSec, false, ev.deaths);
+        if (ev.summary) recordRun(ev.summary);
+        useGameStore.getState().openGameOver(ev.level, ev.kills, ev.elapsedSec, false, ev.deaths, ev.summary);
         break;
       case 'runComplete':
-        useGameStore.getState().openGameOver(ev.level, ev.kills, ev.elapsedSec, true, ev.deaths);
+        if (ev.summary) recordRun(ev.summary);
+        useGameStore.getState().openGameOver(ev.level, ev.kills, ev.elapsedSec, true, ev.deaths, ev.summary);
         break;
     }
   }
@@ -983,7 +993,7 @@ export class Presenter {
         cameraMode,
         cockpitHudVisible,
         quality: this.renderer.quality,
-        seed: this.world.seed,
+        seed: this.sim.levelDirector ? this.sim.seed : this.world.seed,
         mouseSteer: this.deps.input.isMouseSteerEnabled(),
         weather: this.world.weather,
         muted: this.sound.isMuted(),
@@ -992,6 +1002,7 @@ export class Presenter {
         deaths: local.deaths,
         trainingMode: Boolean(this.sim.mode.noGameOver),
         directorMode: this.sim.levelDirector !== null,
+        runSeed: this.sim.levelDirector ? this.sim.seed : undefined,
         ejectionPhase,
         ejectionRemainingSec: local.ejection.getRemainingSeconds(),
         ejectionCharacter: local.ejection.getCharacter(),
@@ -1071,7 +1082,7 @@ export class Presenter {
           visibleObjects: this.pipeline.getVisibleObjectsCount(),
           activeChunks: this.world.getActiveChunkCount(),
           enemiesAlive: this.sim.enemies.getAliveCount(),
-          seed: this.world.seed,
+          seed: this.sim.levelDirector ? this.sim.seed : this.world.seed,
           showGrid: this.showGrid,
           showSliceDebug: this.showSliceDebug,
           net: this.deps.getNetStatus?.() ?? undefined,

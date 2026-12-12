@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import type { BuffOfferCard } from '../core/RoguelikeManager';
+import type { RunSummary } from '../sim/RunSummary';
 import type { DebugSnapshot } from '../ui/DebugPanel';
 import type { HudState } from '../ui/HUD';
 import type { MobileControlsState } from '../ui/MobileControls';
@@ -20,6 +21,8 @@ export interface GameOverState {
   deaths?: number;
   /** True when this victory newly unlocked the Mech Trooper (Hardcore only). */
   characterUnlocked?: boolean;
+  /** Director-mode run recap (absent for coop/pvp endings). */
+  summary?: RunSummary;
 }
 
 const INITIAL_GAME_OVER: GameOverState = {
@@ -67,7 +70,14 @@ interface GameStoreState {
   ) => void;
   pickBuffIndex: (idx: number) => boolean;
   closeBuffModal: () => void;
-  openGameOver: (level: number, kills: number, elapsedSec: number, victory?: boolean, deaths?: number) => void;
+  openGameOver: (
+    level: number,
+    kills: number,
+    elapsedSec: number,
+    victory?: boolean,
+    deaths?: number,
+    summary?: RunSummary
+  ) => void;
   closeGameOver: () => void;
   setMobileEnabled: (enabled: boolean) => void;
   setMobileState: (mobileState: MobileControlsState) => void;
@@ -119,8 +129,8 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
 
   closeBuffModal: () => set({ buffModal: INITIAL_BUFF_MODAL }),
 
-  openGameOver: (level, kills, elapsedSec, victory = false, deaths = 0) =>
-    set({ gameOver: { open: true, level, kills, elapsedSec, victory, deaths } }),
+  openGameOver: (level, kills, elapsedSec, victory = false, deaths = 0, summary) =>
+    set({ gameOver: { open: true, level, kills, elapsedSec, victory, deaths, summary } }),
 
   closeGameOver: () => set({ gameOver: INITIAL_GAME_OVER }),
 

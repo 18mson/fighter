@@ -26,6 +26,7 @@ import { usePracticeStore } from './store/practiceStore';
 import { MENU_CSS } from './ui/menu/menuStyle';
 import { loadSettings, saveSettings } from './ui/SettingsPanel';
 import type { AllBindings } from './core/KeyBindings';
+import { dailySeedForDate } from './core/runSeed';
 
 export const App: React.FC = () => {
   const screen = useAppStore((s) => s.screen);
@@ -87,15 +88,18 @@ export const App: React.FC = () => {
     }
   }, [setLobby]);
 
-  const startOffline = useCallback((): void => {
+  const startOffline = useCallback((seedOverride?: unknown): void => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     usePracticeStore.getState().stopPractice();
     gameRef.current?.destroy();
+    const runSeed = typeof seedOverride === 'number' ? seedOverride >>> 0 : undefined;
     // [ HARDCORE ]: the only run that can unlock the Mech Trooper (finish = Iron Man down).
     const game = new Game(canvas, undefined, undefined, undefined, {
+      seed: runSeed,
       character: useCharacterStore.getState().character,
       hardcoreUnlock: true,
+      onRerollSeed: (newSeed) => startOffline(newSeed),
     });
     gameRef.current = game;
     setActiveInput(game.getInput());
@@ -263,6 +267,8 @@ export const App: React.FC = () => {
   const menuHandlers = useMemo<OnlineMenuHandlers>(
     () => ({
       offline: startOffline,
+      offlineWithSeed: (seed: number) => startOffline(seed),
+      daily: () => startOffline(dailySeedForDate()),
       training: startTraining,
       practice: startPractice,
       host: (kind, name, pvpRules) => startHost(kind, name, pvpRules),
@@ -291,6 +297,7 @@ export const App: React.FC = () => {
         <BuffModal />
         <GameOverModal
           onRetry={() => (gameRef.current ? gameRef.current.retryRun() : startOffline())}
+          onRetryWithSeed={(seed) => startOffline(seed ?? undefined)}
           onMenu={returnToMenu}
         />
         <PracticeOverlay onExitMenu={returnToMenu} onStartFreeFlight={startOffline} />

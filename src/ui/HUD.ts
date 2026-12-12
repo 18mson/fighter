@@ -43,6 +43,8 @@ export interface HudState {
   trainingMode?: boolean;
   /** True in structured single-player runs (rarity/synergy UI applies). */
   directorMode?: boolean;
+  /** Canonical run seed (director runs only). */
+  runSeed?: number;
   ejectionPhase: EjectionPhase;
   ejectionRemainingSec?: number;
   /** Hull flying the ejection (jet pilot vs replacement mech); selects banner text. */

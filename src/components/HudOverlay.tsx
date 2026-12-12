@@ -109,6 +109,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
     transientBanner,
     paused,
     directorMode,
+    runSeed,
     allowPause,
     cinematicActive,
     evadeReady,
@@ -528,6 +529,11 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
           <div className="text-xs font-bold tracking-[0.14em] text-white mt-0.5">
             MISSION: {mission.label}
           </div>
+          {directorMode && runSeed !== undefined && (
+            <div className="text-[10px] font-bold tracking-[0.18em] text-cyan-300/90 mt-0.5">
+              SEED {runSeed}
+            </div>
+          )}
           {(mission.modifiers?.length ?? 0) > 0 && (
             <div className="mt-1.5 flex flex-col gap-0.5">
               {mission.modifiers!.map((m) => (
@@ -697,6 +703,27 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
           <div className="px-6 py-4 bg-slate-900/95 border-2 border-cyan-300 text-center">
             <div className="font-bold tracking-[0.3em] text-cyan-200 text-lg">PAUSED</div>
             <div className="text-[11px] tracking-widest text-slate-300 mt-1">PRESS ESC TO RESUME</div>
+            {directorMode && runSeed !== undefined && (
+              <div className="mt-2 flex items-center justify-center gap-2 text-[11px] tracking-widest text-cyan-200">
+                <span>
+                  RUN SEED <span className="font-bold text-white">{runSeed}</span>
+                </span>
+                <button
+                  type="button"
+                  className="hud-btn pointer-events-auto"
+                  aria-label="Copy run seed"
+                  onClick={() => {
+                    try {
+                      void navigator.clipboard?.writeText(String(runSeed));
+                    } catch {
+                      /* clipboard unavailable */
+                    }
+                  }}
+                >
+                  COPY
+                </button>
+              </div>
+            )}
             {buffCounts.size > 0 && (
               <div className="mt-3 max-w-xs text-left" aria-label="Current build">
                 <div className="text-[9px] font-bold tracking-[0.22em] text-slate-400">BUILD</div>

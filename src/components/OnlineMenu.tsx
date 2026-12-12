@@ -8,9 +8,12 @@ import { ControlsPanel } from './ControlsPanel';
 import { useCharacterStore } from '../store/characterStore';
 import { loadSettings, saveSettings } from '../ui/SettingsPanel';
 import type { AllBindings } from '../core/KeyBindings';
+import { dailySeedForDate, parseRunSeedInput } from '../core/runSeed';
 
 export interface OnlineMenuHandlers {
   offline(): void;
+  offlineWithSeed?(seed: number): void;
+  daily?(): void;
   training(): void;
   practice(): void;
   host(kind: 'coop' | 'pvp', name: string, pvpRules?: PvpRules): void;
@@ -184,6 +187,8 @@ export const OnlineMenu: React.FC<OnlineMenuProps> = ({
   const [timeIdx, setTimeIdx] = useState(1);
   const [code, setCode] = useState('');
   const [codeBad, setCodeBad] = useState(false);
+  const [seedText, setSeedText] = useState('');
+  const [seedBad, setSeedBad] = useState(false);
   const [downKey, setDownKey] = useState<string | null>(null);
 
   const [rooms, setRooms] = useState<RoomInfo[]>([]);
@@ -271,6 +276,28 @@ export const OnlineMenu: React.FC<OnlineMenuProps> = ({
     });
     blip(k === '⌫' || k === 'CLR' ? 400 : 700 + (Number(k) || 0) * 25, 0.04);
   }, []);
+
+  const submitSeedRun = useCallback((): void => {
+    const seed = parseRunSeedInput(seedText);
+    if (seed === null) {
+      setSeedBad(true);
+      return;
+    }
+    setSeedBad(false);
+    blip();
+    leave(() => (handlers.offlineWithSeed ? handlers.offlineWithSeed(seed) : handlers.offline()));
+  }, [handlers, leave, seedText]);
+
+  const submitDailyRun = useCallback((): void => {
+    blip(620);
+    leave(() =>
+      handlers.daily
+        ? handlers.daily()
+        : handlers.offlineWithSeed
+          ? handlers.offlineWithSeed(dailySeedForDate())
+          : handlers.offline()
+    );
+  }, [handlers, leave]);
 
   const submitJoin = useCallback((): void => {
     if (code.length < 4) {
@@ -669,6 +696,43 @@ export const OnlineMenu: React.FC<OnlineMenuProps> = ({
             >
               <span>[ HARDCORE ]</span>
             </button>
+            <div className="flex flex-col gap-1">
+              <div className="flex gap-1">
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={10}
+                  placeholder="RUN SEED"
+                  aria-label="Run seed"
+                  value={seedText}
+                  onChange={(e) => {
+                    setSeedBad(false);
+                    setSeedText(e.target.value.replace(/[^0-9]/g, ''));
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') submitSeedRun();
+                  }}
+                  className={`flex-1 min-w-0 min-h-9 px-2.5 rounded-sm border bg-[#04181c]/95 font-[inherit] text-sm tracking-widest text-[#c2fff6] outline-none ${
+                    seedBad ? 'border-[#ff8e7e]' : 'border-cyan-300/60'
+                  }`}
+                />
+                <button
+                  type="button"
+                  onClick={submitSeedRun}
+                  className="min-h-9 px-3 rounded-sm border border-cyan-300/70 bg-cyan-400/14 hover:bg-cyan-300/30 text-sm tracking-wider text-[#d1fae5] cursor-pointer active:translate-y-0.5"
+                >
+                  GO
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={submitDailyRun}
+                className="w-full min-h-8 px-2.5 rounded-sm border border-amber-300/70 bg-amber-400/12 hover:bg-amber-300/25 flex items-center justify-center text-xs tracking-wider text-amber-100 cursor-pointer active:translate-y-0.5"
+              >
+                <span>[ DAILY RUN ] · TODAY {dailySeedForDate()}</span>
+              </button>
+              {seedBad && <div className="text-[11px] text-[#ffb1a5]">Enter a numeric seed (0–4294967295).</div>}
+            </div>
             <button
               type="button"
               id="fm-practice"
@@ -946,6 +1010,43 @@ export const OnlineMenu: React.FC<OnlineMenuProps> = ({
           >
             <span>[ HARDCORE ]</span>
           </button>
+          <div className="flex flex-col gap-1.5">
+            <div className="flex gap-1.5">
+              <input
+                type="text"
+                inputMode="numeric"
+                maxLength={10}
+                placeholder="RUN SEED"
+                aria-label="Run seed"
+                value={seedText}
+                onChange={(e) => {
+                  setSeedBad(false);
+                  setSeedText(e.target.value.replace(/[^0-9]/g, ''));
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') submitSeedRun();
+                }}
+                className={`flex-1 min-w-0 min-h-11 px-3 border-2 bg-[#04181c]/95 font-[inherit] text-base tracking-widest text-[#c2fff6] outline-none ${
+                  seedBad ? 'border-[#ff8e7e]' : 'border-cyan-300/60'
+                }`}
+              />
+              <button
+                type="button"
+                onClick={submitSeedRun}
+                className="min-h-11 px-4 border-2 border-cyan-300/70 bg-cyan-400/14 text-sm tracking-wider text-[#d1fae5]"
+              >
+                GO
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={submitDailyRun}
+              className="w-full min-h-11 px-3 border-2 border-amber-300/70 bg-amber-400/12 active:translate-y-0.5 flex items-center justify-center text-sm tracking-wider text-amber-100"
+            >
+              <span>[ DAILY RUN ] · TODAY {dailySeedForDate()}</span>
+            </button>
+            {seedBad && <div className="text-xs text-[#ffb1a5]">Enter a numeric seed (0–4294967295).</div>}
+          </div>
           <button
             type="button"
             onClick={() => {

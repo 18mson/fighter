@@ -50,6 +50,7 @@ import {
   WINGMAN_WEAPON_RANGE,
 } from './WingmanDrone';
 import type { SimEvent } from './SimEvents';
+import type { LevelSummaryRecord, RunSummary } from './RunSummary';
 import { applySnapshot, takeSnapshot, type SimSnapshot } from './Snapshot';
 
 export interface TerrainQuery {
@@ -124,6 +125,14 @@ export class Simulation {
   enemiesCanFire = true;
   /** Flare Mine zones left by EMP (director buff; expires by time, not snapshotted). */
   private empZones: { ownerId: PlayerId; position: Vector3; until: number }[] = [];
+  // Run-summary tracking (director runs; cheap counters otherwise).
+  private damageTakenTotal = 0;
+  private damageTakenThisLevel = 0;
+  private trackedSlot = 1;
+  private lastRecordedSlot = 0;
+  private levelRecords: LevelSummaryRecord[] = [];
+  private deathCause: string | undefined;
+  private lastFatalWeapon: 'cannon' | 'missile' | undefined;
 
   constructor(opts: SimulationOptions) {
     this.seed = opts.seed >>> 0;
@@ -340,6 +349,10 @@ export class Simulation {
       return this.events;
     }
     if (this.levelDirector) {
+      if (this.levelDirector.level !== this.trackedSlot) {
+        this.trackedSlot = this.levelDirector.level;
+        this.damageTakenThisLevel = 0;
+      }
       const anyEjecting = [...this.players.values()].some((p) => p.ejection.isActive());
       if (!anyEjecting) {
         const dirRes = this.levelDirector.update(dt, this.enemies.getAliveCount());
@@ -423,6 +436,21 @@ export class Simulation {
             level: this.levelDirector.level,
             levelName: this.levelDirector.levelDef.name,
             missionLabel: this.levelDirector.getMissionProgress().label,
+          });
+        }
+        // Run-summary: snapshot hull + damage taken when a level ends (cleared).
+        if (
+          this.levelDirector.phase === 'cleared' &&
+          this.lastRecordedSlot !== this.levelDirector.level &&
+          firstPlayer
+        ) {
+          this.lastRecordedSlot = this.levelDirector.level;
+          this.levelRecords.push({
+            slot: this.levelDirector.level,
+            levelName: this.levelDirector.levelDef.name,
+            hullEnd: Math.round(firstPlayer.state.health),
+            maxHull: firstPlayer.maxHealth,
+            damageTaken: Math.round(this.damageTakenThisLevel),
           });
         }
       }
@@ -1365,8 +1393,17 @@ export class Simulation {
       this.events.push({ type: 'reactiveArmor', position: { ...target.state.position } });
     }
     const fatal = target.state.health <= damage;
+    const healthBefore = target.state.health;
     // Second Wind is decided before any fatal/death presentation can be emitted.
-    if (fatal && this.trySecondWind(target)) return;
+    if (fatal && this.trySecondWind(target)) {
+      if (this.levelDirector) {
+        const lost = Math.max(0, healthBefore - target.state.health);
+        this.damageTakenTotal += lost;
+        this.damageTakenThisLevel += lost;
+      }
+      return;
+    }
+    if (fatal) this.lastFatalWeapon = weapon;
     this.events.push({
       type: 'playerHit',
       playerId: target.id,
@@ -1377,10 +1414,19 @@ export class Simulation {
       weapon,
     });
     if (!fatal) {
+      if (this.levelDirector) {
+        const lost = Math.min(damage, healthBefore);
+        this.damageTakenTotal += lost;
+        this.damageTakenThisLevel += lost;
+      }
       target.state.health = Math.max(0, target.state.health - damage);
       target.regen.onDamage(target.progression.modifiers.regenDelay);
       this.events.push({ type: 'explosion', position: { ...target.state.position }, size: 18 });
       return;
+    }
+    if (this.levelDirector) {
+      this.damageTakenTotal += healthBefore;
+      this.damageTakenThisLevel += healthBefore;
     }
     const attacker = this.players.get(attackerId);
     if (attacker && attacker.id !== target.id && (this.mode.friendlyFire || attacker.team !== target.team)) {
@@ -1435,6 +1481,7 @@ export class Simulation {
             kills: this.levelDirector.totalKills,
             elapsedSec: this.levelDirector.elapsedSec,
             deaths: totalDeaths,
+            summary: this.getRunSummary('victory'),
           });
         }
         this.events.push({
@@ -1480,6 +1527,17 @@ export class Simulation {
     const state = p.state;
     // Second Wind for direct crashes (terrain): no fatal hit event exists on this path.
     if (this.trySecondWind(p)) return;
+    if (!this.deathCause) {
+      const enemy = attackerId >= 0 ? this.enemies.getEnemyById(attackerId) : undefined;
+      const bossState = this.boss.getState();
+      this.deathCause = enemy?.kind
+        ? `Destroyed by ${enemy.kind}`
+        : bossState?.alive
+          ? `Destroyed by ${bossState.displayName}`
+          : this.lastFatalWeapon
+            ? `Destroyed by ${this.lastFatalWeapon === 'missile' ? 'missile' : 'cannon'} fire`
+            : 'Terrain impact';
+    }
     state.health = 0;
     if (this.mode.kind === 'pvp') {
       p.deaths += 1;
@@ -1548,6 +1606,7 @@ export class Simulation {
         kills: this.levelDirector.totalKills,
         elapsedSec: this.levelDirector.elapsedSec,
         deaths: totalDeaths,
+        summary: this.getRunSummary('defeat'),
       });
       return;
     }
@@ -1683,6 +1742,31 @@ export class Simulation {
     this.events.push({ type: 'ejectionFinished', playerId: p.id });
   }
 
+  /** Builds the end-of-run recap for director runs (buffs, synergies, per-level hull/damage). */
+  getRunSummary(outcome: 'victory' | 'defeat'): RunSummary {
+    const director = this.levelDirector;
+    const player = this.players.values().next().value as PlayerSim | undefined;
+    const buffCounts = new Map<RunSummary['buffs'][number]['id'], number>();
+    if (player) {
+      for (const id of player.progression.activeBuffs) {
+        buffCounts.set(id, (buffCounts.get(id) ?? 0) + 1);
+      }
+    }
+    return {
+      runSeed: this.seed,
+      outcome,
+      levelReached: director?.level ?? player?.progression.level ?? 1,
+      levelName: director?.levelDef.name ?? 'Sector',
+      elapsedSec: director?.elapsedSec ?? this.time,
+      kills: director?.totalKills ?? (player?.score ?? 0),
+      damageTaken: Math.round(this.damageTakenTotal),
+      deathCause: outcome === 'defeat' ? this.deathCause : undefined,
+      buffs: [...buffCounts.entries()].map(([id, stacks]) => ({ id, stacks })),
+      synergies: player ? player.progression.getActiveSynergies().map((s) => s.name) : [],
+      levels: [...this.levelRecords],
+    };
+  }
+
   /** Retries a finished single-player run by launching the pilot ejection & rescue sequence. */
   retryRun(playerId: PlayerId): void {
     const p = this.players.get(playerId);
@@ -1698,6 +1782,14 @@ export class Simulation {
     p.weapons.cannonOverheated = false;
     p.regen.reset();
     p.resetLock();
+    this.damageTakenTotal = 0;
+    this.damageTakenThisLevel = 0;
+    this.trackedSlot = 1;
+    this.lastRecordedSlot = 0;
+    this.levelRecords = [];
+    this.deathCause = undefined;
+    this.lastFatalWeapon = undefined;
+    this.empZones = [];
 
     this.coopGameOver = false;
     this.enemies.clearAllEnemies();

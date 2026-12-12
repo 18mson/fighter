@@ -1,5 +1,6 @@
 import type { HudAction } from '../components/HudOverlay';
 import { LoopbackDemoDriver, parseNetHarness } from '../net/LoopbackDemoDriver';
+import { deriveWorldSeed, randomRunSeed } from './runSeed';
 import { GAME_MODES, type GameMode } from '../sim/GameMode';
 import type { PlayerId } from '../sim/ids';
 import { Simulation } from '../sim/Simulation';
@@ -35,6 +36,8 @@ export interface GameOptions {
   character?: CharacterId;
   /** Hardcore runs only: completing the run (Iron Man defeated) unlocks the Mech Trooper. */
   hardcoreUnlock?: boolean;
+  /** Offline director single: in-app handler to restart with a fresh run seed (reroll key). */
+  onRerollSeed?: (newSeed: number) => void;
 }
 
 /**
@@ -53,6 +56,10 @@ export class Game {
   private readonly frozen: boolean;
   private readonly practiceDirector: PracticeDirector | null = null;
   private readonly hardcoreUnlock: boolean;
+  /** Canonical run seed; for offline director runs the sim seed IS the run seed. */
+  private readonly runSeed: number;
+  /** Offline structured single: island seed derives from runSeed + slot, regenerated per briefing. */
+  private readonly offlineDirector: boolean;
   private keyBindings: KeyBindingsMap;
   private gamepadBindings: GamepadBindingsMap;
 
@@ -67,23 +74,28 @@ export class Game {
     const settings = loadSettings();
     this.keyBindings = settings.keyBindings;
     this.gamepadBindings = settings.gamepadBindings;
-    const seed = options.seed ?? harness.seed ?? Math.floor(Math.random() * 900000) + 100000;
+    const runSeed = (options.seed ?? harness.seed ?? randomRunSeed()) >>> 0;
+    this.runSeed = runSeed;
     this.hardcoreUnlock = options.hardcoreUnlock ?? false;
     const localCharacter = options.character ?? harness.character ?? 'pilot';
 
-    this.world = new World(seed);
+    const net = options.driverFactory ? null : parseNetHarness();
+    const resolvedOfflineMode = options.practice ? null : (options.mode ?? GAME_MODES.single);
+    this.offlineDirector =
+      !options.driverFactory && !net && resolvedOfflineMode?.levelMode === 'director';
+    const worldSeed = this.offlineDirector ? deriveWorldSeed(runSeed, 1) : runSeed;
+
+    this.world = new World(worldSeed);
     this.world.weather = harness.weather ?? settings.weather;
     if (harness.time !== undefined) this.world.time = harness.time;
     this.world.setCloudCount(settings.cloudCount);
     this.frozen = harness.freeze;
-
-    const net = options.driverFactory ? null : parseNetHarness();
     if (options.driverFactory) {
       this.driver = options.driverFactory(this.world);
     } else if (net) {
       // Online-style play inside one tab: you are a client of a hidden host over a fake bad network.
       this.driver = new LoopbackDemoDriver({
-        seed,
+        seed: runSeed,
         mode: net.mode,
         terrain: this.world,
         conditions: net.conditions,
@@ -98,7 +110,7 @@ export class Game {
           }
         : options.mode ?? GAME_MODES.single;
       const sim = new Simulation({
-        seed,
+        seed: runSeed,
         mode,
         terrain: this.world,
         enemyCount: options.practice ? 0 : undefined,
@@ -137,6 +149,9 @@ export class Game {
         if (card.kind === 'buff') this.driver.chooseBuff(card.id);
         else this.sim.chooseBuff(this.localPlayerId, card.id);
       },
+      onRerollSeed: this.offlineDirector && options.onRerollSeed
+        ? () => options.onRerollSeed!(randomRunSeed())
+        : undefined,
       getNetStatus: () => this.driver.netStatus(),
       getNetworkQuality: () => this.driver.getNetworkQuality?.() ?? null,
       debugEnabled: import.meta.env.DEV,
@@ -193,7 +208,23 @@ export class Game {
 
   retryRun(): void {
     this.sim.retryRun(this.localPlayerId);
+    if (this.offlineDirector) this.regenerateWorldForSlot(1);
     this.presenter.attachLocalCinematic();
+  }
+
+  /** Offline director: island seed derives from runSeed + slot; regenerated at each briefing. */
+  private regenerateWorldForSlot(slot: number): void {
+    const worldSeed = deriveWorldSeed(this.runSeed, slot);
+    const player = this.sim.getPlayer(this.localPlayerId);
+    if (!player) return;
+    if (worldSeed !== this.world.seed) {
+      this.world.regenerate(worldSeed, player.state.position);
+    }
+    const ground = this.world.getGroundHeightAt(player.state.position.x, player.state.position.y);
+    if (player.state.position.z < ground + 140) {
+      player.state.position.z = ground + 140;
+      player.state.altitudeAboveGround = player.state.position.z - ground;
+    }
   }
 
   debugSkipLevel(): void {
@@ -276,6 +307,11 @@ export class Game {
         this.presenter.endBossCinematic();
       }
       const events = this.driver.step(dt, intent);
+      if (this.offlineDirector) {
+        for (const ev of events) {
+          if (ev.type === 'levelPhase' && ev.phase === 'briefing') this.regenerateWorldForSlot(ev.level);
+        }
+      }
       this.presenter.onSimStep(dt, events);
       if (shouldUnlockMechTrooper(events, this.hardcoreUnlock) && useCharacterStore.getState().unlockMechTrooper()) {
         useGameStore.setState((s) => ({ gameOver: { ...s.gameOver, characterUnlocked: true } }));

@@ -1,4 +1,5 @@
 import type { BuffOfferCard } from '../core/RoguelikeManager';
+import type { RunSummary } from './RunSummary';
 import type { Vector3 } from '../types';
 import type { EntityId, PlayerId } from './ids';
 import type { LevelPhase } from './levels/MissionTypes';
@@ -51,5 +52,5 @@ export type SimEvent =
   | { type: 'wreckImpact'; position: Vector3 }
   | { type: 'buffOffer'; playerId: PlayerId; level: number; cards: readonly BuffOfferCard[] }
   | { type: 'levelPhase'; phase: LevelPhase; level: number; levelName: string; missionLabel: string }
-  | { type: 'gameOver'; level: number; kills: number; elapsedSec: number; deaths: number }
-  | { type: 'runComplete'; level: number; kills: number; elapsedSec: number; deaths: number };
+  | { type: 'gameOver'; level: number; kills: number; elapsedSec: number; deaths: number; summary?: RunSummary }
+  | { type: 'runComplete'; level: number; kills: number; elapsedSec: number; deaths: number; summary?: RunSummary };
