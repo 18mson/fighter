@@ -121,6 +121,8 @@ export class Presenter {
   private prevBoosting = false;
   private prevLockReady = false;
   private paused = false;
+  /** Active Flare Mine zones by position, counting down with sim steps (visual only). */
+  private flareZones: { position: { x: number; y: number; z: number }; radius: number; ttl: number; durationSec: number }[] = [];
   private lastLevel = 0;
   private heartbeatTimer = 0;
   private keyBindings: KeyBindingsMap = sanitizeKeyBindings(undefined);
@@ -311,6 +313,8 @@ export class Presenter {
   onSimStep(dt: number, events: readonly SimEvent[]): void {
     if (this.isBuffModalOpen()) this.dilation.cancel();
     for (const ev of events) this.handleEvent(ev);
+    for (const zone of this.flareZones) zone.ttl -= dt;
+    this.flareZones = this.flareZones.filter((z) => z.ttl > 0);
     this.updateObjectiveHint(dt);
 
     const local = this.local;
@@ -680,6 +684,15 @@ export class Presenter {
         this.particles.emitShockwaveRing(ev.position, 22);
         if (mine(ev.playerId)) this.sound.playEvadeWhoosh();
         break;
+      case 'flareZone':
+        if (!mine(ev.playerId)) break;
+        this.flareZones.push({
+          position: { ...ev.position },
+          radius: ev.radius,
+          ttl: ev.durationSec,
+          durationSec: ev.durationSec,
+        });
+        break;
       case 'repair':
         if (mine(ev.playerId)) this.sound.playWarningBeep(false);
         break;
@@ -883,6 +896,7 @@ export class Presenter {
     const mods = local.progression.modifiers;
     const lockProgress = local.weapons.lockTimer / Math.max(0.1, mods.lockTimeMul);
     const lock2Progress = local.weapons.lock2Timer / Math.max(0.1, mods.lockTimeMul);
+    const lock3Progress = (local.weapons.lock3Timer ?? 0) / Math.max(0.1, mods.lockTimeMul);
     const mechHands = {
       left: {
         aim: clamp(local.weapons.mechArms.left.aimTimer / MECH_AIM_TIME, 0, 1),
@@ -1066,6 +1080,17 @@ export class Presenter {
       }
     }
 
+    let lock3TargetPosition: Vector3 | null = null;
+    if ((w.lock3TargetId ?? -1) >= 0) {
+      if (w.lock3TargetKind === 'enemy') {
+        const e = this.sim.enemies.getEnemyById(w.lock3TargetId);
+        if (e && e.alive) lock3TargetPosition = e.position;
+      } else {
+        const t = this.sim.getPlayer(w.lock3TargetId);
+        if (t && t.phase === 'alive') lock3TargetPosition = t.state.position;
+      }
+    }
+
     // Lock-on completion edge: snap sound + spark at the target, once per lock.
     if (lockedReady && !this.prevLockReady && lockTargetPosition) {
       this.sound.playLockSnap();
@@ -1099,6 +1124,9 @@ export class Presenter {
       lockProgress,
       lock2TargetPosition,
       lock2Progress,
+      lock3TargetPosition,
+      lock3Progress,
+      flareZones: this.flareZones,
       localMechArms: local.character === 'mech-trooper' ? local.weapons.mechArms : undefined,
       incoming: local.incoming ?? EMPTY_INCOMING_STATUS,
       ringSmooth: this.ringSmooth,

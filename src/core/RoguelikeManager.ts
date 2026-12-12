@@ -31,6 +31,8 @@ export type BuffId =
 
 export type BuffCategory = 'OFFENSE' | 'DEFENSE' | 'MOBILITY' | 'TACTICAL';
 export type BuffRarity = 'common' | 'rare' | 'epic';
+/** Hulls a buff may be excluded for (offer filtering; mech salvo lock is the current case). */
+export type BuffCharacterId = 'pilot' | 'mech-trooper';
 export type BuffTag = 'cannon' | 'missile' | 'defense' | 'mobility' | 'drone' | 'emp' | 'tactical';
 
 /** Director offer weights per rarity (common ~60 / rare ~30 / epic ~10). */
@@ -49,6 +51,8 @@ export interface BuffDefinition {
   maxStacks: number;
   /** Downside shown in red in the UI, e.g. "-20 max hull". */
   tradeoff?: string;
+  /** When set, this buff is never offered to these hulls. */
+  excludeCharacters?: readonly BuffCharacterId[];
 }
 
 /** One card in a buff-pick offer: either a catalog buff or (from Fase 3) a repair card. */
@@ -372,6 +376,7 @@ const BUFF_CATALOG_RAW: readonly Omit<BuffDefinition, 'kind'>[] = [
     rarity: 'epic',
     tags: ['missile'],
     maxStacks: 1,
+    excludeCharacters: ['mech-trooper'],
     title: 'SALVO LOCK',
     category: 'OFFENSE',
     description: 'Lock-on marks 3 targets at once; fire launches a parallel volley',
@@ -688,15 +693,25 @@ export class RoguelikeManager {
    * index (NOT from score, so a replayed seed reproduces the same offers).
    * Legacy coop keeps using drawThreeBuffs() with its original seed formula.
    */
-  drawOfferCards(runSeed: number, slotLevel: number, pickIndex: number, count = 3): BuffOfferCard[] {
+  drawOfferCards(
+    runSeed: number,
+    slotLevel: number,
+    pickIndex: number,
+    count = 3,
+    opts?: { character?: BuffCharacterId }
+  ): BuffOfferCard[] {
     const seed =
       (runSeed ^
         Math.imul(slotLevel + 101, 2654435761) ^
         Math.imul(pickIndex + 7, 2246822519)) >>>
       0;
     const rng = new SeededRandom(seed);
-    // Respect maxStacks, then draw without replacement weighted by rarity.
-    const pool = BUFF_CATALOG.filter((b) => this.stackCount(b.id) < b.maxStacks);
+    // Respect maxStacks (and hull exclusions), then draw without replacement weighted by rarity.
+    const pool = BUFF_CATALOG.filter(
+      (b) =>
+        this.stackCount(b.id) < b.maxStacks &&
+        !(opts?.character && b.excludeCharacters?.includes(opts.character))
+    );
     const drawn: BuffOfferCard[] = [];
     const want = Math.max(1, Math.min(count, pool.length));
     while (drawn.length < want && pool.length > 0) {

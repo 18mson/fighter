@@ -232,6 +232,23 @@ describe('Synergies (Fase 1.3/1.5)', () => {
   });
 });
 
+describe('Hull exclusions (polish)', () => {
+  it('salvo_lock is never offered to the Mech Trooper, but can appear for the pilot', () => {
+    let pilotSawSalvo = false;
+    for (let seed = 0; seed < 300; seed++) {
+      const mechIds = new RoguelikeManager()
+        .drawOfferCards(seed * 17 + 3, 2, 0, 4, { character: 'mech-trooper' })
+        .map((c) => c.id);
+      expect(mechIds).not.toContain('salvo_lock');
+      const pilotIds = new RoguelikeManager()
+        .drawOfferCards(seed * 17 + 3, 2, 0, 4, { character: 'pilot' })
+        .map((c) => c.id);
+      if (pilotIds.includes('salvo_lock')) pilotSawSalvo = true;
+    }
+    expect(pilotSawSalvo).toBe(true);
+  });
+});
+
 describe('Variable-size offers (Fase 1 prep)', () => {
   it('store pickBuffIndex works for a 4th card and passes the whole card', () => {
     const rm = new RoguelikeManager();

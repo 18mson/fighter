@@ -102,7 +102,13 @@ describe('Fase 1 gameplay buff effects', () => {
     const emp = createNeutralIntent();
     emp.emp = true;
     e.position = ahead(p, 60);
-    sim.step(DT, new Map([[p.id, emp]]));
+    const empEvents = sim.step(DT, new Map([[p.id, emp]]));
+    const zoneEvent = empEvents.find((e) => e.type === 'flareZone');
+    expect(zoneEvent?.type).toBe('flareZone');
+    if (zoneEvent?.type === 'flareZone') {
+      expect(zoneEvent.radius).toBeGreaterThan(0);
+      expect(zoneEvent.durationSec).toBeGreaterThan(0);
+    }
     for (let t = 0; t < 120; t++) {
       e.position = ahead(p, 60);
       sim.step(DT, new Map([[p.id, createNeutralIntent()]]));

@@ -394,7 +394,8 @@ export class Simulation {
             this.seed,
             this.levelDirector.level,
             firstPlayer.progression.pickCount,
-            bonus ? 4 : 3
+            bonus ? 4 : 3,
+            { character: firstPlayer.character }
           );
           firstPlayer.pendingBuffs = cards;
           this.events.push({
@@ -684,6 +685,13 @@ export class Simulation {
           ownerId: p.id,
           position: { ...state.position },
           until: this.time + FLARE_MINE_DURATION,
+        });
+        this.events.push({
+          type: 'flareZone',
+          playerId: p.id,
+          position: { ...state.position },
+          radius: FLARE_MINE_RADIUS,
+          durationSec: FLARE_MINE_DURATION,
         });
       }
     }
@@ -1661,7 +1669,8 @@ export class Simulation {
       this.seed,
       this.levelDirector.level,
       p.progression.pickCount,
-      3
+      3,
+      { character: p.character }
     );
     p.pendingBuffs = cards;
     return { level: this.levelDirector.level, cards };

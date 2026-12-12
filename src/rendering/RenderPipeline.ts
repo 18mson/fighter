@@ -1,7 +1,7 @@
 import type { ParticleSystem } from '../effects/ParticleSystem';
 import type { CanvasRenderer } from '../engine/CanvasRenderer';
 import { DepthSorter } from '../engine/DepthSorter';
-import { projectPoint, setProjectionViewport } from '../engine/Projection';
+import { getProjectionViewport, projectPoint, setProjectionViewport } from '../engine/Projection';
 import type { SpriteStackRenderer } from '../engine/SpriteStack';
 import type { Aircraft } from '../entities/Aircraft';
 import type { EjectionSequence } from '../entities/EjectionSequence';
@@ -50,6 +50,12 @@ export interface RenderSceneInput {
   lock2TargetPosition?: Vector3 | null;
   /** Second slot marking progress 0..1 (mech dual lock). */
   lock2Progress?: number;
+  /** World position of the third lock slot's target (Salvo Lock), or null. */
+  lock3TargetPosition?: Vector3 | null;
+  /** Third slot marking progress 0..1. */
+  lock3Progress?: number;
+  /** Active Flare Mine zones to draw as persistent rings. */
+  flareZones?: readonly { position: Vector3; radius: number; ttl: number; durationSec: number }[];
   localWingmen: readonly WingmanDroneState[];
   localCharacter: CharacterId;
   simulationTime: number;
@@ -337,6 +343,32 @@ export class RenderPipeline {
     }
     if (!scene.ejection.isActive() && scene.lock2TargetPosition && (scene.lock2Progress ?? 0) > 0) {
       scene.hud.renderLockReticle(ctx, camera, scene.lock2TargetPosition, scene.lock2Progress ?? 0);
+    }
+    if (!scene.ejection.isActive() && scene.lock3TargetPosition && (scene.lock3Progress ?? 0) > 0) {
+      scene.hud.renderLockReticle(ctx, camera, scene.lock3TargetPosition, scene.lock3Progress ?? 0);
+    }
+
+    // Flare Mine zones: persistent ground rings that fade as the zone burns out.
+    if (!scene.ejection.isActive() && scene.flareZones) {
+      for (const zone of scene.flareZones) {
+        const proj = projectPoint(zone.position, camera, getProjectionViewport());
+        if (!proj.visible) continue;
+        const rPx = Math.max(4, Math.min(220, proj.scale * zone.radius));
+        const fade = Math.max(0, Math.min(1, zone.ttl / Math.max(0.01, zone.durationSec)));
+        ctx.save();
+        ctx.globalAlpha = 0.25 + 0.55 * fade;
+        ctx.strokeStyle = '#2dd4bf';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(proj.screenX, proj.screenY, rPx, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.globalAlpha = 0.08 + 0.12 * fade;
+        ctx.fillStyle = '#2dd4bf';
+        ctx.beginPath();
+        ctx.arc(proj.screenX, proj.screenY, rPx, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
     }
 
     if (!scene.ejection.isActive() && scene.incoming.ringVisible) {
