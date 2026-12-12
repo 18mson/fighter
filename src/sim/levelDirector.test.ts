@@ -3,7 +3,7 @@ import { PracticeDirector } from '../core/PracticeDirector';
 import { GAME_MODES } from './GameMode';
 import { createNeutralIntent, type InputIntent } from './InputIntent';
 import { BRIEFING_DURATION, CLEARED_DURATION } from './LevelDirector';
-import { getLevelDef } from './levels/LevelDefs';
+import { getLevelDefById } from './levels/LevelDefs';
 import { Simulation } from './Simulation';
 import type { SimEvent } from './SimEvents';
 
@@ -197,7 +197,7 @@ describe('LevelDirector & structured single-player flow (G0-G1)', () => {
     // Slot 5 forced to the canonical Hunters def to exercise priority mechanics
     // (pool sampling itself is covered in levelPool.test.ts).
     dir.startLevel(5);
-    dir.levelDef = getLevelDef(5);
+    dir.levelDef = getLevelDefById(5);
     stepTicks(sim, Math.ceil(BRIEFING_DURATION / DT) + 2);
     expect(dir.phase).toBe('combat');
     // Roster: 3 lancer + 3 interceptor + 1 warder (+ possible Swarm wing).

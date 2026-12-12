@@ -166,8 +166,10 @@ export class Presenter {
   handleHudAction(action: HudAction): void {
     if (action === 'cam') this.camera.cycleMode();
     else if (action === 'weather') {
-      this.settings.weather = this.world.cycleWeather();
-      saveSettings(this.settings);
+      if (this.preStormWeather === null) {
+        this.settings.weather = this.world.cycleWeather();
+        saveSettings(this.settings);
+      }
     } else if (action === 'quality') this.cycleQuality();
     else if (action === 'mute') {
       this.settings.muted = this.sound.toggleMute();
@@ -290,7 +292,7 @@ export class Presenter {
       this.settings.muted = this.sound.toggleMute();
       saveSettings(this.settings);
     }
-    if (pressed('weather')) {
+    if (pressed('weather') && this.preStormWeather === null) {
       this.settings.weather = this.world.cycleWeather();
       saveSettings(this.settings);
     }
@@ -566,6 +568,13 @@ export class Presenter {
     this.sound.update(local.state, ejecting, this.dilation.getScale());
   }
 
+  /** Restores the pre-storm weather unconditionally (no-op when no override is active). */
+  private restoreStormWeather(): void {
+    if (this.preStormWeather === null) return;
+    this.world.weather = this.preStormWeather;
+    this.preStormWeather = null;
+  }
+
   private updateObjectiveHint(dt: number): void {
     const director = this.sim.levelDirector;
     if (!director) return;
@@ -578,16 +587,21 @@ export class Presenter {
           this.objectiveHintTimer = 6;
         }
         // Storm modifier is presentation-only: apply for this level, restore after.
-        if (director.getCurrentModifiers().some((m) => m.id === 'storm') && this.preStormWeather === null) {
-          this.preStormWeather = this.world.weather;
-          if (this.world.weather !== 'storm') this.world.weather = 'storm';
+        if (director.getCurrentModifiers().some((m) => m.id === 'storm')) {
+          if (this.preStormWeather === null) {
+            this.preStormWeather = this.world.weather;
+            if (this.world.weather !== 'storm') this.world.weather = 'storm';
+          }
+        } else {
+          // A non-storm briefing (retry/new run) always clears a stale override.
+          this.restoreStormWeather();
         }
       } else if (
-        (director.phase === 'cleared' || director.phase === 'game_over' || director.phase === 'run_complete') &&
-        this.preStormWeather !== null
+        director.phase === 'cleared' ||
+        director.phase === 'game_over' ||
+        director.phase === 'run_complete'
       ) {
-        this.world.weather = this.preStormWeather;
-        this.preStormWeather = null;
+        this.restoreStormWeather();
       }
     } else {
       this.objectiveHintTimer = Math.max(0, this.objectiveHintTimer - dt);

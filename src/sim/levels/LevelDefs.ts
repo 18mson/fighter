@@ -73,6 +73,11 @@ export const LEVEL_DEFS: readonly LevelDef[] = [
       { kind: 'striker', count: 2 },
       { kind: 'drone', count: 3 },
     ],
+    appendRoster: [
+      { kind: 'striker', count: 1 },
+      { kind: 'drone', count: 2 },
+      { kind: 'laser_gunner', count: 1 },
+    ],
   },
   {
     id: 9,
@@ -130,6 +135,10 @@ export const LEVEL_VARIANTS: readonly LevelDef[] = [
       { kind: 'interceptor', count: 3 },
       { kind: 'drone', count: 2 },
     ],
+    appendRoster: [
+      { kind: 'interceptor', count: 2 },
+      { kind: 'drone', count: 1 },
+    ],
   },
   {
     id: 15,
@@ -139,6 +148,10 @@ export const LEVEL_VARIANTS: readonly LevelDef[] = [
       { kind: 'striker', count: 2 },
       { kind: 'drone', count: 3 },
       { kind: 'laser_gunner', count: 1 },
+    ],
+    appendRoster: [
+      { kind: 'laser_gunner', count: 2 },
+      { kind: 'drone', count: 2 },
     ],
   },
 ];
@@ -171,12 +184,18 @@ export const BOSS_ANCHOR_BY_SLOT: Readonly<Record<number, LevelDef>> = {
   10: LEVEL_DEFS[9],
 };
 
-export function getLevelDef(level: number): LevelDef {
-  const found = ALL_LEVEL_DEFS.find((d) => d.id === level);
+/** Looks a def up by its identity `id` (not by run slot). Falls back to a generic sector def. */
+export function getLevelDefById(id: number): LevelDef {
+  const found = ALL_LEVEL_DEFS.find((d) => d.id === id);
   if (found) return found;
   return {
-    id: level,
-    name: `Sector ${level}`,
-    mission: { type: 'eliminate', count: 4 + level * 2 },
+    id,
+    name: `Sector ${id}`,
+    mission: { type: 'eliminate', count: 4 + id * 2 },
   };
+}
+
+/** @deprecated Use getLevelDefById — the argument is a def id, not a run slot. */
+export function getLevelDef(level: number): LevelDef {
+  return getLevelDefById(level);
 }

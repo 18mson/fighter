@@ -9,6 +9,7 @@ import {
   LEVEL_POOL_LATE,
   LEVEL_POOL_MID,
   getLevelDef,
+  getLevelDefById,
 } from './levels/LevelDefs';
 import { LEVEL_MODIFIERS, generateLevelModifiers } from './levels/LevelModifiers';
 import { ENEMY_KINDS } from './enemies/EnemyKinds';
@@ -83,11 +84,37 @@ describe('Run table from runSeed (Fase 2.1)', () => {
     }
   });
 
+  it('survive append waves come from LevelDef.appendRoster (Crossfire legacy, variants differ)', () => {
+    const crossfire = getLevelDefById(8);
+    expect(crossfire.appendRoster).toEqual([
+      { kind: 'striker', count: 1 },
+      { kind: 'drone', count: 2 },
+      { kind: 'laser_gunner', count: 1 },
+    ]);
+    const refuel = getLevelDefById(14);
+    const ember = getLevelDefById(15);
+    expect(refuel.appendRoster).not.toEqual(crossfire.appendRoster);
+    expect(ember.appendRoster).not.toEqual(crossfire.appendRoster);
+    expect(ember.appendRoster).not.toEqual(refuel.appendRoster);
+
+    // Director serves the def's roster, not a hardcoded mix.
+    const dir = new LevelDirector(1);
+    dir.startLevel(8);
+    dir.levelDef = ember;
+    dir.phase = 'combat';
+    dir.surviveTimer = 30;
+    dir.waveTimer = 0.01;
+    const res = dir.update(0.1, 5);
+    expect(res.appendWave).toEqual(ember.appendRoster);
+    // Deprecated alias resolves identically.
+    expect(getLevelDef(15)).toBe(ember);
+  });
+
   it('briefing hints live on the level defs (no per-slot hardcode needed)', () => {
-    expect(getLevelDef(3).objectiveHint).toContain('Warder');
-    expect(getLevelDef(5).objectiveHint).toContain('Warder');
-    expect(getLevelDef(6).objectiveHint).toContain('Warder');
-    expect(getLevelDef(7).objectiveHint).toContain('Carrier');
+    expect(getLevelDefById(3).objectiveHint).toContain('Warder');
+    expect(getLevelDefById(5).objectiveHint).toContain('Warder');
+    expect(getLevelDefById(6).objectiveHint).toContain('Warder');
+    expect(getLevelDefById(7).objectiveHint).toContain('Carrier');
   });
 });
 

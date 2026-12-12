@@ -6,7 +6,7 @@ import {
   LEVEL_POOL_EARLY,
   LEVEL_POOL_LATE,
   LEVEL_POOL_MID,
-  getLevelDef,
+  getLevelDefById,
 } from './levels/LevelDefs';
 import { generateLevelModifiers, type LevelModifierDefinition } from './levels/LevelModifiers';
 import type { LevelDef, LevelPhase, MissionProgress } from './levels/MissionTypes';
@@ -104,7 +104,7 @@ export class LevelDirector {
 
   startLevel(level: number): void {
     this.level = level;
-    this.levelDef = this.slotTable[level - 1] ?? getLevelDef(level);
+    this.levelDef = this.slotTable[level - 1] ?? getLevelDefById(level);
     this.phase = 'briefing';
     this.phaseTimer = BRIEFING_DURATION;
     this.missionKills = 0;
@@ -194,7 +194,7 @@ export class LevelDirector {
         if (this.waveTimer <= 0 && this.surviveTimer > 0) {
           this.waveTimer = 20;
           return {
-            appendWave: [
+            appendWave: this.levelDef.appendRoster ?? [
               { kind: 'striker', count: 1 },
               { kind: 'drone', count: 2 },
               { kind: 'laser_gunner', count: 1 },
