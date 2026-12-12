@@ -5,6 +5,7 @@ import { useGameStore } from '../store/gameStore';
 import { radToDeg } from '../utils/MathUtils';
 import { ControlsPanel } from './ControlsPanel';
 import { loadSettings, saveSettings } from '../ui/SettingsPanel';
+import { copySeedWithFallback } from '../ui/copySeed';
 import type { AllBindings } from '../core/KeyBindings';
 
 export type HudAction = 'cam' | 'weather' | 'quality' | 'mute' | 'debug' | 'pause' | 'skipCinematic';
@@ -43,6 +44,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
   onControlsPanelChange,
 }) => {
   const state = useGameStore((s) => s.hud);
+  const rerollConfirm = useGameStore((s) => s.rerollConfirm);
   const [controlsOpen, setControlsOpen] = useState(false);
   const [internalBindings, setInternalBindings] = useState<AllBindings>(() => {
     if (bindingsProp) return bindingsProp;
@@ -713,11 +715,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                   className="hud-btn pointer-events-auto"
                   aria-label="Copy run seed"
                   onClick={() => {
-                    try {
-                      void navigator.clipboard?.writeText(String(runSeed));
-                    } catch {
-                      /* clipboard unavailable */
-                    }
+                    void copySeedWithFallback(runSeed);
                   }}
                 >
                   COPY
@@ -795,6 +793,40 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
             SKIP ▸▸
           </button>
         </>
+      )}
+
+      {rerollConfirm.open && (
+        <div
+          className="absolute inset-0 z-50 flex items-center justify-center bg-black/65 pointer-events-auto"
+          role="alertdialog"
+          aria-label="Confirm new run seed"
+        >
+          <div className="px-6 py-5 bg-slate-900/95 border-2 border-amber-400/80 text-center max-w-sm mx-4">
+            <div className="font-bold tracking-[0.24em] text-amber-300 text-base">SEED BARU?</div>
+            <div className="text-[11px] tracking-wide text-slate-300 mt-2 leading-relaxed">
+              Run saat ini akan hilang dan run baru dimulai dengan seed acak baru.
+            </div>
+            <div className="flex items-center justify-center gap-2 mt-4">
+              <button
+                type="button"
+                className="hud-btn pointer-events-auto"
+                aria-label="Start new run with a new seed"
+                onClick={() => useGameStore.getState().confirmReroll()}
+              >
+                SEED BARU
+              </button>
+              <button
+                type="button"
+                className="hud-btn pointer-events-auto"
+                aria-label="Cancel reroll"
+                onClick={() => useGameStore.getState().closeRerollConfirm()}
+              >
+                BATAL
+              </button>
+            </div>
+            <div className="text-[10px] tracking-widest text-slate-500 mt-3">ENTER: SEED BARU · ESC: BATAL</div>
+          </div>
+        </div>
       )}
 
       {missileBanner}

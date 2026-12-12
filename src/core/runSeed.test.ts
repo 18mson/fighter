@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { dailySeedForDate, deriveWorldSeed, parseRunSeedInput } from './runSeed';
 import { loadRunStats, recordRun, RUN_STATS_KEY, type RunStatsStorage } from './runStats';
 import type { RunSummary } from '../sim/RunSummary';
+import { useGameStore } from '../store/gameStore';
 
 describe('Canonical run seed (Fase 4)', () => {
   it('deriveWorldSeed is deterministic per runSeed+slot and differs across slots', () => {
@@ -31,6 +32,33 @@ describe('Canonical run seed (Fase 4)', () => {
     expect(parseRunSeedInput('12.5')).toBeNull();
     expect(parseRunSeedInput('4294967296')).toBeNull();
     expect(parseRunSeedInput('99999999999')).toBeNull();
+  });
+});
+
+describe('Reroll confirmation state (phase 4 polish)', () => {
+  it('open + confirm runs the callback once and closes; close cancels', () => {
+    const store = useGameStore.getState();
+    store.closeRerollConfirm();
+    expect(useGameStore.getState().rerollConfirm.open).toBe(false);
+
+    let calls = 0;
+    store.openRerollConfirm(() => {
+      calls += 1;
+    });
+    expect(useGameStore.getState().rerollConfirm.open).toBe(true);
+    useGameStore.getState().confirmReroll();
+    expect(calls).toBe(1);
+    expect(useGameStore.getState().rerollConfirm.open).toBe(false);
+    // Confirming again (stale callback) must not fire twice.
+    useGameStore.getState().confirmReroll();
+    expect(calls).toBe(1);
+
+    store.openRerollConfirm(() => {
+      calls += 1;
+    });
+    store.closeRerollConfirm();
+    expect(useGameStore.getState().rerollConfirm.open).toBe(false);
+    expect(calls).toBe(1);
   });
 });
 

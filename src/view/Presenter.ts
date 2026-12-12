@@ -304,7 +304,16 @@ export class Presenter {
     // Without an app-level handler (e.g. loopback demo), keep the legacy island-only reroll.
     if (pressed('rerollSeed') && this.sim.mode.kind === 'single' && !this.sim.mode.noGameOver) {
       if (this.deps.onRerollSeed) {
-        this.deps.onRerollSeed();
+        // Mid-run rerolls destroy the current run: confirm in-game first.
+        // At level 1 before the first buff pick there is nothing to lose.
+        const director = this.sim.levelDirector;
+        const progressed =
+          (director ? director.level > 1 : false) || this.local.progression.pickCount > 0;
+        if (progressed) {
+          useGameStore.getState().openRerollConfirm(() => this.deps.onRerollSeed!());
+        } else {
+          this.deps.onRerollSeed();
+        }
       } else {
         const nextSeed = Math.floor(Math.random() * 900000) + 100000;
         this.world.regenerate(nextSeed, this.local.state.position);

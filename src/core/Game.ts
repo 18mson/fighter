@@ -277,6 +277,19 @@ export class Game {
       }
     }
 
+    if (useGameStore.getState().rerollConfirm.open) {
+      if (this.input.wasJustPressed('Escape')) {
+        useGameStore.getState().closeRerollConfirm();
+        this.input.endFrame();
+      } else if (this.input.wasJustPressed('Enter')) {
+        // Confirming destroys/rebuilds this Game via the app handler; do not touch input after.
+        useGameStore.getState().confirmReroll();
+      } else {
+        this.input.endFrame();
+      }
+      return;
+    }
+
     if (this.presenter.isBuffModalOpen()) {
       if (this.input.wasJustPressed('Digit1')) this.presenter.pickBuffIndex(0);
       else if (this.input.wasJustPressed('Digit2')) this.presenter.pickBuffIndex(1);

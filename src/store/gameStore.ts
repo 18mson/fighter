@@ -51,11 +51,19 @@ const INITIAL_BUFF_MODAL: BuffModalState = {
   onPick: null,
 };
 
+export interface RerollConfirmState {
+  open: boolean;
+  onConfirm: (() => void) | null;
+}
+
+const INITIAL_REROLL_CONFIRM: RerollConfirmState = { open: false, onConfirm: null };
+
 interface GameStoreState {
   hud: HudState | null;
   debugVisible: boolean;
   debugSnapshot: DebugSnapshot | null;
   buffModal: BuffModalState;
+  rerollConfirm: RerollConfirmState;
   gameOver: GameOverState;
   mobileEnabled: boolean;
   mobileState: MobileControlsState;
@@ -70,6 +78,9 @@ interface GameStoreState {
   ) => void;
   pickBuffIndex: (idx: number) => boolean;
   closeBuffModal: () => void;
+  openRerollConfirm: (onConfirm: () => void) => void;
+  closeRerollConfirm: () => void;
+  confirmReroll: () => void;
   openGameOver: (
     level: number,
     kills: number,
@@ -89,6 +100,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
   debugVisible: false,
   debugSnapshot: null,
   buffModal: INITIAL_BUFF_MODAL,
+  rerollConfirm: INITIAL_REROLL_CONFIRM,
   gameOver: INITIAL_GAME_OVER,
   mobileEnabled: false,
   mobileState: INITIAL_MOBILE_STATE,
@@ -129,6 +141,16 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
 
   closeBuffModal: () => set({ buffModal: INITIAL_BUFF_MODAL }),
 
+  openRerollConfirm: (onConfirm) => set({ rerollConfirm: { open: true, onConfirm } }),
+
+  closeRerollConfirm: () => set({ rerollConfirm: INITIAL_REROLL_CONFIRM }),
+
+  confirmReroll: () => {
+    const cb = get().rerollConfirm.onConfirm;
+    set({ rerollConfirm: INITIAL_REROLL_CONFIRM });
+    cb?.();
+  },
+
   openGameOver: (level, kills, elapsedSec, victory = false, deaths = 0, summary) =>
     set({ gameOver: { open: true, level, kills, elapsedSec, victory, deaths, summary } }),
 
@@ -144,6 +166,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       debugVisible: false,
       debugSnapshot: null,
       buffModal: INITIAL_BUFF_MODAL,
+      rerollConfirm: INITIAL_REROLL_CONFIRM,
       gameOver: INITIAL_GAME_OVER,
       mobileState: INITIAL_MOBILE_STATE,
     }),

@@ -1,6 +1,7 @@
 import React from 'react';
 import { useGameStore } from '../store/gameStore';
 import { BUFF_BY_ID } from '../core/RoguelikeManager';
+import { copySeedWithFallback } from '../ui/copySeed';
 
 interface GameOverModalProps {
   onRetry: () => void;
@@ -19,12 +20,8 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({ onRetry, onRetryWi
 
   const copySeed = async () => {
     if (!summary) return;
-    try {
-      await navigator.clipboard.writeText(String(summary.runSeed));
-      setCopied(true);
-    } catch {
-      setCopied(false);
-    }
+    const ok = await copySeedWithFallback(summary.runSeed);
+    setCopied(ok);
   };
 
   const totalSec = Math.max(0, Math.floor(gameOver.elapsedSec));
