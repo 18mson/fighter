@@ -94,11 +94,11 @@ export const App: React.FC = () => {
     usePracticeStore.getState().stopPractice();
     gameRef.current?.destroy();
     const runSeed = typeof seedOverride === 'number' ? seedOverride >>> 0 : undefined;
-    // [ HARDCORE ]: the only run that can unlock the Mech Trooper (finish = Iron Man down).
+    // [ HARDCORE (DAILY RUN) ] / seeded offline: eligible to unlock the Mech Trooper on a flawless finish (Iron Man down, 0 deaths).
     const game = new Game(canvas, undefined, undefined, undefined, {
       seed: runSeed,
       character: useCharacterStore.getState().character,
-      hardcoreUnlock: true,
+      mechUnlockEligible: true,
       onRerollSeed: (newSeed) => startOffline(newSeed),
     });
     gameRef.current = game;
@@ -112,9 +112,11 @@ export const App: React.FC = () => {
     if (!canvas) return;
     usePracticeStore.getState().stopPractice();
     gameRef.current?.destroy();
+    // [ CAMPAIGN ]: death respawns and the run continues, but any death forfeits the Mech unlock for that run (0 deaths required).
     const game = new Game(canvas, undefined, undefined, undefined, {
       mode: { ...GAME_MODES.single, noGameOver: true },
       character: useCharacterStore.getState().character,
+      mechUnlockEligible: true,
     });
     gameRef.current = game;
     setActiveInput(game.getInput());

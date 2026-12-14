@@ -47,10 +47,12 @@ describe('character progress persistence', () => {
 });
 
 describe('shouldUnlockMechTrooper', () => {
-  it('unlocks only on run completion in a Hardcore run', () => {
+  it('unlocks only on a flawless (0-death) completion in an eligible run', () => {
     expect(shouldUnlockMechTrooper([runComplete], true)).toBe(true);
     expect(shouldUnlockMechTrooper([runComplete], false)).toBe(false);
     expect(shouldUnlockMechTrooper([], true)).toBe(false);
     expect(shouldUnlockMechTrooper([{ type: 'gameOver', level: 10, kills: 1, elapsedSec: 1, deaths: 1 }], true)).toBe(false);
+    // Campaign: the run continues after a death, but finishing with deaths > 0 must not unlock.
+    expect(shouldUnlockMechTrooper([{ ...runComplete, deaths: 1 }], true)).toBe(false);
   });
 });

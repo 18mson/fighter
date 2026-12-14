@@ -4,7 +4,7 @@ import type { SimEvent } from '../sim/SimEvents';
 
 export const MECH_UNLOCK_KEY = 'fighter.mechUnlocked';
 export const CHARACTER_KEY = 'fighter.character';
-export const MECH_UNLOCK_REQUIREMENT = 'Defeat Iron Man in Hardcore mode';
+export const MECH_UNLOCK_REQUIREMENT = 'Defeat Iron Man with 0 deaths (Hardcore Daily Run or Campaign)';
 
 export interface CharacterStorage {
   getItem(k: string): string | null;
@@ -47,11 +47,13 @@ export function saveCharacterProgress(progress: CharacterProgress, storage: Char
 }
 
 /**
- * Hardcore eligibility is decided by the app layer (the [ HARDCORE ] offline run), not the sim:
- * only a completed run (Iron Man, the final boss, defeated) unlocks the mech.
+ * Mech eligibility is decided by the app layer, not the sim: only eligible runs
+ * (Hardcore (Daily Run) / seeded offline and Campaign) can unlock, and only a
+ * flawless completion (Iron Man defeated with 0 deaths) does. A Campaign death
+ * respawns and the run continues, but that death forfeits the unlock.
  */
-export function shouldUnlockMechTrooper(events: readonly SimEvent[], hardcoreRun: boolean): boolean {
-  return hardcoreRun && events.some((e) => e.type === 'runComplete');
+export function shouldUnlockMechTrooper(events: readonly SimEvent[], eligibleRun: boolean): boolean {
+  return eligibleRun && events.some((e) => e.type === 'runComplete' && e.deaths === 0);
 }
 
 interface CharacterStoreState extends CharacterProgress {

@@ -11,6 +11,8 @@ interface CharacterSelectProps {
 
 const W = 320;
 const H = 240;
+/** Shared preview scale so the pilot jet and Mech Trooper render at the same visual size. */
+const PREVIEW_SCALE = 6;
 
 const card = (selected: boolean, locked = false): string =>
   `rounded-md border-2 p-3 flex flex-col items-center gap-2 text-center transition ${
@@ -61,8 +63,8 @@ export const CharacterSelect: React.FC<CharacterSelectProps> = ({ onBack }) => {
       if (!mechUnlocked) ctx.filter = 'grayscale(0.85) brightness(0.55)';
       model.render(ctx, {
         screenX: W / 2,
-        screenY: H / 2 + 24,
-        scale: 3.4,
+        screenY: H / 2 - 9,
+        scale: PREVIEW_SCALE,
         relativeYaw: yaw,
         cameraPitch: -0.12,
         pose: 'stand',
@@ -95,8 +97,8 @@ export const CharacterSelect: React.FC<CharacterSelectProps> = ({ onBack }) => {
       ctx.fillRect(0, 0, W, H);
       jet.render(ctx, {
         screenX: W / 2,
-        screenY: H / 2,
-        scale: 6,
+        screenY: H / 2 + 8,
+        scale: PREVIEW_SCALE,
         relativeYaw: yaw,
         cameraPitch: -0.55,
         aircraftPitch: 0,

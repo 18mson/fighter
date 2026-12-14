@@ -19,7 +19,7 @@ export interface GameOverState {
   elapsedSec: number;
   victory?: boolean;
   deaths?: number;
-  /** True when this victory newly unlocked the Mech Trooper (Hardcore only). */
+  /** True when this victory newly unlocked the Mech Trooper (flawless eligible run only). */
   characterUnlocked?: boolean;
   /** Director-mode run recap (absent for coop/pvp endings). */
   summary?: RunSummary;

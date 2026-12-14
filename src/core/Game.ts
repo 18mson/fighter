@@ -34,8 +34,8 @@ export interface GameOptions {
   practice?: boolean;
   /** Character hull for the local player (defaults to the jet pilot). */
   character?: CharacterId;
-  /** Hardcore runs only: completing the run (Iron Man defeated) unlocks the Mech Trooper. */
-  hardcoreUnlock?: boolean;
+  /** Eligible runs only (Hardcore/seeded offline, Campaign): a flawless completion (Iron Man down, 0 deaths) unlocks the Mech Trooper. */
+  mechUnlockEligible?: boolean;
   /** Offline director single: in-app handler to restart with a fresh run seed (reroll key). */
   onRerollSeed?: (newSeed: number) => void;
 }
@@ -55,7 +55,7 @@ export class Game {
   private readonly world: World;
   private readonly frozen: boolean;
   private readonly practiceDirector: PracticeDirector | null = null;
-  private readonly hardcoreUnlock: boolean;
+  private readonly mechUnlockEligible: boolean;
   /** Canonical run seed; for offline director runs the sim seed IS the run seed. */
   private readonly runSeed: number;
   /** Offline structured single: island seed derives from runSeed + slot, regenerated per briefing. */
@@ -76,7 +76,7 @@ export class Game {
     this.gamepadBindings = settings.gamepadBindings;
     const runSeed = (options.seed ?? harness.seed ?? randomRunSeed()) >>> 0;
     this.runSeed = runSeed;
-    this.hardcoreUnlock = options.hardcoreUnlock ?? false;
+    this.mechUnlockEligible = options.mechUnlockEligible ?? false;
     const localCharacter = options.character ?? harness.character ?? 'pilot';
 
     const net = options.driverFactory ? null : parseNetHarness();
@@ -326,7 +326,7 @@ export class Game {
         }
       }
       this.presenter.onSimStep(dt, events);
-      if (shouldUnlockMechTrooper(events, this.hardcoreUnlock) && useCharacterStore.getState().unlockMechTrooper()) {
+      if (shouldUnlockMechTrooper(events, this.mechUnlockEligible) && useCharacterStore.getState().unlockMechTrooper()) {
         useGameStore.setState((s) => ({ gameOver: { ...s.gameOver, characterUnlocked: true } }));
       }
       this.practiceDirector?.onTick(dt, intent, events, this.presenter.camera.getMode());

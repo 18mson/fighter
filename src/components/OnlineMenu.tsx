@@ -695,17 +695,6 @@ export const OnlineMenu: React.FC<OnlineMenuProps> = ({
             >
               <span>[ CAMPAIGN ]</span>
             </button>
-            <button
-              type="button"
-              id="fm-offline"
-              onClick={() => {
-                blip();
-                leave(() => handlers.offline());
-              }}
-              className="w-full min-h-9 px-2.5 rounded-sm border border-[#c6faff]/80 bg-[#7be8ff]/12 hover:bg-[#9ef0ff]/28 hover:border-white flex items-center justify-center text-sm tracking-wider whitespace-nowrap text-[#f2ffff] [text-shadow:0_0_10px_rgba(130,245,255,0.9)] cursor-pointer transition active:translate-y-0.5 focus-visible:outline-3 focus-visible:outline-[#fff7b0]"
-            >
-              <span>[ HARDCORE ]</span>
-            </button>
             <div className="flex flex-col gap-1">
               <div className="flex gap-1">
                 <input
@@ -739,7 +728,7 @@ export const OnlineMenu: React.FC<OnlineMenuProps> = ({
                 onClick={submitDailyRun}
                 className="w-full min-h-8 px-2.5 rounded-sm border border-amber-300/70 bg-amber-400/12 hover:bg-amber-300/25 flex items-center justify-center text-xs tracking-wider text-amber-100 cursor-pointer active:translate-y-0.5"
               >
-                <span>[ DAILY RUN ] · TODAY {dailySeedForDate()}</span>
+                <span>[ HARDCORE (DAILY RUN) ] · TODAY {dailySeedForDate()}</span>
               </button>
               {seedBad && <div className="text-[11px] text-[#ffb1a5]">Enter a numeric seed (0–4294967295).</div>}
             </div>
@@ -1010,16 +999,6 @@ export const OnlineMenu: React.FC<OnlineMenuProps> = ({
           >
             <span>[ CAMPAIGN ]</span>
           </button>
-          <button
-            type="button"
-            onClick={() => {
-              blip();
-              leave(() => handlers.offline());
-            }}
-            className="w-full min-h-11 px-3 rounded-sm border-2 border-[#72f5e8] bg-[#0a363c]/90 active:translate-y-0.5 flex items-center justify-center text-sm tracking-wider whitespace-nowrap text-[#b6fff8]"
-          >
-            <span>[ HARDCORE ]</span>
-          </button>
           <div className="flex flex-col gap-1.5">
             <div className="flex gap-1.5">
               <input
@@ -1053,7 +1032,7 @@ export const OnlineMenu: React.FC<OnlineMenuProps> = ({
               onClick={submitDailyRun}
               className="w-full min-h-11 px-3 border-2 border-amber-300/70 bg-amber-400/12 active:translate-y-0.5 flex items-center justify-center text-sm tracking-wider text-amber-100"
             >
-              <span>[ DAILY RUN ] · TODAY {dailySeedForDate()}</span>
+              <span>[ HARDCORE (DAILY RUN) ] · TODAY {dailySeedForDate()}</span>
             </button>
             {seedBad && <div className="text-xs text-[#ffb1a5]">Enter a numeric seed (0–4294967295).</div>}
           </div>
