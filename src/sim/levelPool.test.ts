@@ -91,6 +91,7 @@ describe('Run table from runSeed (Fase 2.1)', () => {
       { kind: 'striker', count: 1 },
       { kind: 'drone', count: 2 },
       { kind: 'laser_gunner', count: 1 },
+      { kind: 'weaver', count: 1 },
     ]);
     const refuel = getLevelDefById(14);
     const ember = getLevelDefById(15);

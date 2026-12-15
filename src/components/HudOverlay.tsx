@@ -8,7 +8,7 @@ import { loadSettings, saveSettings } from '../ui/SettingsPanel';
 import { copySeedWithFallback } from '../ui/copySeed';
 import type { AllBindings } from '../core/KeyBindings';
 
-export type HudAction = 'cam' | 'weather' | 'quality' | 'mute' | 'debug' | 'pause' | 'skipCinematic';
+export type HudAction = 'cam' | 'weather' | 'quality' | 'mute' | 'debug' | 'pause' | 'skipCinematic' | 'headtrack' | 'headtrackRecenter';
 
 interface HudOverlayProps {
   onAction: (action: HudAction) => void;
@@ -400,6 +400,28 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                   <svg className="w-3.5 h-3.5 md:hidden" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M2 6h3l4-3v10L5 10H2V6zm9.5-.8a4 4 0 010 5.6l-.8-.8a2.8 2.8 0 000-4l.8-.8z"/></svg>
                 )}
               </button>
+              <button
+                type="button"
+                className="hud-btn"
+                onClick={() => onAction('headtrack')}
+                aria-label="Webcam head tracking"
+                title={state.headTrackingError || 'WEBCAM HEAD TRACKING'}
+              >
+                <span>
+                  {state.headTrackingEnabled
+                    ? state.headTrackingStatus === 'tracking'
+                      ? 'HEAD ●'
+                      : state.headTrackingStatus === 'error'
+                        ? 'HEAD ERR'
+                        : 'HEAD …'
+                    : 'HEAD OFF'}
+                </span>
+              </button>
+              {state.headTrackingEnabled && (
+                <button type="button" className="hud-btn" onClick={() => onAction('headtrackRecenter')} aria-label="Recenter head tracking" title="RECENTER">
+                  <span>CENTER</span>
+                </button>
+              )}
               {allowPause && (
                 <button type="button" className="hud-btn" onClick={() => onAction('pause')} aria-label={paused ? 'Resume' : 'Pause'} title={paused ? 'RESUME' : 'PAUSE'}>
                   <span className="hidden md:inline">{paused ? 'RESUME' : 'PAUSE'}</span>

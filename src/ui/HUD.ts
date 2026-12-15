@@ -15,6 +15,7 @@ import type { MatchResult } from '../sim/GameMode';
 import type { LevelPhase } from '../sim/levels/MissionTypes';
 import type { NetworkQuality } from '../core/MatchDriver';
 import type { CharacterId } from '../sim/PlayerSim';
+import type { HeadPose, HeadTrackerStatus } from '../camera/HeadTracker';
 import { CockpitRenderer, type CockpitData } from './cockpit/CockpitRenderer';
 import { MechCockpitRenderer } from './cockpit/MechCockpitRenderer';
 
@@ -111,6 +112,11 @@ export interface HudState {
   } | null;
   objectiveHint?: string | null;
   boss?: { displayName: string; health: number; maxHealth: number; phase: number; maxPhases: number; invulnerable: boolean } | null;
+  headTrackingEnabled?: boolean;
+  headTrackingStatus?: HeadTrackerStatus;
+  headTrackingError?: string;
+  headTrackingSensitivity?: number;
+  headPose?: HeadPose;
 }
 
 const HTML_ESCAPES: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };

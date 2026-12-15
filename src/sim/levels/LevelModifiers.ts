@@ -1,6 +1,14 @@
 import { SeededRandom } from '../../core/Random';
 
-export type LevelModifierId = 'storm' | 'shielded_wave' | 'swarm' | 'overcharged' | 'hardened';
+export type LevelModifierId =
+  | 'storm'
+  | 'shielded_wave'
+  | 'swarm'
+  | 'overcharged'
+  | 'hardened'
+  | 'barrage'
+  | 'weave_field'
+  | 'elite_pack';
 
 export interface LevelModifierDefinition {
   id: LevelModifierId;
@@ -38,6 +46,23 @@ export const LEVEL_MODIFIERS: readonly LevelModifierDefinition[] = [
     id: 'hardened',
     name: 'Hardened',
     description: 'Enemies have +50% hull',
+    rewardBonus: true,
+  },
+  {
+    id: 'barrage',
+    name: 'Barrage',
+    description: 'Enemy weapon cooldowns reduced by 30%',
+    rewardBonus: true,
+  },
+  {
+    id: 'weave_field',
+    name: 'Weave Field',
+    description: 'All enemies fly with an evasive weave',
+  },
+  {
+    id: 'elite_pack',
+    name: 'Elite Pack',
+    description: 'One guaranteed elite in this wave',
     rewardBonus: true,
   },
 ];

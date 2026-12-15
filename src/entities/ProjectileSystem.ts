@@ -119,20 +119,42 @@ export class ProjectileSystem {
     }
   }
 
-  /** Spawns an enemy cannon bolt aimed toward `targetPos` (marked with ownerTeam = -1). */
-  fireEnemyBolt(origin: Vector3, targetPos: Vector3, speed = 460): void {
-    const dx = targetPos.x - origin.x;
-    const dy = targetPos.y - origin.y;
-    const dz = targetPos.z - origin.z;
-    const dist = Math.hypot(dx, dy, dz);
+  /**
+   * Spawns enemy cannon bolt(s) aimed toward `targetPos` (marked with ownerTeam = -1).
+   * Options (all optional, defaults reproduce the legacy single aimed bolt):
+   * - `aimPoint`: aim here instead of `targetPos` (caller applies lead prediction).
+   * - `fanYawOffsetsRad`: one bolt per yaw offset around the aim direction (fan shot).
+   * - `jitterRad`: caller-supplied deterministic yaw jitter, so aim randomness stays
+   *   in the sim's seeded rng instead of `Math.random()` inside this system.
+   */
+  fireEnemyBolt(
+    origin: Vector3,
+    targetPos: Vector3,
+    speed = 460,
+    opts: { aimPoint?: Vector3; fanYawOffsetsRad?: readonly number[]; jitterRad?: number } = {}
+  ): void {
+    const aim = opts.aimPoint ?? targetPos;
+    const baseDx = aim.x - origin.x;
+    const baseDy = aim.y - origin.y;
+    const dz = aim.z - origin.z;
+    const dist = Math.hypot(baseDx, baseDy, dz);
     if (dist <= 1e-4) return;
-    const inv = speed / dist;
-    this.spawn(
-      { x: origin.x, y: origin.y, z: origin.z },
-      { x: dx * inv, y: dy * inv, z: dz * inv },
-      NO_ID,
-      -1
-    );
+    const jitter = opts.jitterRad ?? 0;
+    const fan = opts.fanYawOffsetsRad && opts.fanYawOffsetsRad.length > 0 ? opts.fanYawOffsetsRad : [0];
+    for (const fanOffset of fan) {
+      const yaw = jitter + fanOffset;
+      const cosY = Math.cos(yaw);
+      const sinY = Math.sin(yaw);
+      const dx = baseDx * cosY - baseDy * sinY;
+      const dy = baseDx * sinY + baseDy * cosY;
+      const inv = speed / dist;
+      this.spawn(
+        { x: origin.x, y: origin.y, z: origin.z },
+        { x: dx * inv, y: dy * inv, z: dz * inv },
+        NO_ID,
+        -1
+      );
+    }
   }
 
   private spawn(position: Vector3, velocity: Vector3, ownerId: PlayerId, ownerTeam: number, pierce = 0): void {

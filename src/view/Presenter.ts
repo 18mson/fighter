@@ -2,6 +2,7 @@ import { comboPitch, rescueGainScale, SoundEngine, type SpatialAudio } from '../
 import { RESCUE_TIMELINE } from '../entities/EjectionSequence';
 import { CameraController } from '../camera/CameraController';
 import { RescueCamera } from '../camera/RescueCamera';
+import { HeadTracker, applyHeadTracking } from '../camera/HeadTracker';
 import { BossCinematicCamera } from '../camera/BossCinematicCamera';
 import type { InputManager } from '../core/InputManager';
 import type { BuffOfferCard } from '../core/RoguelikeManager';
@@ -98,6 +99,7 @@ export class Presenter {
   private readonly particles = new ParticleSystem();
   private readonly sound = new SoundEngine();
   private readonly pipeline = new RenderPipeline();
+  private readonly headTracker = new HeadTracker();
   private readonly enemyView = new EnemyView();
   private readonly spriteRenderer: SpriteStackRenderer;
   private readonly hud: HUD;
@@ -183,7 +185,19 @@ export class Presenter {
       this.togglePause();
     } else if (action === 'skipCinematic') {
       this.endBossCinematic();
+    } else if (action === 'headtrack') {
+      this.toggleHeadTracking();
+    } else if (action === 'headtrackRecenter') {
+      this.headTracker.recenter();
     }
+  }
+
+  private toggleHeadTracking(): void {
+    const enable = !this.settings.headTrackingEnabled;
+    this.settings.headTrackingEnabled = enable;
+    saveSettings(this.settings);
+    if (enable) void this.headTracker.start();
+    else this.headTracker.stop();
   }
 
   constructor(private readonly deps: PresenterDeps) {
@@ -214,6 +228,7 @@ export class Presenter {
 
   destroy(): void {
     window.removeEventListener('resize', this.onWindowResize);
+    this.headTracker.stop();
     useGameStore.getState().reset();
   }
 
@@ -982,7 +997,8 @@ export class Presenter {
           invulnerable: this.sim.isBossShielded(),
         }
       : null;
-    const hudKey = `${cameraMode}|${cockpitHudVisible ? 1 : 0}|${this.renderer.quality}|${this.world.weather}|${this.sound.isMuted()}|${ejectionPhase}|${local.ejection.getCharacter()}|${hitMarker}|${damageVisible}|${this.evadeFeedback}|${evadeReady}|${incoming.inEvadeWindow}|${incoming.count}|${local.score}|${local.deaths}|${local.progression.level}|${missionProg?.current ?? local.progression.killsInLevel}|${mission?.phase ?? ''}|${boss?.phase ?? 0}|${local.regen.active ? 1 : 0}|${laserWarning ? 1 : 0}|${this.sim.matchResult ? 1 : 0}|${lockedReady}|${local.weapons.cannonOverheated}|${this.objectiveHintTimer > 0 ? this.objectiveHint : ''}|${this.comboCount}|${this.grazeTimer > 0 ? 1 : 0}|${this.transientBanner ?? ''}|${this.evadeFeedback === 'perfect' ? this.perfectChain : 0}|${this.paused ? 1 : 0}|${this.bossCinematicActive ? 1 : 0}`;
+    const trackerStatus = this.headTracker.getStatus();
+    const hudKey = `${trackerStatus}|${cameraMode}|${cockpitHudVisible ? 1 : 0}|${this.renderer.quality}|${this.world.weather}|${this.sound.isMuted()}|${ejectionPhase}|${local.ejection.getCharacter()}|${hitMarker}|${damageVisible}|${this.evadeFeedback}|${evadeReady}|${incoming.inEvadeWindow}|${incoming.count}|${local.score}|${local.deaths}|${local.progression.level}|${missionProg?.current ?? local.progression.killsInLevel}|${mission?.phase ?? ''}|${boss?.phase ?? 0}|${local.regen.active ? 1 : 0}|${laserWarning ? 1 : 0}|${this.sim.matchResult ? 1 : 0}|${lockedReady}|${local.weapons.cannonOverheated}|${this.objectiveHintTimer > 0 ? this.objectiveHint : ''}|${this.comboCount}|${this.grazeTimer > 0 ? 1 : 0}|${this.transientBanner ?? ''}|${this.evadeFeedback === 'perfect' ? this.perfectChain : 0}|${this.paused ? 1 : 0}|${this.bossCinematicActive ? 1 : 0}`;
 
     if (hudKey !== this.lastHudKey || nowMs - this.lastHudPushMs >= 50) {
       this.lastHudKey = hudKey;
@@ -1001,6 +1017,10 @@ export class Presenter {
         activeBuffs: local.progression.activeBuffs,
         cameraMode,
         cockpitHudVisible,
+        headTrackingEnabled: this.settings.headTrackingEnabled ?? false,
+        headTrackingStatus: trackerStatus,
+        headTrackingError: this.headTracker.getErrorMessage(),
+        headTrackingSensitivity: this.settings.headTrackingSensitivity,
         quality: this.renderer.quality,
         seed: this.sim.levelDirector ? this.sim.seed : this.world.seed,
         mouseSteer: this.deps.input.isMouseSteerEnabled(),
@@ -1141,8 +1161,21 @@ export class Presenter {
     }
     this.prevLockReady = lockedReady;
 
+    if (this.settings.headTrackingEnabled && !this.headTracker.isActive() && trackerStatus === 'off') {
+      void this.headTracker.start();
+    }
+    const headPose = this.headTracker.update();
+    const viewCamera = this.headTracker.isActive()
+      ? applyHeadTracking(
+          this.camera.getState(),
+          headPose,
+          this.settings.headTrackingSensitivity ?? 1.2,
+          cameraMode
+        )
+      : this.camera.getState();
+
     this.pipeline.render(this.renderer, {
-      camera: this.camera.getState(),
+      camera: viewCamera,
       cameraMode,
       cockpitHudVisible,
       world: this.world,

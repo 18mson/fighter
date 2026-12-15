@@ -5,16 +5,15 @@ import { IronManRig, type IronManPose } from '../entities/IronManRig';
 import { createAircraftSpriteAtlas } from '../sprites/AircraftSprite';
 import { createCarrierSpriteAtlas } from '../sprites/CarrierSprite';
 import { CARRIER_GRID } from '../sprites/CarrierModel';
-import { BOSS_DEFS } from '../sim/boss/BossDefs';
+import { BOSS_DEFS, type BossId } from '../sim/boss/BossDefs';
+import { BOSS_PALETTE } from '../sprites/SpritePalette';
 import {
-  AEGIS_PALETTE,
-  BOSS_PALETTE,
-  DRONE_PALETTE,
-  ENEMY_PALETTE,
-  LANCER_PALETTE,
-  LASER_GUNNER_PALETTE,
-  STRIKER_PALETTE,
-} from '../sprites/SpritePalette';
+  BOSS_VISUALS,
+  ENEMY_VISUALS,
+  createBossEnemyAtlas,
+  createEnemyAtlas,
+} from '../sprites/EnemyModels';
+import { ENEMY_AFFIXES } from '../sim/enemies/EnemyAffixes';
 import type { EnemyKindId } from '../sim/enemies/EnemyKinds';
 import type { CameraState, RenderableItem } from '../types';
 import { wrapAngle } from '../utils/MathUtils';
@@ -80,13 +79,13 @@ function drawCarrierShield(
 
 /** Draws enemy aircraft from sim data. Holds the sprite atlases (needs a DOM canvas). */
 export class EnemyView {
-  private readonly spriteRenderer: SpriteStackRenderer;
-  private readonly bossRenderer: SpriteStackRenderer;
+  private fallbackBossRenderer: SpriteStackRenderer | null = null;
   private readonly ironManRig = new IronManRig();
   private lastIronManPulse = 0;
   private lastIronManVolley = 0;
   private lastIronManTime = -1;
   private readonly kindRenderers = new Map<EnemyKindId, SpriteStackRenderer>();
+  private readonly bossRenderers = new Map<BossId, SpriteStackRenderer>();
   private carrierRenderer: SpriteStackRenderer | null = null;
 
   private getCarrierRenderer(): SpriteStackRenderer {
@@ -97,27 +96,44 @@ export class EnemyView {
     return this.carrierRenderer;
   }
 
-  constructor() {
-    const atlas = createAircraftSpriteAtlas(ENEMY_PALETTE, 'enemy-v1');
-    this.spriteRenderer = new SpriteStackRenderer(atlas.canvas, atlas.stack);
-    const bossAtlas = createAircraftSpriteAtlas(BOSS_PALETTE, 'enemy-boss-v1');
-    this.bossRenderer = new SpriteStackRenderer(bossAtlas.canvas, bossAtlas.stack);
-    this.kindRenderers.set('interceptor', this.spriteRenderer);
-    const strikerAtlas = createAircraftSpriteAtlas(STRIKER_PALETTE, 'enemy-striker-v1');
-    this.kindRenderers.set('striker', new SpriteStackRenderer(strikerAtlas.canvas, strikerAtlas.stack));
-    const laserAtlas = createAircraftSpriteAtlas(LASER_GUNNER_PALETTE, 'enemy-laser-v1');
-    this.kindRenderers.set('laser_gunner', new SpriteStackRenderer(laserAtlas.canvas, laserAtlas.stack));
-    const lancerAtlas = createAircraftSpriteAtlas(LANCER_PALETTE, 'enemy-lancer-v1');
-    this.kindRenderers.set('lancer', new SpriteStackRenderer(lancerAtlas.canvas, lancerAtlas.stack));
-    const aegisAtlas = createAircraftSpriteAtlas(AEGIS_PALETTE, 'enemy-aegis-v1');
-    this.kindRenderers.set('aegis', new SpriteStackRenderer(aegisAtlas.canvas, aegisAtlas.stack));
-    this.kindRenderers.set('warder', new SpriteStackRenderer(aegisAtlas.canvas, aegisAtlas.stack));
-    const droneAtlas = createAircraftSpriteAtlas(DRONE_PALETTE, 'enemy-drone-v1');
-    this.kindRenderers.set('drone', new SpriteStackRenderer(droneAtlas.canvas, droneAtlas.stack));
+  /** Lazily builds one bespoke atlas per kind (like the carrier), never at startup. */
+  private getKindRenderer(kind: EnemyKindId): SpriteStackRenderer {
+    let renderer = this.kindRenderers.get(kind);
+    if (!renderer) {
+      const def = ENEMY_VISUALS[kind];
+      const atlas = createEnemyAtlas(kind);
+      renderer = new SpriteStackRenderer(atlas.canvas, atlas.stack, {
+        bufSize: def.bufSize,
+        flames: def.flames,
+      });
+      this.kindRenderers.set(kind, renderer);
+    }
+    return renderer;
+  }
+
+  private getBossRenderer(bossId: BossId | undefined): SpriteStackRenderer {
+    if (bossId === 'bulwark' || bossId === 'specter') {
+      let renderer = this.bossRenderers.get(bossId);
+      if (!renderer) {
+        const def = BOSS_VISUALS[bossId]!;
+        const atlas = createBossEnemyAtlas(bossId)!;
+        renderer = new SpriteStackRenderer(atlas.canvas, atlas.stack, {
+          bufSize: def.bufSize,
+          flames: def.flames,
+        });
+        this.bossRenderers.set(bossId, renderer);
+      }
+      return renderer;
+    }
+    if (!this.fallbackBossRenderer) {
+      const bossAtlas = createAircraftSpriteAtlas(BOSS_PALETTE, 'enemy-boss-v1');
+      this.fallbackBossRenderer = new SpriteStackRenderer(bossAtlas.canvas, bossAtlas.stack);
+    }
+    return this.fallbackBossRenderer;
   }
 
   getSpriteRenderer(): SpriteStackRenderer {
-    return this.spriteRenderer;
+    return this.getKindRenderer('interceptor');
   }
 
   collectRenderables(
@@ -193,8 +209,15 @@ export class EnemyView {
       const renderer = isCarrier
         ? this.getCarrierRenderer()
         : e.isBoss
-        ? this.bossRenderer
-        : (e.kind ? this.kindRenderers.get(e.kind) : undefined) ?? this.spriteRenderer;
+        ? this.getBossRenderer(e.bossId)
+        : this.getKindRenderer(e.kind ?? 'interceptor');
+      const flameLevel = isCarrier
+        ? 0
+        : e.bossId === 'bulwark' || e.bossId === 'specter'
+        ? (BOSS_VISUALS[e.bossId]?.flameLevel ?? 1)
+        : e.kind
+        ? ENEMY_VISUALS[e.kind].flameLevel
+        : 1;
       const maxHp = e.maxHealth ?? 100;
       const telegraph = (e.telegraphTimer ?? 0) > 0;
 
@@ -223,7 +246,7 @@ export class EnemyView {
               aircraftPitch: e.pitch,
               aircraftRoll: e.roll,
               cameraRoll: camera.roll,
-              flameLevel: isCarrier ? 0 : 1,
+              flameLevel,
               flameTime: timeSec + i * 0.37,
             });
           }
@@ -280,6 +303,21 @@ export class EnemyView {
               ctx.fillStyle = '#38bdf8';
               ctx.fillRect(barX, sY, Math.max(1, Math.round(barW * sRatio)), barH);
             }
+          }
+          // Elite affix chevron: drawn even at full hull so the mutation reads at spawn.
+          if (e.affix) {
+            const s = Math.max(1, Math.min(2, Math.round(renderScale)));
+            const cx = Math.round(proj.screenX);
+            const cy = Math.round(proj.screenY - Math.max(16, 22 * renderScale));
+            ctx.save();
+            ctx.fillStyle = ENEMY_AFFIXES[e.affix].color;
+            const px = (dx: number, dy: number): void => {
+              ctx.fillRect(cx + dx * s, cy + dy * s, s, s);
+            };
+            px(-2, 0); px(-1, 0); px(1, 0); px(2, 0);
+            px(-1, 1); px(1, 1);
+            px(0, 2);
+            ctx.restore();
           }
         },
       });

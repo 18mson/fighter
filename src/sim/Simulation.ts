@@ -9,7 +9,7 @@ import {
   type OfferCardId,
 } from '../core/RoguelikeManager';
 import { triggerBarrelRoll } from '../entities/AircraftPhysics';
-import { EnemyManager, type EnemyTarget } from '../entities/EnemyManager';
+import { EnemyManager, type EnemyAircraft, type EnemyTarget } from '../entities/EnemyManager';
 import { isPerfectTti, MissileSystem } from '../entities/MissileSystem';
 import { CANNON_COOLDOWN, ProjectileSystem } from '../entities/ProjectileSystem';
 import { WreckSystem } from '../entities/WreckSystem';
@@ -20,6 +20,11 @@ import { intentToFlightInput, NEUTRAL_INTENT, type InputIntent } from './InputIn
 import { BossController } from './boss/BossController';
 import { BOSS_DEFS } from './boss/BossDefs';
 import { LaserSystem } from './enemies/LaserSystem';
+import {
+  applyAffixMutations,
+  eliteChanceForSlot,
+  pickAffixFromSeed,
+} from './enemies/EnemyAffixes';
 import type { EnemyKindId } from './enemies/EnemyKinds';
 import { LevelDirector } from './LevelDirector';
 import { findLockCandidate, findLockCandidates, type LockTarget, type LockTargetKind } from './LockOn';
@@ -129,6 +134,8 @@ export class Simulation {
   private damageTakenTotal = 0;
   private damageTakenThisLevel = 0;
   private trackedSlot = 1;
+  /** Monotonic director-spawn counter feeding elite affix seeds (Fase 4). */
+  private spawnSerial = 0;
   private lastRecordedSlot = 0;
   private levelRecords: LevelSummaryRecord[] = [];
   private deathCause: string | undefined;
@@ -359,13 +366,20 @@ export class Simulation {
         const firstPlayer = this.players.values().next().value as PlayerSim | undefined;
         if (dirRes.spawnWave && firstPlayer) {
           const beforeIds = new Set(this.enemies.getEnemies().map((e) => e.id));
-          this.enemies.spawnRoster(dirRes.spawnWave.roster, firstPlayer.state.position, firstPlayer.state.yaw);
+          this.enemies.spawnRoster(
+            dirRes.spawnWave.roster,
+            firstPlayer.state.position,
+            firstPlayer.state.yaw,
+            this.eliteSpawnOpts()
+          );
           if (this.levelDirector.getCurrentModifiers().some((m) => m.id === 'swarm')) {
             const droneCount = Math.max(2, Math.ceil(dirRes.spawnWave.roster.reduce((s, r) => s + r.count, 0) / 2));
             this.enemies.spawnAdditionalRoster(
               [{ kind: 'drone', count: droneCount }],
               firstPlayer.state.position,
-              firstPlayer.state.yaw
+              firstPlayer.state.yaw,
+              false,
+              this.eliteSpawnOpts()
             );
           }
           this.applyLevelModifiersToNewEnemies(beforeIds);
@@ -407,7 +421,13 @@ export class Simulation {
         }
         if (dirRes.appendWave && firstPlayer) {
           const beforeIds = new Set(this.enemies.getEnemies().map((e) => e.id));
-          this.enemies.spawnAdditionalRoster(dirRes.appendWave, firstPlayer.state.position, firstPlayer.state.yaw);
+          this.enemies.spawnAdditionalRoster(
+            dirRes.appendWave,
+            firstPlayer.state.position,
+            firstPlayer.state.yaw,
+            false,
+            this.eliteSpawnOpts()
+          );
           this.applyLevelModifiersToNewEnemies(beforeIds);
         }
         if (dirRes.cleared && firstPlayer) {
@@ -487,6 +507,7 @@ export class Simulation {
         targets.push({
           id: p.id,
           position: p.state.position,
+          velocity: p.state.velocity,
           active: p.phase === 'alive' && this.enemiesCanFire && !bossEntering,
         });
       }
@@ -1238,6 +1259,24 @@ export class Simulation {
    * Applies the current slot's stat modifiers to enemies spawned since `beforeIds`.
    * (Storm/Swarm are presentation/wave effects handled elsewhere; boss slots have none.)
    */
+  /**
+   * Elite roll options for the next director spawn (Fase 4). Chance follows the
+   * current slot and is zero outside structured single-player (isHpResourceMode),
+   * so legacy coop/training spawns never roll elites. The seed mixes the run
+   * seed, slot, and a monotonic spawn serial: same run, same elites.
+   */
+  private eliteSpawnOpts(): { eliteChance: number; affixSeed: number } {
+    const slot = this.levelDirector?.level ?? 1;
+    const eliteChance =
+      this.levelDirector && this.isHpResourceMode() ? eliteChanceForSlot(slot) : 0;
+    const affixSeed =
+      (this.seed ^
+        Math.imul(slot + 733, 2654435761) ^
+        Math.imul(this.spawnSerial++ + 1, 2246822519)) >>>
+      0;
+    return { eliteChance, affixSeed };
+  }
+
   private applyLevelModifiersToNewEnemies(beforeIds: ReadonlySet<EntityId>): void {
     if (!this.levelDirector) return;
     const mods = this.levelDirector.getCurrentModifiers();
@@ -1246,9 +1285,14 @@ export class Simulation {
     const shielded = has('shielded_wave');
     const overcharged = has('overcharged');
     const hardened = has('hardened');
-    if (!shielded && !overcharged && !hardened) return;
+    const barrage = has('barrage');
+    const weaveField = has('weave_field');
+    const elitePack = has('elite_pack');
+    if (!shielded && !overcharged && !hardened && !barrage && !weaveField && !elitePack) return;
+    const fresh: EnemyAircraft[] = [];
     for (const e of this.enemies.getEnemies()) {
       if (!e.alive || beforeIds.has(e.id)) continue;
+      fresh.push(e);
       if (shielded) {
         const shield = (e.maxShield ?? 0) + 40;
         e.maxShield = shield;
@@ -1260,6 +1304,21 @@ export class Simulation {
         e.health = maxHealth;
       }
       if (overcharged) e.speed *= 1.25;
+      if (barrage) {
+        e.cooldownMul = 0.7;
+        e.weaponCooldown = (e.weaponCooldown ?? 0) * 0.7;
+        e.missileCooldown *= 0.7;
+      }
+      if (weaveField) e.jinkAmp = 1;
+    }
+    // Elite Pack: guarantee one elite in the wave if the roll produced none.
+    if (elitePack && fresh.length > 0 && !fresh.some((e) => e.affix)) {
+      const target = fresh[0];
+      target.affix = pickAffixFromSeed(
+        (this.seed ^ Math.imul(target.id, 2654435761)) >>> 0,
+        target.kind ?? 'interceptor'
+      );
+      applyAffixMutations(target);
     }
   }
 

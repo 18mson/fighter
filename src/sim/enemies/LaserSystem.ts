@@ -17,6 +17,24 @@ export interface LaserBeamState {
   phase: 'charge' | 'fire';
   timer: number;
   tickAccum: number;
+  chargeDuration: number;
+  fireDuration: number;
+  tickDamage: number;
+  tickInterval: number;
+  /** Charge fraction after which the beam stops tracking and locks. */
+  trackFraction: number;
+}
+
+export interface LaserChargeOptions {
+  chargeDuration?: number;
+  fireDuration?: number;
+  tickDamage?: number;
+  /**
+   * Fraction of the charge during which the beam keeps tracking the target;
+   * after it, the aim is locked. Default reproduces the legacy behavior
+   * (tracking stops 0.25s before firing: (1.2 - 0.25) / 1.2).
+   */
+  trackFraction?: number;
 }
 
 function pointToSegmentDistSq(p: Vector3, a: Vector3, b: Vector3): number {
@@ -62,8 +80,16 @@ function aimEndPos(origin: Vector3, targetPos: Vector3): Vector3 {
 export class LaserSystem {
   private readonly beams: LaserBeamState[] = [];
 
-  startCharge(enemyId: EntityId, targetId: PlayerId, origin: Vector3, targetPos: Vector3): boolean {
+  startCharge(
+    enemyId: EntityId,
+    targetId: PlayerId,
+    origin: Vector3,
+    targetPos: Vector3,
+    opts: LaserChargeOptions = {}
+  ): boolean {
     if (this.beams.some((b) => b.enemyId === enemyId)) return false;
+    const chargeDuration = opts.chargeDuration ?? LASER_CHARGE_DURATION;
+    const fireDuration = opts.fireDuration ?? LASER_FIRE_DURATION;
     this.beams.push({
       enemyId,
       targetId,
@@ -72,6 +98,11 @@ export class LaserSystem {
       phase: 'charge',
       timer: 0,
       tickAccum: 0,
+      chargeDuration,
+      fireDuration,
+      tickDamage: opts.tickDamage ?? LASER_TICK_DAMAGE,
+      tickInterval: fireDuration / 6,
+      trackFraction: opts.trackFraction ?? (LASER_CHARGE_DURATION - 0.25) / LASER_CHARGE_DURATION,
     });
     return true;
   }
@@ -105,26 +136,26 @@ export class LaserSystem {
 
       b.timer += dt;
       if (b.phase === 'charge') {
-        if (target && b.timer < LASER_CHARGE_DURATION - 0.25) {
+        if (target && b.timer < b.chargeDuration * b.trackFraction) {
           b.endPos = aimEndPos(b.origin, target.position);
         }
-        if (b.timer >= LASER_CHARGE_DURATION) {
+        if (b.timer >= b.chargeDuration) {
           b.phase = 'fire';
           b.timer = 0;
-          b.tickAccum = LASER_TICK_INTERVAL;
+          b.tickAccum = b.tickInterval;
         }
       } else {
         b.tickAccum += dt;
-        while (b.tickAccum >= LASER_TICK_INTERVAL) {
-          b.tickAccum -= LASER_TICK_INTERVAL;
+        while (b.tickAccum >= b.tickInterval) {
+          b.tickAccum -= b.tickInterval;
           for (const p of players) {
             if (!p.alive || p.invulnerable) continue;
             if (pointToSegmentDistSq(p.position, b.origin, b.endPos) <= hitRadiusSq) {
-              onHit(p.id, LASER_TICK_DAMAGE, { ...p.position });
+              onHit(p.id, b.tickDamage, { ...p.position });
             }
           }
         }
-        if (b.timer >= LASER_FIRE_DURATION) {
+        if (b.timer >= b.fireDuration) {
           this.beams.splice(i, 1);
         }
       }

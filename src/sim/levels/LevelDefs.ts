@@ -12,9 +12,11 @@ export const LEVEL_DEFS: readonly LevelDef[] = [
     name: 'Wolf Pack',
     mission: { type: 'eliminate', count: 6 },
     roster: [
-      { kind: 'interceptor', count: 4 },
+      { kind: 'interceptor', count: 3 },
       { kind: 'striker', count: 2 },
+      { kind: 'weaver', count: 1 },
     ],
+    objectiveHint: 'Weaver (ungu) menembakkan rudal tunggal yang sangat mudah berbelok. Rudalnya lambat, evade lebih awal dari biasanya.',
   },
   {
     id: 3,
@@ -22,7 +24,8 @@ export const LEVEL_DEFS: readonly LevelDef[] = [
     mission: { type: 'eliminate', count: 8 },
     roster: [
       { kind: 'interceptor', count: 4 },
-      { kind: 'striker', count: 2 },
+      { kind: 'striker', count: 1 },
+      { kind: 'weaver', count: 1 },
       { kind: 'laser_gunner', count: 1 },
       { kind: 'warder', count: 1 },
     ],
@@ -42,8 +45,9 @@ export const LEVEL_DEFS: readonly LevelDef[] = [
       { kind: 'lancer', count: 3 },
       { kind: 'interceptor', count: 3 },
       { kind: 'warder', count: 1 },
+      { kind: 'gunship', count: 1 },
     ],
-    objectiveHint: 'Warder ikut menjaga area: pecahkan perisainya dengan rudal, lalu habisi dengan laser.',
+    objectiveHint: 'Warder ikut menjaga area: pecahkan perisainya dengan rudal, lalu habisi dengan laser. Gunship hijau besar menembakkan fan cannon lebar, serang dari samping.',
   },
   {
     id: 6,
@@ -51,9 +55,10 @@ export const LEVEL_DEFS: readonly LevelDef[] = [
     mission: { type: 'eliminate', count: 10 },
     roster: [
       { kind: 'aegis', count: 2 },
-      { kind: 'striker', count: 4 },
+      { kind: 'striker', count: 3 },
       { kind: 'laser_gunner', count: 2 },
       { kind: 'warder', count: 2 },
+      { kind: 'gunship', count: 1 },
     ],
     objectiveHint: 'Ada dua Warder. Gunakan rudal untuk membuka perisai mereka, lalu lanjutkan dengan laser.',
   },
@@ -77,6 +82,7 @@ export const LEVEL_DEFS: readonly LevelDef[] = [
       { kind: 'striker', count: 1 },
       { kind: 'drone', count: 2 },
       { kind: 'laser_gunner', count: 1 },
+      { kind: 'weaver', count: 1 },
     ],
   },
   {
@@ -100,10 +106,11 @@ export const LEVEL_VARIANTS: readonly LevelDef[] = [
     name: 'Crosswind',
     mission: { type: 'eliminate', count: 5 },
     roster: [
-      { kind: 'striker', count: 3 },
+      { kind: 'striker', count: 2 },
+      { kind: 'weaver', count: 1 },
       { kind: 'interceptor', count: 2 },
     ],
-    objectiveHint: 'Striker bergerak cepat dan menyerang dari samping. Jaga jarak dan kunci mereka satu per satu.',
+    objectiveHint: 'Striker bergerak cepat dan menyerang dari samping. Weaver terbang tidak beraturan dan rudalnya menyesuaikan belokanmu, tembak jatuh keduanya dengan cannon.',
   },
   {
     id: 12,
@@ -134,6 +141,7 @@ export const LEVEL_VARIANTS: readonly LevelDef[] = [
     roster: [
       { kind: 'interceptor', count: 3 },
       { kind: 'drone', count: 2 },
+      { kind: 'weaver', count: 1 },
     ],
     appendRoster: [
       { kind: 'interceptor', count: 2 },
@@ -146,12 +154,14 @@ export const LEVEL_VARIANTS: readonly LevelDef[] = [
     mission: { type: 'survive', seconds: 60 },
     roster: [
       { kind: 'striker', count: 2 },
-      { kind: 'drone', count: 3 },
+      { kind: 'drone', count: 2 },
+      { kind: 'weaver', count: 1 },
       { kind: 'laser_gunner', count: 1 },
     ],
     appendRoster: [
       { kind: 'laser_gunner', count: 2 },
       { kind: 'drone', count: 2 },
+      { kind: 'gunship', count: 1 },
     ],
   },
 ];

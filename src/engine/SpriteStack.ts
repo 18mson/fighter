@@ -54,6 +54,17 @@ interface FlameVoxel {
 }
 
 /**
+ * Afterburner cone placement in model voxel units. `xs` are the lateral nozzle
+ * positions, `tailF` is where the cones start (just past the rearmost hull),
+ * `vz` is the nozzle height (default -0.3, the legacy jet position).
+ */
+export interface FlameConfig {
+  xs: readonly number[];
+  tailF: number;
+  vz?: number;
+}
+
+/**
  * Signed sprite elevation (radians) from the camera pitch, following the same
  * convention as Projection.worldToCameraSpace: camera pitch is negative when
  * looking down (chase/overhead), positive when looking up (cockpit climbing,
@@ -102,12 +113,14 @@ export class SpriteStackRenderer {
   private readonly flameWork: FlameVoxel[] = [];
   private readonly bufSize: number;
   private readonly bufHalf: number;
+  private readonly flameConfig: FlameConfig | false | undefined;
 
   constructor(
     atlas: HTMLCanvasElement,
     private readonly data: SpriteStackData,
-    opts: { bufSize?: number; keepInterior?: boolean } = {}
+    opts: { bufSize?: number; keepInterior?: boolean; flames?: FlameConfig | false } = {}
   ) {
+    this.flameConfig = opts.flames;
     this.bufSize = opts.bufSize ?? DEFAULT_BUF_SIZE;
     this.bufHalf = this.bufSize >> 1;
     const W = data.sliceWidth;
@@ -241,15 +254,18 @@ export class SpriteStackRenderer {
 
   private buildAfterburnerVoxels(flameLevel: number, flameTime: number): void {
     this.flameWork.length = 0;
-    if (flameLevel <= 0) return;
+    if (flameLevel <= 0 || this.flameConfig === false) return;
 
     const frame = Math.floor(flameTime * 28);
     const flicker = ((Math.imul(frame + 17, 1103515245) >>> 16) & 7) / 7;
     const len = flameLevel >= 2 ? Math.round(12 + flicker * 5) : Math.round(8 + flicker * 3);
-    const tailF = -20.0; // Emerges crisply past both engine nozzles (tail tip at vf = -19.5)
+    // Default preserves the legacy jet exactly: twin nozzles at ±2.9, cones start
+    // crisply past the tail tip (vf = -19.5). Models pass their own config.
+    const nozzleXs = this.flameConfig?.xs ?? [-2.9, 2.9];
+    const tailF = this.flameConfig?.tailF ?? -20.0;
+    const baseVz = this.flameConfig?.vz ?? -0.3;
 
-    for (const signX of [-1, 1]) {
-      const nozzleX = signX * 2.9;
+    for (const nozzleX of nozzleXs) {
       for (let d = 0; d < len; d++) {
         const t = d / Math.max(1, len - 1);
         const rad = t < 0.25 ? 1.8 : 1.8 * (1 - (t - 0.25) * 1.15);
@@ -260,13 +276,13 @@ export class SpriteStackRenderer {
         const coreAbgr =
           t < 0.22 ? FLAME_CORE : t < 0.52 ? FLAME_HOT : t < 0.8 ? FLAME_MID : FLAME_TIP;
 
-        this.flameWork.push({ vx: nozzleX, vf, vz: -0.3, abgr: coreAbgr });
+        this.flameWork.push({ vx: nozzleX, vf, vz: baseVz, abgr: coreAbgr });
         if (rInt >= 1) {
           const rimAbgr = t < 0.3 ? FLAME_HOT : t < 0.68 ? FLAME_MID : FLAME_TIP;
-          this.flameWork.push({ vx: nozzleX - 1, vf, vz: -0.3, abgr: rimAbgr });
-          this.flameWork.push({ vx: nozzleX + 1, vf, vz: -0.3, abgr: rimAbgr });
-          this.flameWork.push({ vx: nozzleX, vf, vz: 0.7, abgr: rimAbgr });
-          this.flameWork.push({ vx: nozzleX, vf, vz: -1.3, abgr: rimAbgr });
+          this.flameWork.push({ vx: nozzleX - 1, vf, vz: baseVz, abgr: rimAbgr });
+          this.flameWork.push({ vx: nozzleX + 1, vf, vz: baseVz, abgr: rimAbgr });
+          this.flameWork.push({ vx: nozzleX, vf, vz: baseVz + 1, abgr: rimAbgr });
+          this.flameWork.push({ vx: nozzleX, vf, vz: baseVz - 1, abgr: rimAbgr });
         }
       }
     }

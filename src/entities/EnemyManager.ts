@@ -5,6 +5,11 @@ import type { ProjectileSystem } from './ProjectileSystem';
 import { SeededRandom } from '../core/Random';
 import type { BossDef, BossId } from '../sim/boss/BossDefs';
 import { ENEMY_KINDS, type EnemyKindId } from '../sim/enemies/EnemyKinds';
+import {
+  applyAffixMutations,
+  pickAffix,
+  type EnemyAffixId,
+} from '../sim/enemies/EnemyAffixes';
 import type { LaserSystem } from '../sim/enemies/LaserSystem';
 import { IdAllocator, NO_ID, type EntityId, type PlayerId } from '../sim/ids';
 import type { SimEvent } from '../sim/SimEvents';
@@ -61,20 +66,39 @@ function flightProfile(enemy: EnemyAircraft): EnemyFlightProfile {
       repositionSide: 300,
     };
   }
+  // Exhaustive per kind (Fase 2): each kind flies its own pass shape.
   switch (enemy.kind ?? 'interceptor') {
     case 'striker':
-    case 'warder':
-    case 'drone':
+      // Side strafer: wide reposition offset, short passes.
       return {
         commitRange: 640,
         attackRunTime: 3,
         extendTime: 1.8,
         repositionTime: 2.6,
         repositionBack: 420,
-        repositionSide: 240,
+        repositionSide: 340,
+      };
+    case 'warder':
+      // Heavy steady pass, stays nearer the player's front hemisphere.
+      return {
+        commitRange: 700,
+        attackRunTime: 3.4,
+        extendTime: 2.2,
+        repositionTime: 3,
+        repositionBack: 480,
+        repositionSide: 200,
+      };
+    case 'drone':
+      // Short commits; the swarm orbit in approach does most of the flying.
+      return {
+        commitRange: 520,
+        attackRunTime: 2.2,
+        extendTime: 1.2,
+        repositionTime: 2,
+        repositionBack: 320,
+        repositionSide: 200,
       };
     case 'laser_gunner':
-    case 'lancer':
       return {
         commitRange: 900,
         attackRunTime: 3.2,
@@ -83,7 +107,45 @@ function flightProfile(enemy: EnemyAircraft): EnemyFlightProfile {
         repositionBack: 620,
         repositionSide: 360,
       };
-    default:
+    case 'lancer':
+      // Long-range artillery: rarely commits, long reposition loops.
+      return {
+        commitRange: 980,
+        attackRunTime: 2.6,
+        extendTime: 3,
+        repositionTime: 4,
+        repositionBack: 700,
+        repositionSide: 300,
+      };
+    case 'aegis':
+      return {
+        commitRange: 760,
+        attackRunTime: 3.6,
+        extendTime: 2.8,
+        repositionTime: 3.4,
+        repositionBack: 540,
+        repositionSide: 260,
+      };
+    case 'gunship':
+      // Heavy straight passes: long committed runs, slow wide loops back.
+      return {
+        commitRange: 800,
+        attackRunTime: 5,
+        extendTime: 3.5,
+        repositionTime: 4.5,
+        repositionBack: 700,
+        repositionSide: 240,
+      };
+    case 'weaver':
+      return {
+        commitRange: 700,
+        attackRunTime: 3,
+        extendTime: 2,
+        repositionTime: 2.8,
+        repositionBack: 480,
+        repositionSide: 320,
+      };
+    case 'interceptor':
       return {
         commitRange: 720,
         attackRunTime: 3.8,
@@ -114,7 +176,22 @@ export interface EnemyAircraft {
   weaponCooldown?: number;
   burstRemaining?: number;
   burstTimer?: number;
+  /** Staggered salvo queue (lancer): missiles left to launch and countdown to the next. */
+  salvoRemaining?: number;
+  salvoTimer?: number;
+  /** Next salvo lateral side (-1/+1), toggled per launch. */
+  salvoSide?: number;
   telegraphTimer?: number;
+  /** Elite affix (director only); undefined for normal enemies. */
+  affix?: EnemyAffixId;
+  /** Level-modifier cooldown multiplier (barrage); 1/undefined = normal. */
+  cooldownMul?: number;
+  /** Level-modifier weave amplitude factor (weave_field); 0/undefined = no weave. */
+  jinkAmp?: number;
+  /** Seconds since last hull damage (regenerating affix). */
+  regenDelayTimer?: number;
+  /** Aegis support cycle countdown (Fase 5). */
+  supportTimer?: number;
   flightMode?: EnemyFlightMode;
   flightTimer?: number;
   flightPoint?: Vector3;
@@ -151,8 +228,34 @@ export interface EnemyAircraft {
 export interface EnemyTarget {
   id: PlayerId;
   position: Vector3;
+  /** World velocity, for lead prediction by aimed weapons. Optional for legacy callers. */
+  velocity?: Vector3;
   /** False while the player is ejecting/dead: enemies keep moving but stop shooting. */
   active: boolean;
+}
+
+/**
+ * Lead-prediction aim point for aimed bolts: `target + velocity * timeToGo * leadFactor`.
+ * Returns the plain target position with no velocity or a zero factor.
+ */
+function leadAimPoint(
+  from: Vector3,
+  target: EnemyTarget,
+  boltSpeed: number,
+  leadFactor: number
+): Vector3 {
+  if (!target.velocity || leadFactor <= 0) return target.position;
+  const dist = Math.hypot(
+    target.position.x - from.x,
+    target.position.y - from.y,
+    target.position.z - from.z
+  );
+  const tgo = Math.min(1.2, (dist / Math.max(1, boltSpeed)) * leadFactor);
+  return {
+    x: target.position.x + target.velocity.x * tgo,
+    y: target.position.y + target.velocity.y * tgo,
+    z: target.position.z + target.velocity.z * tgo,
+  };
 }
 
 function nearestTarget(from: Vector3, targets: readonly EnemyTarget[]): EnemyTarget {
@@ -179,6 +282,8 @@ function nearestTarget(from: Vector3, targets: readonly EnemyTarget[]): EnemyTar
 
 export class EnemyManager {
   private readonly enemies: EnemyAircraft[] = [];
+  /** Accumulated sim time (weave phase for the weaver kind; host-authoritative). */
+  private timeSec = 0;
   private level = 1;
   private levelSpeedMul = 1;
   private readonly salvoCooldown = new Map<PlayerId, number>();
@@ -298,14 +403,15 @@ export class EnemyManager {
     return this.targetCount;
   }
 
-  /** Spawns a typed roster of enemies around the player. */
+  /** Elite roll options for director spawns; omit for legacy/no-elite spawning. */
   spawnRoster(
     roster: readonly { kind: EnemyKindId; count: number }[],
     playerPos: Vector3,
-    playerYaw: number
+    playerYaw: number,
+    eliteOpts?: { eliteChance: number; affixSeed: number }
   ): void {
     this.clearAllEnemies();
-    this.spawnAdditionalRoster(roster, playerPos, playerYaw);
+    this.spawnAdditionalRoster(roster, playerPos, playerYaw, false, eliteOpts);
   }
 
   /** Appends additional typed enemies around the player without clearing existing ones. */
@@ -313,22 +419,33 @@ export class EnemyManager {
     roster: readonly { kind: EnemyKindId; count: number }[],
     playerPos: Vector3,
     playerYaw: number,
-    bossEscort = false
+    bossEscort = false,
+    eliteOpts?: { eliteChance: number; affixSeed: number }
   ): void {
     const fwdX = Math.sin(playerYaw);
     const fwdY = Math.cos(playerYaw);
+    // Dedicated affix stream: elite rolls never consume the position rng.
+    const affixRng =
+      eliteOpts && eliteOpts.eliteChance > 0 && !bossEscort
+        ? new SeededRandom(eliteOpts.affixSeed >>> 0)
+        : null;
     let idx = this.enemies.length;
     for (const entry of roster) {
       const def = ENEMY_KINDS[entry.kind];
+      // Formation spawn (Fase 5): one base angle/distance per roster entry, members
+      // offset along the arc with small jitter, so a kind arrives as a loose group.
+      let baseAngle = this.rng.next() * Math.PI * 2;
+      for (let attempt = 0; attempt < 8; attempt++) {
+        const ax = Math.sin(baseAngle);
+        const ay = Math.cos(baseAngle);
+        if (ax * fwdX + ay * fwdY < 0.55) break;
+        baseAngle += Math.PI * 0.65;
+      }
+      const baseDist = 510 + this.rng.next() * 420;
       for (let c = 0; c < entry.count; c++) {
-        let angle = this.rng.next() * Math.PI * 2;
-        for (let attempt = 0; attempt < 8; attempt++) {
-          const ax = Math.sin(angle);
-          const ay = Math.cos(angle);
-          if (ax * fwdX + ay * fwdY < 0.55) break;
-          angle += Math.PI * 0.65;
-        }
-        const dist = 480 + this.rng.next() * 480;
+        const arcOffset = (c - (entry.count - 1) / 2) * 0.13;
+        const angle = baseAngle + arcOffset + (this.rng.next() - 0.5) * 0.08;
+        const dist = baseDist + (this.rng.next() - 0.5) * 60;
         this.enemies.push({
           id: this.ids.next(),
           position: {
@@ -349,12 +466,19 @@ export class EnemyManager {
           shield: def.maxShield,
           maxShield: def.maxShield,
           kind: entry.kind,
+          renderScaleMul: def.scale,
+          hitScaleMul: def.scale,
           bossEscort,
           weaponCooldown: 2.8 + idx * 0.9,
           burstRemaining: 0,
           burstTimer: 0,
           telegraphTimer: 0,
         });
+        if (affixRng && eliteOpts && affixRng.next() < eliteOpts.eliteChance) {
+          const spawned = this.enemies[this.enemies.length - 1];
+          spawned.affix = pickAffix(affixRng, entry.kind);
+          applyAffixMutations(spawned);
+        }
         idx++;
       }
     }
@@ -464,9 +588,47 @@ export class EnemyManager {
   destroyEnemy(id: EntityId): void {
     const e = this.getEnemyById(id);
     if (!e || !e.alive) return;
+    const deathPos = { ...e.position };
+    const affix = e.affix;
     e.alive = false;
     e.health = 0;
     e.respawnTimer = 4.0;
+    // Splitter elite bursts into two fresh drones (funnel for every kill path).
+    if (affix === 'splitter' && !e.isBoss) {
+      this.spawnSplitterDrones(deathPos);
+    }
+  }
+
+  private spawnSplitterDrones(pos: Vector3): void {
+    const def = ENEMY_KINDS.drone;
+    for (const off of [
+      { x: 24, y: 10 },
+      { x: -24, y: -10 },
+    ]) {
+      if (this.enemies.length >= 48) return;
+      this.enemies.push({
+        id: this.ids.next(),
+        position: { x: pos.x + off.x, y: pos.y + off.y, z: pos.z },
+        yaw: wrapAngle(this.rng.next() * Math.PI * 2),
+        pitch: 0,
+        roll: 0,
+        speed: def.speed,
+        turnRate: def.turnRate,
+        missileCooldown: 7.5 + this.rng.next() * 2.0,
+        respawnTimer: 0,
+        alive: true,
+        health: def.maxHealth,
+        maxHealth: def.maxHealth,
+        shield: 0,
+        maxShield: 0,
+        kind: 'drone',
+        renderScaleMul: def.scale,
+        hitScaleMul: def.scale,
+        weaponCooldown: 1.2 + this.rng.next() * 0.8,
+        flightMode: 'approach',
+      });
+    }
+    this.targetCount = this.enemies.length;
   }
 
   /** Applies damage to an enemy (respecting Aegis shields) and returns true if destroyed. */
@@ -491,6 +653,7 @@ export class EnemyManager {
     }
     const next = (e.health ?? 100) - hpDamage;
     e.health = next;
+    if (next > 0) e.regenDelayTimer = 0; // regenerating affix: hull damage restarts the delay
     if (next <= 0) {
       this.destroyEnemy(id);
       return true;
@@ -531,6 +694,7 @@ export class EnemyManager {
     lasers?: LaserSystem
   ): void {
     if (targets.length === 0) return;
+    this.timeSec += dt;
 
     // Per-target salvo gap: it only counts down while nothing is already inbound for that player.
     for (const t of targets) {
@@ -563,6 +727,14 @@ export class EnemyManager {
       // Boss cinematic entrance is driven by BossController, not flight AI.
       if (e.isBoss && e.entranceT !== undefined && e.entranceT < 1) continue;
 
+      // Regenerating elite: hull ticks back after 4s without hull damage.
+      if (e.affix === 'regenerating' && e.maxHealth) {
+        e.regenDelayTimer = (e.regenDelayTimer ?? 0) + dt;
+        if (e.regenDelayTimer >= 4 && (e.health ?? 0) < e.maxHealth) {
+          e.health = Math.min(e.maxHealth, (e.health ?? 0) + 2 * dt);
+        }
+      }
+
       const dxp = playerPos.x - e.position.x;
       const dyp = playerPos.y - e.position.y;
       const dzp = playerPos.z - e.position.z;
@@ -576,7 +748,12 @@ export class EnemyManager {
       if (distToPlayer < 145) e.collisionEvadeTimer = 1.25;
 
       if (e.flightMode === 'approach') {
-        if (distToPlayer < profile.commitRange && Math.abs(playerYawErr) < 0.62) {
+        // Standoff kinds hold approach (and retreat, below) inside their band instead of committing.
+        const approachKindNow = e.kind ?? 'interceptor';
+        const standoffHold =
+          (approachKindNow === 'laser_gunner' && distToPlayer < 650) ||
+          (approachKindNow === 'lancer' && distToPlayer < 800);
+        if (!standoffHold && distToPlayer < profile.commitRange && Math.abs(playerYawErr) < 0.62) {
           const invDist = 1 / Math.max(1, distToPlayer);
           e.flightMode = 'attack_run';
           e.flightTimer = profile.attackRunTime;
@@ -629,6 +806,35 @@ export class EnemyManager {
       } else if (e.flightMode === 'reposition' && e.flightPoint) {
         desiredYaw = Math.atan2(e.flightPoint.x - e.position.x, e.flightPoint.y - e.position.y);
         desiredTargetZ = e.flightPoint.z;
+      }
+
+      // Per-kind approach behavior (Fase 2). Collision evasion below overrides all of it.
+      if (!collisionEvading && e.flightMode === 'approach') {
+        const approachKind = e.kind ?? 'interceptor';
+        if (
+          (approachKind === 'laser_gunner' && distToPlayer < 650) ||
+          (approachKind === 'lancer' && distToPlayer < 800)
+        ) {
+          // Standoff kinds retreat instead of closing on the player.
+          desiredYaw = Math.atan2(-dxp, -dyp);
+          desiredTargetZ = e.position.z;
+        } else if (approachKind === 'drone') {
+          // Swarm orbit: chase a point ahead on a 320-unit ring around the player.
+          const orbitDir = e.id % 2 === 0 ? 1 : -1;
+          const theta = Math.atan2(e.position.y - playerPos.y, e.position.x - playerPos.x);
+          const ahead = theta + orbitDir * 0.9;
+          const orbitX = playerPos.x + Math.cos(ahead) * 320;
+          const orbitY = playerPos.y + Math.sin(ahead) * 320;
+          desiredYaw = Math.atan2(orbitX - e.position.x, orbitY - e.position.y);
+          desiredTargetZ = playerPos.z + ((e.id % 3) - 1) * 18;
+        } else {
+          // Irregular weave (weaver kind, or weave_field modifier): sinusoidal
+          // heading offset, phase from sim time and id.
+          const weaveAmp = approachKind === 'weaver' ? 0.38 : (e.jinkAmp ?? 0) * 0.38;
+          if (weaveAmp > 0) {
+            desiredYaw += Math.sin(this.timeSec * 2.3 + e.id * 1.7) * weaveAmp;
+          }
+        }
       }
 
       if (collisionEvading) {
@@ -687,77 +893,174 @@ export class EnemyManager {
       }
 
       const kind = e.kind ?? 'interceptor';
+      const wp = ENEMY_KINDS[kind].weaponParams;
+      const cdMul = e.cooldownMul ?? 1;
+      const cooldownRoll = (): number =>
+        (wp.cooldownSec[0] + this.rng.next() * (wp.cooldownSec[1] - wp.cooldownSec[0])) * cdMul;
+      const inBand =
+        distToPlayer > wp.rangeMin &&
+        distToPlayer < wp.rangeMax &&
+        Math.abs(playerYawErr) < wp.maxYawErrRad;
+      const turnMul = e.affix === 'jamming' ? 1.4 : 1;
+      const launchTwinSalvo = (): void => {
+        for (const side of [-1, 1]) {
+          missiles.launchEnemyMissile(e.position, playerPos, target.id, {
+            lateralOffset: side * 16,
+            turnRate: wp.missileTurnRate * turnMul,
+            cruiseSpeed: wp.missileCruiseSpeed,
+          });
+        }
+      };
+      // Aegis support (Fase 5): periodically tops up the nearest shielded ally's shield.
+      if (kind === 'aegis' && !e.isBoss) {
+        e.supportTimer = (e.supportTimer ?? 3) - dt;
+        if (e.supportTimer <= 0) {
+          e.supportTimer = 6;
+          let best: EnemyAircraft | undefined;
+          let bestDist = 420;
+          for (const ally of this.enemies) {
+            if (ally === e || !ally.alive || (ally.maxShield ?? 0) <= 0) continue;
+            if ((ally.shield ?? 0) >= (ally.maxShield ?? 0)) continue;
+            const d = Math.hypot(
+              ally.position.x - e.position.x,
+              ally.position.y - e.position.y,
+              ally.position.z - e.position.z
+            );
+            if (d < bestDist) {
+              bestDist = d;
+              best = ally;
+            }
+          }
+          if (best) {
+            best.shield = Math.min(best.maxShield ?? 0, (best.shield ?? 0) + 25);
+          }
+        }
+      }
       if (e.isBoss) {
         // BossController drives boss weapons & phase patterns
-      } else if (kind === 'striker' || kind === 'warder') {
+      } else if (kind === 'striker') {
         if ((e.telegraphTimer ?? 0) > 0) {
           e.telegraphTimer = Math.max(0, (e.telegraphTimer ?? 0) - dt);
           if (e.telegraphTimer === 0) {
-            e.burstRemaining = 3;
+            e.burstRemaining = wp.burstCount;
             e.burstTimer = 0;
           }
         } else if ((e.burstRemaining ?? 0) > 0) {
           e.burstTimer = Math.max(0, (e.burstTimer ?? 0) - dt);
           if (e.attackWindowOpen && e.burstTimer === 0 && projectiles) {
-            projectiles.fireEnemyBolt(e.position, playerPos);
+            projectiles.fireEnemyBolt(e.position, playerPos, wp.boltSpeed, {
+              aimPoint: leadAimPoint(e.position, target, wp.boltSpeed, wp.leadFactor),
+            });
             e.burstRemaining = (e.burstRemaining ?? 1) - 1;
-            e.burstTimer = 0.12;
+            e.burstTimer = wp.burstIntervalSec;
           }
         } else {
           e.weaponCooldown = Math.max(0, (e.weaponCooldown ?? 2.5) - dt);
-          if (e.attackWindowOpen && target.active && e.weaponCooldown === 0 && distToPlayer < 760 && Math.abs(playerYawErr) < 0.45) {
-            e.telegraphTimer = 0.4;
-            e.weaponCooldown = 3.2 + this.rng.next() * 1.4;
+          if (e.attackWindowOpen && target.active && e.weaponCooldown === 0 && inBand) {
+            e.telegraphTimer = wp.telegraphSec;
+            e.weaponCooldown = cooldownRoll();
+          }
+        }
+      } else if (kind === 'warder') {
+        // Single fan volley per telegraph cycle: three bolts spread around a low-lead aim.
+        if ((e.telegraphTimer ?? 0) > 0) {
+          e.telegraphTimer = Math.max(0, (e.telegraphTimer ?? 0) - dt);
+          if (e.telegraphTimer === 0 && projectiles) {
+            const fanYawOffsetsRad = Array.from(
+              { length: wp.fanCount },
+              (_, i) => (i - (wp.fanCount - 1) / 2) * wp.fanGapRad
+            );
+            projectiles.fireEnemyBolt(e.position, playerPos, wp.boltSpeed, {
+              aimPoint: leadAimPoint(e.position, target, wp.boltSpeed, wp.leadFactor),
+              fanYawOffsetsRad,
+            });
+          }
+        } else {
+          e.weaponCooldown = Math.max(0, (e.weaponCooldown ?? 2.5) - dt);
+          if (e.attackWindowOpen && target.active && e.weaponCooldown === 0 && inBand) {
+            e.telegraphTimer = wp.telegraphSec;
+            e.weaponCooldown = cooldownRoll();
           }
         }
       } else if (kind === 'lancer') {
-        e.weaponCooldown = Math.max(0, (e.weaponCooldown ?? 4.0) - dt);
-        if (
-          target.active &&
-          e.attackWindowOpen &&
-          e.weaponCooldown === 0 &&
-          distToPlayer > 300 &&
-          distToPlayer < 1500 &&
-          Math.abs(playerYawErr) < 0.55 &&
-          missiles.getActiveEnemyMissileCount(target.id) === 0
-        ) {
-          e.weaponCooldown = 7.5 + this.rng.next() * 2.0;
-          missiles.launchEnemyTwinSalvo(e.position, playerPos, target.id);
-          missiles.launchEnemyTwinSalvo(
-            { x: e.position.x + 18, y: e.position.y - 18, z: e.position.z + 8 },
-            playerPos,
-            target.id
-          );
-          events.push({
-            type: 'missileLaunched',
-            ownerId: NO_ID,
-            enemy: true,
-            position: { ...e.position },
-          });
+        // Trigger queues a staggered salvo; launches proceed one per staggerSec.
+        if ((e.salvoRemaining ?? 0) === 0) {
+          e.weaponCooldown = Math.max(0, (e.weaponCooldown ?? 4.0) - dt);
+          if (
+            target.active &&
+            e.attackWindowOpen &&
+            e.weaponCooldown === 0 &&
+            inBand &&
+            missiles.getActiveEnemyMissileCount(target.id) === 0
+          ) {
+            e.weaponCooldown = cooldownRoll();
+            e.salvoRemaining = wp.salvoCount;
+            e.salvoTimer = 0;
+            e.salvoSide = -1;
+            events.push({
+              type: 'missileLaunched',
+              ownerId: NO_ID,
+              enemy: true,
+              position: { ...e.position },
+            });
+          }
+        }
+        if ((e.salvoRemaining ?? 0) > 0) {
+          e.salvoTimer = (e.salvoTimer ?? 0) - dt;
+          if (e.salvoTimer <= 0) {
+            const side = e.salvoSide ?? -1;
+            missiles.launchEnemyMissile(e.position, playerPos, target.id, {
+              lateralOffset: side * 16,
+              turnRate: wp.missileTurnRate * turnMul,
+              cruiseSpeed: wp.missileCruiseSpeed,
+            });
+            e.salvoSide = side === -1 ? 1 : -1;
+            e.salvoRemaining = (e.salvoRemaining ?? 1) - 1;
+            e.salvoTimer = wp.staggerSec;
+          }
         }
       } else if (kind === 'drone') {
         e.weaponCooldown = Math.max(0, (e.weaponCooldown ?? 1.8) - dt);
-        if (e.attackWindowOpen && target.active && projectiles && e.weaponCooldown === 0 && distToPlayer < 650 && Math.abs(playerYawErr) < 0.5) {
-          projectiles.fireEnemyBolt(e.position, playerPos, 420);
-          e.weaponCooldown = 2.2 + this.rng.next() * 0.8;
+        if (e.attackWindowOpen && target.active && projectiles && e.weaponCooldown === 0 && inBand) {
+          projectiles.fireEnemyBolt(e.position, playerPos, wp.boltSpeed, {
+            aimPoint: leadAimPoint(e.position, target, wp.boltSpeed, wp.leadFactor),
+            jitterRad: (this.rng.next() * 2 - 1) * wp.jitterRad,
+          });
+          e.weaponCooldown = cooldownRoll();
         }
       } else if (kind === 'laser_gunner') {
         e.weaponCooldown = Math.max(0, (e.weaponCooldown ?? 3.5) - dt);
-        if (
-          target.active &&
-          e.attackWindowOpen &&
-          lasers &&
-          e.weaponCooldown === 0 &&
-          distToPlayer > 220 &&
-          distToPlayer < 980 &&
-          Math.abs(playerYawErr) < 0.55
-        ) {
-          if (lasers.startCharge(e.id, target.id, e.position, playerPos)) {
-            e.weaponCooldown = 5.5 + this.rng.next() * 1.5;
+        if (target.active && e.attackWindowOpen && lasers && e.weaponCooldown === 0 && inBand) {
+          if (
+            lasers.startCharge(e.id, target.id, e.position, playerPos, {
+              trackFraction: wp.laserTrackFraction,
+            })
+          ) {
+            e.weaponCooldown = cooldownRoll();
           }
         }
-      } else {
-        // Fire twin homing missiles when aligned, in range, and the salvo gap has elapsed
+      } else if (kind === 'gunship') {
+        // Primary dorsal fan cannon on its own telegraph cycle.
+        if ((e.telegraphTimer ?? 0) > 0) {
+          e.telegraphTimer = Math.max(0, (e.telegraphTimer ?? 0) - dt);
+          if (e.telegraphTimer === 0 && projectiles) {
+            const fanYawOffsetsRad = Array.from(
+              { length: wp.fanCount },
+              (_, i) => (i - (wp.fanCount - 1) / 2) * wp.fanGapRad
+            );
+            projectiles.fireEnemyBolt(e.position, playerPos, wp.boltSpeed, {
+              aimPoint: leadAimPoint(e.position, target, wp.boltSpeed, wp.leadFactor),
+              fanYawOffsetsRad,
+            });
+          }
+        } else {
+          e.weaponCooldown = Math.max(0, (e.weaponCooldown ?? 5) - dt);
+          if (e.attackWindowOpen && target.active && e.weaponCooldown === 0 && inBand) {
+            e.telegraphTimer = wp.telegraphSec;
+            e.weaponCooldown = cooldownRoll();
+          }
+        }
+        // Secondary twin missile on the shared salvo cycle, like the interceptor.
         e.missileCooldown -= dt;
         if (
           target.active &&
@@ -765,13 +1068,58 @@ export class EnemyManager {
           e.missileCooldown <= 0 &&
           (this.salvoCooldown.get(target.id) ?? 0) <= 0 &&
           distToPlayer > 280 &&
-          distToPlayer < 1000 &&
+          distToPlayer < 1100 &&
           Math.abs(playerYawErr) < 0.48 &&
           missiles.getActiveEnemyMissileCount(target.id) === 0
         ) {
-          e.missileCooldown = 9.0 + this.rng.next() * 4.0;
+          e.missileCooldown = (11 + this.rng.next() * 3) * cdMul;
           this.salvoCooldown.set(target.id, salvoGap);
-          missiles.launchEnemyTwinSalvo(e.position, playerPos, target.id);
+          launchTwinSalvo();
+          events.push({
+            type: 'missileLaunched',
+            ownerId: NO_ID,
+            enemy: true,
+            position: { ...e.position },
+          });
+        }
+      } else if (kind === 'weaver') {
+        // One curvy missile per cycle, no shared salvo gate: frequency is the pressure.
+        e.missileCooldown -= dt;
+        if (
+          target.active &&
+          e.attackWindowOpen &&
+          e.missileCooldown <= 0 &&
+          inBand &&
+          missiles.getActiveEnemyMissileCount(target.id) === 0
+        ) {
+          e.missileCooldown = cooldownRoll();
+          const side = e.id % 2 === 0 ? 1 : -1;
+          missiles.launchEnemyMissile(e.position, playerPos, target.id, {
+            lateralOffset: side * 16,
+            turnRate: wp.missileTurnRate * turnMul,
+            cruiseSpeed: wp.missileCruiseSpeed,
+          });
+          events.push({
+            type: 'missileLaunched',
+            ownerId: NO_ID,
+            enemy: true,
+            position: { ...e.position },
+          });
+        }
+      } else {
+        // Interceptor/aegis: twin homing missiles when aligned, in range, salvo gap elapsed.
+        e.missileCooldown -= dt;
+        if (
+          target.active &&
+          e.attackWindowOpen &&
+          e.missileCooldown <= 0 &&
+          (this.salvoCooldown.get(target.id) ?? 0) <= 0 &&
+          inBand &&
+          missiles.getActiveEnemyMissileCount(target.id) === 0
+        ) {
+          e.missileCooldown = cooldownRoll();
+          this.salvoCooldown.set(target.id, salvoGap);
+          launchTwinSalvo();
           events.push({
             type: 'missileLaunched',
             ownerId: NO_ID,

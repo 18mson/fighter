@@ -90,4 +90,30 @@ describe('LaserSystem (G4)', () => {
     lasers.clearAll();
     expect(lasers.getBeams()).toHaveLength(0);
   });
+
+  it('trackFraction locks the beam earlier than the legacy default (Fase 2)', () => {
+    const enemy = makeEnemy(12);
+    const posA = { x: 0, y: 500, z: 150 };
+    const posB = { x: 400, y: 500, z: 150 };
+    const player = (position: typeof posA) => [{ id: 1, position, alive: true, invulnerable: false }];
+    const noop = () => {};
+
+    // trackFraction 0.6 of 1.2s locks at 0.72s: moving the target at 0.8s no longer steers the beam.
+    const early = new LaserSystem();
+    early.startCharge(enemy.id, 1, enemy.position, posA, { trackFraction: 0.6 });
+    for (let i = 0; i < 7; i++) early.update(0.1, [enemy], player(posA), noop);
+    const lockedEnd = { ...early.getBeams()[0].endPos };
+    early.update(0.1, [enemy], player(posB), noop);
+    early.update(0.1, [enemy], player(posB), noop);
+    expect(early.getBeams()[0].endPos).toEqual(lockedEnd);
+
+    // Legacy default keeps tracking until ~0.95s: the same maneuver still steers it at 0.9s.
+    const legacy = new LaserSystem();
+    legacy.startCharge(enemy.id, 1, enemy.position, posA);
+    for (let i = 0; i < 7; i++) legacy.update(0.1, [enemy], player(posA), noop);
+    const trackingEnd = { ...legacy.getBeams()[0].endPos };
+    legacy.update(0.1, [enemy], player(posB), noop);
+    legacy.update(0.1, [enemy], player(posB), noop);
+    expect(legacy.getBeams()[0].endPos).not.toEqual(trackingEnd);
+  });
 });

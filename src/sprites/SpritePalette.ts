@@ -110,6 +110,20 @@ export const AEGIS_PALETTE: AircraftPalette = {
   engineRim: '#38bdf8',
 };
 
+export const WARDER_PALETTE: AircraftPalette = {
+  hullLight: '#7d8aa0',
+  hullMid: '#4b576c',
+  hullDark: '#2b3446',
+  hullShadow: '#171e2b',
+  accentRed: '#38bdf8',
+  accentOrange: '#7dd3fc',
+  canopyHighlight: '#bae6fd',
+  canopyMain: '#38bdf8',
+  canopyDark: '#075985',
+  engineDark: '#0b1220',
+  engineRim: '#94a3b8',
+};
+
 export const DRONE_PALETTE: AircraftPalette = {
   hullLight: '#64748b',
   hullMid: '#475569',
@@ -122,6 +136,34 @@ export const DRONE_PALETTE: AircraftPalette = {
   canopyDark: '#be123c',
   engineDark: '#09090b',
   engineRim: '#94a3b8',
+};
+
+export const GUNSHIP_PALETTE: AircraftPalette = {
+  hullLight: '#9aa78f',
+  hullMid: '#6b7a63',
+  hullDark: '#3d4a3a',
+  hullShadow: '#222b22',
+  accentRed: '#a3e635',
+  accentOrange: '#facc15',
+  canopyHighlight: '#d9f99d',
+  canopyMain: '#84cc16',
+  canopyDark: '#3f6212',
+  engineDark: '#141a12',
+  engineRim: '#a3b18a',
+};
+
+export const WEAVER_PALETTE: AircraftPalette = {
+  hullLight: '#c4b5fd',
+  hullMid: '#8b7cc4',
+  hullDark: '#55437f',
+  hullShadow: '#2e2452',
+  accentRed: '#2dd4bf',
+  accentOrange: '#5eead4',
+  canopyHighlight: '#ccfbf1',
+  canopyMain: '#14b8a6',
+  canopyDark: '#115e59',
+  engineDark: '#131022',
+  engineRim: '#c4b5fd',
 };
 
 export const BOSS_PALETTE: AircraftPalette = {

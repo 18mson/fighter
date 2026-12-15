@@ -20,6 +20,10 @@ export interface GameSettings {
   keyBindings: KeyBindingsMap;
   /** Rebindable gamepad buttons per action. */
   gamepadBindings: GamepadBindingsMap;
+  /** Whether webcam 3D head-tracking is enabled. */
+  headTrackingEnabled: boolean;
+  /** Head-tracking parallax sensitivity multiplier. */
+  headTrackingSensitivity: number;
 }
 
 const STORAGE_KEY = 'fighter_settings_v1';
@@ -33,6 +37,8 @@ const DEFAULT_SETTINGS: GameSettings = {
   perfectEvadeSlowMo: true,
   keyBindings: {},
   gamepadBindings: {},
+  headTrackingEnabled: false,
+  headTrackingSensitivity: 1.2,
 };
 
 function freshDefaults(): GameSettings {
@@ -69,6 +75,14 @@ export function loadSettings(): GameSettings {
           : DEFAULT_SETTINGS.perfectEvadeSlowMo,
       keyBindings: sanitizeKeyBindings(parsed.keyBindings),
       gamepadBindings: sanitizeGamepadBindings(parsed.gamepadBindings),
+      headTrackingEnabled:
+        typeof parsed.headTrackingEnabled === 'boolean'
+          ? parsed.headTrackingEnabled
+          : DEFAULT_SETTINGS.headTrackingEnabled,
+      headTrackingSensitivity:
+        typeof parsed.headTrackingSensitivity === 'number'
+          ? Math.max(0.2, Math.min(3.0, parsed.headTrackingSensitivity))
+          : DEFAULT_SETTINGS.headTrackingSensitivity,
     };
   } catch {
     return freshDefaults();

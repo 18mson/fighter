@@ -391,7 +391,16 @@ export class MissileSystem {
     });
   }
 
-  launchEnemyTwinSalvo(origin: Vector3, targetPos: Vector3, targetPlayerId: PlayerId = 0): void {
+  /**
+   * Launches one enemy homing missile offset to one flank of the aim line.
+   * Defaults reproduce the legacy twin-salvo missile exactly.
+   */
+  launchEnemyMissile(
+    origin: Vector3,
+    targetPos: Vector3,
+    targetPlayerId: PlayerId = 0,
+    opts: { lateralOffset?: number; turnRate?: number; cruiseSpeed?: number } = {}
+  ): void {
     const dx = targetPos.x - origin.x;
     const dy = targetPos.y - origin.y;
     const dz = targetPos.z - origin.z;
@@ -400,29 +409,35 @@ export class MissileSystem {
     const fy = dy / dist;
     const fz = dz / dist;
 
-    // Wing offset so the pair stays visibly separate
+    // Wing offset so the missile stays visibly separate from its salvo mates
+    const lateral = opts.lateralOffset ?? 16;
     const lenXY = Math.hypot(fx, fy) || 1;
     const rx = fy / lenXY;
     const ry = -fx / lenXY;
+    const side = lateral < 0 ? -1 : 1;
 
+    this.spawn({
+      owner: 'enemy',
+      position: {
+        x: origin.x + rx * side * Math.abs(lateral),
+        y: origin.y + ry * side * Math.abs(lateral),
+        z: origin.z - 2,
+      },
+      direction: { x: fx, y: fy, z: fz },
+      launchSpeed: 130,
+      cruiseSpeed: opts.cruiseSpeed ?? 235,
+      rampTime: 0.55,
+      turnRate: opts.turnRate ?? 2.6,
+      life: 5.5,
+      targetId: targetPlayerId,
+      targetKind: 'player',
+      lateralOffset: lateral,
+    });
+  }
+
+  launchEnemyTwinSalvo(origin: Vector3, targetPos: Vector3, targetPlayerId: PlayerId = 0): void {
     for (const side of [-1, 1]) {
-      this.spawn({
-        owner: 'enemy',
-        position: {
-          x: origin.x + rx * side * 16,
-          y: origin.y + ry * side * 16,
-          z: origin.z - 2,
-        },
-        direction: { x: fx, y: fy, z: fz },
-        launchSpeed: 130,
-        cruiseSpeed: 235,
-        rampTime: 0.55,
-        turnRate: 2.6,
-        life: 5.5,
-        targetId: targetPlayerId,
-        targetKind: 'player',
-        lateralOffset: side * 16,
-      });
+      this.launchEnemyMissile(origin, targetPos, targetPlayerId, { lateralOffset: side * 16 });
     }
   }
 
