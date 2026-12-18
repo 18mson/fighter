@@ -73,5 +73,5 @@ export function disc(ctx: CanvasRenderingContext2D, cx: number, cy: number, r: n
 }
 
 export function font(ctx: CanvasRenderingContext2D, L: Layout, size = 5): void {
-  ctx.font = `bold ${Math.max(5, rd(size * L.s))}px monospace`;
+  ctx.font = `600 ${Math.max(6, rd(size * L.s))}px system-ui, -apple-system, sans-serif`;
 }
