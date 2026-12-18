@@ -1,5 +1,19 @@
 import type { AircraftState } from '../types';
 
+import {
+  playSynthTone,
+  synthBoostIgnite,
+  synthBuffChord,
+  synthEvadeWhoosh,
+  synthHeartbeat,
+  synthLockSnap,
+  synthMissilePass,
+  synthPerfectEvade,
+  synthPerfectHeal,
+  synthRescueFlyby,
+  type SfxContext,
+} from './SfxSynth';
+
 export interface SpatialAudio {
   distance: number;
   pan: number;
@@ -74,6 +88,10 @@ export class SoundEngine {
   private windGain: GainNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
   private effects = new Map<string, AudioBuffer>();
+  private missileWarningSource: AudioBufferSourceNode | null = null;
+  private missileWarningGain: GainNode | null = null;
+  private missileWarningEndAt = 0;
+  private missileWarningCooldownUntil = 0;
   private muted = false;
 
   unlock(): void {
@@ -99,6 +117,7 @@ export class SoundEngine {
     void this.loadEffect('laser', '/audio/laser-fire.mp3');
     void this.loadEffect('rocket', '/audio/rocket-launch.mp3');
     void this.loadEffect('impact', '/audio/aircraft-impact.mp3');
+    void this.loadEffect('missileWarning', '/audio/missile-lock-warning.mp3');
 
     // Create reusable white noise buffer
     const sampleRate = this.ctx.sampleRate;
@@ -261,16 +280,51 @@ export class SoundEngine {
   setPaused(paused: boolean): void {
     if (!this.ctx || !paused) return;
     const now = this.ctx.currentTime;
-    this.engineGain?.gain.setTargetAtTime(0, now, 0.05);
-    this.windGain?.gain.setTargetAtTime(0, now, 0.05);
-    this.rescueGain?.gain.setTargetAtTime(0, now, 0.05);
-    this.rescueWindGain?.gain.setTargetAtTime(0, now, 0.05);
-    this.bossGain?.gain.setTargetAtTime(0, now, 0.05);
-    this.bossWindGain?.gain.setTargetAtTime(0, now, 0.05);
+    const silence = (g: GainNode | null): void => {
+      if (!g) return;
+      g.gain.cancelScheduledValues(now);
+      g.gain.setTargetAtTime(0, now, 0.02);
+    };
+    silence(this.engineGain);
+    silence(this.windGain);
+    silence(this.rescueGain);
+    silence(this.rescueWindGain);
+    silence(this.bossGain);
+    silence(this.bossWindGain);
+    this.stopMissileWarning();
+  }
+
+  /** Tears down the AudioContext and all looping sources when leaving a run (e.g. back to Home). */
+  dispose(): void {
+    this.stopMissileWarning();
+    for (const src of [this.engineSource, this.rescueSource, this.bossSource]) {
+      try {
+        src?.stop();
+      } catch {
+        // Source may not have started or already stopped.
+      }
+    }
+    this.engineSource = null;
+    this.rescueSource = null;
+    this.bossSource = null;
+    this.engineGain = null;
+    this.windGain = null;
+    this.rescueGain = null;
+    this.rescueWindGain = null;
+    this.bossGain = null;
+    this.bossWindGain = null;
+    const ctx = this.ctx;
+    this.ctx = null;
+    this.masterGain = null;
+    this.masterFilter = null;
+    if (ctx && ctx.state !== 'closed') {
+      void ctx.close();
+    }
   }
 
   setMuted(muted: boolean): void {
     this.muted = muted;
+    if (muted) this.stopMissileWarning();
     if (this.masterGain && this.ctx) {
       this.masterGain.gain.setTargetAtTime(muted ? 0 : 0.35, this.ctx.currentTime, 0.04);
     }
@@ -501,6 +555,76 @@ export class SoundEngine {
     osc.stop(now + 0.09);
   }
 
+  /**
+   * Plays missile-lock-warning.mp3 timed so it finishes right at `minTti` (impact),
+   * starting from `duration - minTti`, with cooldown and immediate cancellation.
+   */
+  syncMissileWarning(active: boolean, minTti: number): boolean {
+    if (!this.ctx || !this.masterGain) return false;
+    const buffer = this.effects.get('missileWarning');
+    if (!buffer) return false;
+
+    if (!active || this.muted || !Number.isFinite(minTti) || minTti > buffer.duration) {
+      this.stopMissileWarning();
+      return true;
+    }
+
+    const now = this.ctx.currentTime;
+    const remaining = this.missileWarningEndAt - now;
+    if (this.missileWarningSource && remaining > 0.02) {
+      // Re-sync only if a significantly closer missile appears and cooldown has elapsed.
+      if (remaining - minTti > 0.45 && now >= this.missileWarningCooldownUntil) {
+        this.stopMissileWarning();
+      } else {
+        return true;
+      }
+    }
+
+    if (now < this.missileWarningCooldownUntil) return true;
+    if (this.ctx.state === 'suspended') {
+      void this.ctx.resume();
+    }
+
+    const offset = Math.max(0, Math.min(buffer.duration - 0.05, buffer.duration - minTti));
+    const source = this.ctx.createBufferSource();
+    const gain = this.ctx.createGain();
+    source.buffer = buffer;
+    gain.gain.setValueAtTime(0.85, now);
+    source.connect(gain);
+    gain.connect(this.masterGain);
+    source.start(now, offset);
+
+    this.missileWarningSource = source;
+    this.missileWarningGain = gain;
+    this.missileWarningEndAt = now + (buffer.duration - offset);
+    this.missileWarningCooldownUntil = now + 0.35;
+    source.onended = () => {
+      if (this.missileWarningSource === source) {
+        this.missileWarningSource = null;
+        this.missileWarningGain = null;
+        this.missileWarningEndAt = 0;
+      }
+    };
+    return true;
+  }
+
+  /** Stops any active missile-lock warning clip cleanly without clicks. */
+  stopMissileWarning(): void {
+    if (!this.ctx || !this.missileWarningSource) return;
+    const now = this.ctx.currentTime;
+    const src = this.missileWarningSource;
+    const gain = this.missileWarningGain;
+    this.missileWarningSource = null;
+    this.missileWarningGain = null;
+    this.missileWarningEndAt = 0;
+    gain?.gain.setTargetAtTime(0, now, 0.01);
+    try {
+      src.stop(now + 0.03);
+    } catch {
+      // Source may have already ended.
+    }
+  }
+
   private tone(
     type: OscillatorType,
     fromHz: number,
@@ -509,181 +633,69 @@ export class SoundEngine {
     durationSec: number,
     peakGain: number
   ): void {
-    if (!this.ctx || !this.masterGain) return;
-    const osc = this.ctx.createOscillator();
-    const gain = this.ctx.createGain();
-    osc.type = type;
-    osc.frequency.setValueAtTime(Math.max(20, fromHz), startAt);
-    osc.frequency.exponentialRampToValueAtTime(Math.max(20, toHz), startAt + durationSec);
-    gain.gain.setValueAtTime(0.001, startAt);
-    gain.gain.exponentialRampToValueAtTime(peakGain, startAt + 0.015);
-    gain.gain.exponentialRampToValueAtTime(0.001, startAt + durationSec);
-    osc.connect(gain);
-    gain.connect(this.masterGain);
-    osc.start(startAt);
-    osc.stop(startAt + durationSec + 0.02);
+    const sfx = this.sfxContext();
+    if (sfx) playSynthTone(sfx, type, fromHz, toHz, startAt, durationSec, peakGain);
   }
 
-  /**
-   * Avionics-style lock confirmation: three short radar pulses, then a steady
-   * higher tone once the lock is solid.
-   */
+  private sfxContext(spatial?: SpatialAudio): SfxContext | null {
+    if (!this.ctx || !this.masterGain || this.muted) return null;
+    return {
+      ctx: this.ctx,
+      masterGain: this.masterGain,
+      noiseBuffer: this.noiseBuffer,
+      connectOneShot: (gain) => this.connectOneShot(gain, spatial),
+    };
+  }
+
   playLockSnap(): void {
-    if (!this.ctx || this.muted) return;
-    const now = this.ctx.currentTime;
-    this.tone('sine', 1250, 1250, now, 0.045, 0.12);
-    this.tone('sine', 1250, 1250, now + 0.07, 0.045, 0.12);
-    this.tone('sine', 1250, 1250, now + 0.14, 0.045, 0.12);
-    this.tone('sine', 1568, 1568, now + 0.21, 0.16, 0.17);
+    const sfx = this.sfxContext();
+    if (sfx) synthLockSnap(sfx);
   }
 
   /** Air-rush sweep as the rescue jet streaks past at rendezvous / departure. */
   playRescueFlyby(spatial?: SpatialAudio, departing = false): void {
-    if (!this.ctx || !this.masterGain || !this.noiseBuffer || this.muted) return;
-    const now = this.ctx.currentTime;
-    const src = this.ctx.createBufferSource();
-    src.buffer = this.noiseBuffer;
-    const filter = this.ctx.createBiquadFilter();
-    filter.type = 'bandpass';
-    const dur = departing ? 0.9 : 0.55;
-    if (departing) {
-      filter.frequency.setValueAtTime(1800, now);
-      filter.frequency.exponentialRampToValueAtTime(420, now + dur);
-    } else {
-      filter.frequency.setValueAtTime(420, now);
-      filter.frequency.exponentialRampToValueAtTime(2300, now + dur * 0.45);
-      filter.frequency.exponentialRampToValueAtTime(700, now + dur);
-    }
-    const gain = this.ctx.createGain();
-    gain.gain.setValueAtTime(0.001, now);
-    gain.gain.exponentialRampToValueAtTime(departing ? 0.3 : 0.38, now + dur * 0.4);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + dur);
-    src.connect(filter);
-    filter.connect(gain);
-    this.connectOneShot(gain, spatial);
-    src.start(now);
-    src.stop(now + dur + 0.02);
-    this.tone('sine', departing ? 95 : 70, departing ? 48 : 110, now, dur * 0.7, 0.18);
+    const sfx = this.sfxContext(spatial);
+    if (sfx) synthRescueFlyby(sfx, departing);
   }
 
   /** Air whoosh with a low thump when afterburner ignites. */
   playBoostIgnite(): void {
-    if (!this.ctx || !this.masterGain || !this.noiseBuffer || this.muted) return;
-    const now = this.ctx.currentTime;
-    const src = this.ctx.createBufferSource();
-    src.buffer = this.noiseBuffer;
-    const filter = this.ctx.createBiquadFilter();
-    filter.type = 'bandpass';
-    filter.frequency.setValueAtTime(280, now);
-    filter.frequency.exponentialRampToValueAtTime(950, now + 0.22);
-    const gain = this.ctx.createGain();
-    gain.gain.setValueAtTime(0.001, now);
-    gain.gain.exponentialRampToValueAtTime(0.22, now + 0.08);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.3);
-    src.connect(filter);
-    filter.connect(gain);
-    gain.connect(this.masterGain);
-    src.start(now);
-    src.stop(now + 0.31);
-    this.tone('sine', 85, 46, now, 0.28, 0.3);
+    const sfx = this.sfxContext();
+    if (sfx) synthBoostIgnite(sfx);
   }
 
   /** Rising three-note chord when a buff is taken / level rises. */
   playBuffChord(): void {
-    if (!this.ctx || this.muted) return;
-    const now = this.ctx.currentTime;
-    this.tone('sine', 523, 523, now, 0.32, 0.12);
-    this.tone('sine', 659, 659, now + 0.06, 0.32, 0.12);
-    this.tone('sine', 784, 784, now + 0.12, 0.4, 0.14);
+    const sfx = this.sfxContext();
+    if (sfx) synthBuffChord(sfx);
   }
 
   /** Double low thump, scheduled roughly once a second at critical hull. */
   playHeartbeat(): void {
-    if (!this.ctx || this.muted) return;
-    const now = this.ctx.currentTime;
-    this.tone('sine', 62, 40, now, 0.14, 0.4);
-    this.tone('sine', 58, 38, now + 0.18, 0.12, 0.28);
+    const sfx = this.sfxContext();
+    if (sfx) synthHeartbeat(sfx);
   }
 
   /** Quick rising charge chirp when a perfect evade refills hull HP. */
   playPerfectHeal(): void {
-    if (!this.ctx || !this.masterGain || this.muted) return;
-    const now = this.ctx.currentTime;
-    const osc = this.ctx.createOscillator();
-    const gain = this.ctx.createGain();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(520, now);
-    osc.frequency.exponentialRampToValueAtTime(1180, now + 0.16);
-    gain.gain.setValueAtTime(0.001, now);
-    gain.gain.exponentialRampToValueAtTime(0.16, now + 0.04);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
-    osc.connect(gain);
-    gain.connect(this.masterGain);
-    osc.start(now);
-    osc.stop(now + 0.23);
+    const sfx = this.sfxContext();
+    if (sfx) synthPerfectHeal(sfx);
   }
 
   /** Deep thump layered under the evade whoosh when the roll was perfect. */
   playPerfectEvade(): void {
-    if (!this.ctx || !this.masterGain || this.muted) return;
-    const now = this.ctx.currentTime;
-    const osc = this.ctx.createOscillator();
-    const punchGain = this.ctx.createGain();
-    osc.type = 'triangle';
-    osc.frequency.setValueAtTime(120, now);
-    osc.frequency.exponentialRampToValueAtTime(42, now + 0.3);
-    punchGain.gain.setValueAtTime(0.5, now);
-    punchGain.gain.exponentialRampToValueAtTime(0.001, now + 0.34);
-    osc.connect(punchGain);
-    punchGain.connect(this.masterGain);
-    osc.start(now);
-    osc.stop(now + 0.35);
+    const sfx = this.sfxContext();
+    if (sfx) synthPerfectEvade(sfx);
   }
 
   /** Short doppler-ish streak as a dodged missile passes, panned to its side. */
   playMissilePass(side: number): void {
-    if (!this.ctx || !this.masterGain || !this.noiseBuffer || this.muted) return;
-    const now = this.ctx.currentTime;
-    const src = this.ctx.createBufferSource();
-    src.buffer = this.noiseBuffer;
-    const filter = this.ctx.createBiquadFilter();
-    filter.type = 'bandpass';
-    filter.frequency.setValueAtTime(500, now);
-    filter.frequency.exponentialRampToValueAtTime(2400, now + 0.12);
-    filter.frequency.exponentialRampToValueAtTime(300, now + 0.24);
-    const gain = this.ctx.createGain();
-    gain.gain.setValueAtTime(0.001, now);
-    gain.gain.exponentialRampToValueAtTime(0.22, now + 0.1);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.25);
-    const panner = this.ctx.createStereoPanner();
-    panner.pan.value = Math.max(-1, Math.min(1, side));
-    src.connect(filter);
-    filter.connect(gain);
-    gain.connect(panner);
-    panner.connect(this.masterGain);
-    src.start(now);
-    src.stop(now + 0.26);
+    const sfx = this.sfxContext();
+    if (sfx) synthMissilePass(sfx, side);
   }
 
   playEvadeWhoosh(): void {
-    if (!this.ctx || !this.masterGain || !this.noiseBuffer || this.muted) return;
-    const now = this.ctx.currentTime;
-    const src = this.ctx.createBufferSource();
-    src.buffer = this.noiseBuffer;
-
-    const filter = this.ctx.createBiquadFilter();
-    filter.type = 'bandpass';
-    filter.frequency.setValueAtTime(1200, now);
-    filter.frequency.exponentialRampToValueAtTime(220, now + 0.35);
-
-    const gain = this.ctx.createGain();
-    gain.gain.setValueAtTime(0.28, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.36);
-
-    src.connect(filter);
-    filter.connect(gain);
-    gain.connect(this.masterGain);
-    src.start(now);
-    src.stop(now + 0.37);
+    const sfx = this.sfxContext();
+    if (sfx) synthEvadeWhoosh(sfx);
   }
 }

@@ -246,38 +246,44 @@ export class Game {
     }
   }
 
-  /** One fixed simulation tick. */
-  private update(dt: number): void {
+  /**
+   * Handles modal/pause states that freeze simulation ticks, keeping audio silenced
+   * and input edges flushed. Returns true when the tick should stop early.
+   */
+  private handleFrozenState(): boolean {
     if (this.practiceDirector) {
       const practice = usePracticeStore.getState();
       if (practice.active) {
         this.practiceDirector.syncForCurrentStep(this.presenter.camera.getMode());
         if (practice.phase === 'intro') {
+          this.presenter.silenceAudio();
           if (this.input.wasJustPressed('Enter')) practice.beginStep();
           else if (this.input.wasJustPressed('Tab')) practice.skipStep();
           this.input.endFrame();
-          return;
+          return true;
         }
         if (practice.phase === 'finished') {
+          this.presenter.silenceAudio();
           this.input.endFrame();
-          return;
+          return true;
         }
         if (this.input.wasJustPressed('Tab')) {
           practice.skipStep();
           this.practiceDirector.syncForCurrentStep(this.presenter.camera.getMode());
           this.input.endFrame();
-          return;
+          return true;
         }
         if (practice.stepCompleted && this.input.wasJustPressed('Enter')) {
           practice.nextStep();
           this.practiceDirector.syncForCurrentStep(this.presenter.camera.getMode());
           this.input.endFrame();
-          return;
+          return true;
         }
       }
     }
 
     if (useGameStore.getState().rerollConfirm.open) {
+      this.presenter.silenceAudio();
       if (this.input.wasJustPressed('Escape')) {
         useGameStore.getState().closeRerollConfirm();
         this.input.endFrame();
@@ -287,7 +293,7 @@ export class Game {
       } else {
         this.input.endFrame();
       }
-      return;
+      return true;
     }
 
     if (this.presenter.isBuffModalOpen()) {
@@ -297,8 +303,9 @@ export class Game {
       else if (this.input.wasJustPressed('Digit4')) this.presenter.pickBuffIndex(3);
       // Offline the world holds still while you choose; online it never pauses.
       if (this.sim.mode.pauseOnBuffPick && this.driver.kind === 'offline') {
+        this.presenter.silenceAudio();
         this.input.endFrame();
-        return;
+        return true;
       }
     }
 
@@ -308,10 +315,18 @@ export class Game {
     // Offline pause (ESC / controller Start / HUD button): world and
     // presentation timers freeze, render continues.
     if (this.presenter.isPaused()) {
+      this.presenter.silenceAudio();
       readGamepadIntent(); // keep just-pressed edge tracking fresh while paused
       this.input.endFrame();
-      return;
+      return true;
     }
+
+    return false;
+  }
+
+  /** One fixed simulation tick. */
+  private update(dt: number): void {
+    if (this.handleFrozenState()) return;
 
     if (!this.frozen) {
       const intent = readLocalIntent(this.input, this.keyBindings, this.gamepadBindings);

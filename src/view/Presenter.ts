@@ -1,4 +1,5 @@
-import { comboPitch, rescueGainScale, SoundEngine, type SpatialAudio } from '../audio/SoundEngine';
+import { rescueGainScale, SoundEngine, type SpatialAudio } from '../audio/SoundEngine';
+import { handleSimAudioEvent } from './AudioDirector';
 import { RESCUE_TIMELINE } from '../entities/EjectionSequence';
 import { CameraController } from '../camera/CameraController';
 import { RescueCamera } from '../camera/RescueCamera';
@@ -31,6 +32,7 @@ import { CARRIER_CARVE_PROFILE, JET_CARVE_PROFILE, MECH_CARVE_PROFILE } from '..
 import type { World } from '../world/World';
 import type { WeatherMode } from '../world/Ocean';
 import { EnemyView } from './EnemyView';
+import { syncHudToStore, type HudSyncTracker } from './HudSync';
 import { TimeDilation, type DilationPulse } from './TimeDilation';
 import {
   primaryKeyLabel,
@@ -139,8 +141,7 @@ export class Presenter {
   private lastLocalPos: Vector3 | null = null;
   private ringSmooth = 0;
   private warningBeepTimer = 0;
-  private lastHudPushMs = 0;
-  private lastHudKey = '';
+  private readonly hudSync: HudSyncTracker = { lastKey: '', lastPushMs: 0 };
   private objectiveHint = '';
   private objectiveHintTimer = 0;
   /** Weather to restore after a Storm-modifier level (null = no storm override active). */
@@ -229,7 +230,13 @@ export class Presenter {
   destroy(): void {
     window.removeEventListener('resize', this.onWindowResize);
     this.headTracker.stop();
+    this.sound.dispose();
     useGameStore.getState().reset();
+  }
+
+  /** Silences looping engine/wind audio while the simulation is frozen (pause, buff pick, menus). */
+  silenceAudio(): void {
+    this.sound.setPaused(true);
   }
 
   // ───────────────────────────── queries used by Game ─────────────────────────────
@@ -654,7 +661,9 @@ export class Presenter {
       this.ringSmooth = Math.min(0.999, expLerp(this.ringSmooth, incoming.ringProgress, 18, dt));
     }
 
-    if (!local.ejection.isActive() && incoming.count > 0) {
+    const warningActive = !local.ejection.isActive() && incoming.count > 0;
+    const handledByClip = this.sound.syncMissileWarning(warningActive, incoming.minTti);
+    if (warningActive && !handledByClip) {
       this.warningBeepTimer -= dt;
       if (this.warningBeepTimer <= 0) {
         this.sound.playWarningBeep(incoming.inEvadeWindow);
@@ -676,13 +685,19 @@ export class Presenter {
 
   private handleEvent(ev: SimEvent): void {
     const mine = (id: PlayerId): boolean => id === this.localId;
+    handleSimAudioEvent(this.sound, ev, {
+      sim: this.sim,
+      localId: this.localId,
+      comboCount: this.comboCount,
+      slowMoEnabled: this.deps.slowMoEnabled !== false,
+      spatialAudio: (pos) => this.spatialAudio(pos),
+    });
     switch (ev.type) {
       case 'cannonFired':
         {
           const shooter = this.sim.getPlayer(ev.ownerId);
           if (shooter) {
             this.particles.emitMuzzleFlash(shooter.state.position, shooter.state.yaw, shooter.state.pitch);
-            this.sound.playShoot(mine(ev.ownerId) ? undefined : this.spatialAudio(shooter.state.position));
           }
         }
         break;
@@ -694,18 +709,13 @@ export class Presenter {
         const yawTo = Math.atan2(dx, dy);
         const pitchTo = Math.atan2(dz, Math.hypot(dx, dy));
         this.particles.emitMuzzleFlash(ev.from, yawTo, pitchTo);
-        this.sound.playShoot(this.spatialAudio(ev.from), 0.32, 0.92);
         break;
       }
-      case 'missileLaunched':
-        this.sound.playMissileLaunch(!ev.enemy && !mine(ev.ownerId) ? this.spatialAudio(ev.position) : undefined);
-        break;
       case 'levelPhase': {
         if (ev.phase === 'boss_intro') {
           // Telegraph beat: letterbox on, distant approach rumble.
           this.bossCinematicActive = true;
           this.bossStingPlayed = false;
-          this.sound.playRescueFlyby(undefined, false);
         } else if (ev.phase === 'boss') {
           this.bossCinematicActive = true;
           const bossState = this.sim.boss.getState();
@@ -727,7 +737,6 @@ export class Presenter {
       }
       case 'explosion':
         this.particles.emitExplosion(ev.position, ev.size);
-        if (ev.size !== 18 && ev.size !== 34) this.sound.playExplosion();
         break;
       case 'spark':
         this.particles.emitSpark(ev.position, ev.count);
@@ -735,7 +744,6 @@ export class Presenter {
       case 'emp':
         this.particles.emitSpark(ev.position, 22);
         this.particles.emitShockwaveRing(ev.position, 22);
-        if (mine(ev.playerId)) this.sound.playEvadeWhoosh();
         break;
       case 'flareZone':
         if (!mine(ev.playerId)) break;
@@ -746,13 +754,9 @@ export class Presenter {
           durationSec: ev.durationSec,
         });
         break;
-      case 'repair':
-        if (mine(ev.playerId)) this.sound.playWarningBeep(false);
-        break;
       case 'perfectHeal':
         if (!mine(ev.playerId)) break;
         this.perfectHealAmount = ev.amount;
-        this.sound.playPerfectHeal();
         this.particles.emitSpark(ev.position, 14);
         break;
       case 'killHeal':
@@ -763,7 +767,6 @@ export class Presenter {
         if (!mine(ev.playerId)) break;
         this.showTransientBanner('SECOND WIND!', 1.8);
         this.particles.emitShockwaveRing(ev.position, 26);
-        this.sound.playWarningBeep(false);
         break;
       case 'reactiveArmor':
         this.particles.emitArmorFlash(ev.position);
@@ -771,7 +774,6 @@ export class Presenter {
         break;
       case 'evade':
         if (!mine(ev.playerId)) break;
-        this.sound.playEvadeWhoosh();
         if (ev.result === 'perfect') {
           this.evadeFeedback = 'perfect';
           this.evadeFeedbackTimer = 1.4;
@@ -785,7 +787,6 @@ export class Presenter {
                 ? { minScale: 0.22, attackSec: 0.05, holdEndSec: 0.9, totalSec: 1.5 }
                 : undefined;
             this.dilation.trigger(nowMs, pulse);
-            this.sound.playPerfectEvade();
           }
         } else if (ev.result === 'evaded') {
           this.evadeFeedback = 'evaded';
@@ -797,7 +798,6 @@ export class Presenter {
         break;
       case 'missilePass':
         if (!mine(ev.playerId)) break;
-        this.sound.playMissilePass(ev.side);
         this.particles.emitSpark(ev.position, 8);
         this.particles.emitWingtipVapor(this.local.state);
         this.shakeIntensity = Math.max(this.shakeIntensity, 2.5);
@@ -809,11 +809,9 @@ export class Presenter {
         if (!mine(ev.playerId)) break;
         this.grazeTimer = 0.9;
         this.particles.emitSpark(ev.position, 10);
-        this.sound.playMissilePass(0);
         break;
       case 'missileDetonate':
         this.particles.emitExplosion(ev.position, ev.intercept ? 16 : 10);
-        this.sound.playExplosion(this.spatialAudio(ev.position), 0.9);
         if (ev.intercept) {
           this.triggerDilation(HITSTOP_PULSE);
           this.shakeIntensity = Math.max(this.shakeIntensity, 2);
@@ -825,14 +823,8 @@ export class Presenter {
         break;
       case 'wreckImpact':
         this.particles.emitExplosion(ev.position, 24);
-        this.sound.playExplosion(this.spatialAudio(ev.position));
         break;
       case 'playerHit':
-        if (!ev.fatal && ev.weapon === 'missile') {
-          const victim = this.sim.getPlayer(ev.playerId);
-          const impactPosition = victim?.state.position ?? ev.position;
-          this.sound.playExplosion(ev.playerId === this.localId ? undefined : this.spatialAudio(impactPosition));
-        }
         if (mine(ev.attackerId) && ev.playerId !== this.localId) this.hitMarkerTimer = 0.32;
         if (mine(ev.playerId)) {
           if (!ev.fatal) this.shakeIntensity = 4.5;
@@ -848,12 +840,9 @@ export class Presenter {
         break;
       case 'playerCrashed':
         if (ev.playerId === this.localId) {
-          this.sound.playPlayerCrash();
           this.shakeIntensity = 6.5;
           this.comboCount = 0;
           this.comboTimer = 0;
-        } else {
-          this.sound.playExplosion(this.spatialAudio(ev.position));
         }
         break;
       case 'ejectionStarted':
@@ -871,7 +860,6 @@ export class Presenter {
           }
           this.comboCount += 1;
           this.comboTimer = COMBO_WINDOW_SEC;
-          this.sound.playExplosion(undefined, comboPitch(this.comboCount));
           this.particles.emitShockwaveRing(ev.position, 18);
           const destroyed = this.sim.enemies.getEnemyById(ev.enemyId);
           const isBossKill = destroyed?.isBoss === true;
@@ -966,158 +954,57 @@ export class Presenter {
     const cameraMode = this.camera.getMode();
     const cockpitHudVisible = this.camera.isCockpitSettled();
 
-    const gameStore = useGameStore.getState();
-    const nowMs = performance.now();
-    const ejectionPhase = local.ejection.getPhase();
     const incoming = local.incoming ?? EMPTY_INCOMING_STATUS;
-    const hitMarker = this.hitMarkerTimer > 0;
-    const damageVisible = this.damageDirectionTimer > 0;
     const lockedReady = lockProgress >= 1;
+    const trackerStatus = this.headTracker.getStatus();
     const dir = this.sim.levelDirector;
     const missionProg = dir ? dir.getMissionProgress() : null;
-    const mission = dir && missionProg
-      ? {
-          phase: dir.phase,
-          levelName: dir.levelDef.name,
-          label: missionProg.label,
-          current: missionProg.current,
-          target: missionProg.target,
-          modifiers: dir.getCurrentModifiers().map((m) => ({ name: m.name, description: m.description })),
-        }
-      : null;
     const laserWarning = this.sim.lasers.hasWarningFor(this.localId);
-    const bossState = this.sim.boss.getState();
-    const boss = bossState && bossState.alive
-      ? {
-          displayName: bossState.displayName,
-          health: bossState.health,
-          maxHealth: bossState.maxHealth,
-          phase: bossState.phase,
-          maxPhases: bossState.maxPhases,
-          invulnerable: this.sim.isBossShielded(),
-        }
-      : null;
-    const trackerStatus = this.headTracker.getStatus();
-    const hudKey = `${trackerStatus}|${cameraMode}|${cockpitHudVisible ? 1 : 0}|${this.renderer.quality}|${this.world.weather}|${this.sound.isMuted()}|${ejectionPhase}|${local.ejection.getCharacter()}|${hitMarker}|${damageVisible}|${this.evadeFeedback}|${evadeReady}|${incoming.inEvadeWindow}|${incoming.count}|${local.score}|${local.deaths}|${local.progression.level}|${missionProg?.current ?? local.progression.killsInLevel}|${mission?.phase ?? ''}|${boss?.phase ?? 0}|${local.regen.active ? 1 : 0}|${laserWarning ? 1 : 0}|${this.sim.matchResult ? 1 : 0}|${lockedReady}|${local.weapons.cannonOverheated}|${this.objectiveHintTimer > 0 ? this.objectiveHint : ''}|${this.comboCount}|${this.grazeTimer > 0 ? 1 : 0}|${this.transientBanner ?? ''}|${this.evadeFeedback === 'perfect' ? this.perfectChain : 0}|${this.paused ? 1 : 0}|${this.bossCinematicActive ? 1 : 0}`;
-
-    if (hudKey !== this.lastHudKey || nowMs - this.lastHudPushMs >= 50) {
-      this.lastHudKey = hudKey;
-      this.lastHudPushMs = nowMs;
-
-      gameStore.setHud({
-        aircraft: local.state,
-        maxHealth: local.maxHealth,
-        level: dir ? dir.level : local.progression.level,
-        killsInLevel: missionProg ? missionProg.current : local.progression.killsInLevel,
-        killsRequired: missionProg ? missionProg.target : local.progression.killsRequired,
-        empUnlocked: mods.empUnlocked,
-        empCooldown: local.cooldowns.emp,
-        repairUnlocked: mods.repairUnlocked,
-        repairCooldown: local.cooldowns.repair,
-        activeBuffs: local.progression.activeBuffs,
-        cameraMode,
-        cockpitHudVisible,
-        headTrackingEnabled: this.settings.headTrackingEnabled ?? false,
-        headTrackingStatus: trackerStatus,
-        headTrackingError: this.headTracker.getErrorMessage(),
-        headTrackingSensitivity: this.settings.headTrackingSensitivity,
-        quality: this.renderer.quality,
-        seed: this.sim.levelDirector ? this.sim.seed : this.world.seed,
-        mouseSteer: this.deps.input.isMouseSteerEnabled(),
-        weather: this.world.weather,
-        muted: this.sound.isMuted(),
-        score: local.score,
-        bestScore: this.settings.bestScore,
-        deaths: local.deaths,
-        trainingMode: Boolean(this.sim.mode.noGameOver),
-        directorMode: this.sim.levelDirector !== null,
-        runSeed: this.sim.levelDirector ? this.sim.seed : undefined,
-        ejectionPhase,
-        ejectionRemainingSec: local.ejection.getRemainingSeconds(),
-        ejectionCharacter: local.ejection.getCharacter(),
-        lockProgress,
-        lock2Progress,
-        mechHands: local.character === 'mech-trooper' ? mechHands : undefined,
-        missileCooldown: local.weapons.missileCooldown,
-        cannonEnergy: local.weapons.cannonEnergy,
-        cannonOverheated: local.weapons.cannonOverheated,
-        incoming,
-        evadeFeedback: this.evadeFeedback,
-        perfectHealAmount: this.perfectHealAmount,
-        perfectChain: this.evadeFeedback === 'perfect' ? this.perfectChain : 0,
-        comboCount: this.comboTimer > 0 ? this.comboCount : 0,
-        grazeActive: this.grazeTimer > 0,
-        transientBanner: this.transientBanner,
-        paused: this.paused,
-        allowPause: this.deps.allowPause === true,
-        cinematicActive: this.bossCinematicActive,
-        evadeKeyLabel: primaryKeyLabel(this.keyBindings, 'evade'),
-        fireCannonKeyLabel: primaryKeyLabel(this.keyBindings, 'fireCannon'),
-        fireMissileKeyLabel: primaryKeyLabel(this.keyBindings, 'fireMissile'),
-        rearMissileKeyLabel: primaryKeyLabel(this.keyBindings, 'rearMissile'),
-        evadeReady,
-        pvp: this.sim.mode.kind === 'pvp'
-          ? {
-              localPlayerId: this.localId,
-              elapsed: this.sim.matchElapsed,
-              limit: this.sim.mode.pvpRules?.limit ?? 'kills',
-              timeLimitSeconds: this.sim.mode.pvpRules?.timeLimitSeconds ?? 300,
-              killLimit: this.sim.mode.pvpRules?.killLimit ?? 10,
-              result: this.sim.matchResult,
-              players: [...this.sim.players.values()].map((p) => ({
-                id: p.id,
-                name: p.name,
-                team: p.team,
-                kills: p.score,
-                deaths: p.deaths,
-                phase: p.phase,
-                respawnTimer: p.respawnTimer,
-                invulnerabilityTimer: p.invulnerabilityTimer,
-              })),
-            }
-          : null,
-        hitMarker,
-        damageDirectionDegrees: damageVisible ? this.damageDirectionDegrees : null,
-        networkQuality: this.deps.getNetworkQuality?.() ?? null,
-        debugEnabled: this.deps.debugEnabled ?? import.meta.env.DEV,
-        regenActive: local.regen.active,
-        regenCooldown: local.regen.delayTimer,
-        regenCapRatio: mods.regenCapRatio,
-        laserWarning,
-        mission,
-        objectiveHint: this.objectiveHintTimer > 0 ? this.objectiveHint : null,
-        boss,
-      });
-
-      gameStore.setMobileState({
-        empUnlocked: mods.empUnlocked,
-        empCooldown: local.cooldowns.emp,
-        repairUnlocked: mods.repairUnlocked,
-        repairCooldown: local.cooldowns.repair,
-        evadeReady,
-        inEvadeWindow: incoming.inEvadeWindow,
-        ejectionPhase,
-      });
-
-      if (gameStore.debugVisible) {
-        gameStore.setDebugSnapshot({
-          loop: this.getLoopStats(),
-          profiler: this.pipeline.getProfilerSnapshot(),
-          cameraMode,
-          quality: this.renderer.quality,
-          internalWidth: this.renderer.internalWidth,
-          internalHeight: this.renderer.internalHeight,
-          aircraft: local.state,
-          visibleObjects: this.pipeline.getVisibleObjectsCount(),
-          activeChunks: this.world.getActiveChunkCount(),
-          enemiesAlive: this.sim.enemies.getAliveCount(),
-          seed: this.sim.levelDirector ? this.sim.seed : this.world.seed,
-          showGrid: this.showGrid,
-          showSliceDebug: this.showSliceDebug,
-          net: this.deps.getNetStatus?.() ?? undefined,
-        });
-      }
-    }
+    syncHudToStore(this.hudSync, {
+      sim: this.sim,
+      local,
+      localId: this.localId,
+      world: this.world,
+      pipeline: this.pipeline,
+      cameraMode,
+      cockpitHudVisible,
+      quality: this.renderer.quality,
+      internalWidth: this.renderer.internalWidth,
+      internalHeight: this.renderer.internalHeight,
+      muted: this.sound.isMuted(),
+      bestScore: this.settings.bestScore,
+      mouseSteer: this.deps.input.isMouseSteerEnabled(),
+      headTrackingEnabled: this.settings.headTrackingEnabled ?? false,
+      headTrackingSensitivity: this.settings.headTrackingSensitivity,
+      trackerStatus,
+      trackerError: this.headTracker.getErrorMessage(),
+      lockProgress,
+      lock2Progress,
+      mechHands,
+      incoming,
+      evadeReady,
+      evadeFeedback: this.evadeFeedback,
+      perfectHealAmount: this.perfectHealAmount,
+      perfectChain: this.perfectChain,
+      comboCount: this.comboCount,
+      comboTimer: this.comboTimer,
+      grazeTimer: this.grazeTimer,
+      hitMarker: this.hitMarkerTimer > 0,
+      damageDirectionDegrees: this.damageDirectionTimer > 0 ? this.damageDirectionDegrees : null,
+      objectiveHint: this.objectiveHint,
+      objectiveHintTimer: this.objectiveHintTimer,
+      transientBanner: this.transientBanner,
+      paused: this.paused,
+      allowPause: this.deps.allowPause === true,
+      bossCinematicActive: this.bossCinematicActive,
+      keyBindings: this.keyBindings,
+      debugEnabled: this.deps.debugEnabled ?? import.meta.env.DEV,
+      showGrid: this.showGrid,
+      showSliceDebug: this.showSliceDebug,
+      getLoopStats: () => this.getLoopStats(),
+      getNetStatus: this.deps.getNetStatus,
+      getNetworkQuality: this.deps.getNetworkQuality,
+    });
 
     let lockTargetPosition: Vector3 | null = null;
     const w = local.weapons;

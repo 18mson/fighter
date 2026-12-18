@@ -1,4 +1,7 @@
 import { SeededRandom } from '../core/Random';
+import { computeWeaponDamageMult, findNearestChainTarget } from './CombatMath';
+import { EmpSystem } from './EmpSystem';
+import { stepPlayerLockOn } from './LockOnSystem';
 import {
   FIELD_REPAIR_CAP_RATIO,
   FIELD_REPAIR_RATIO,
@@ -27,23 +30,7 @@ import {
 } from './enemies/EnemyAffixes';
 import type { EnemyKindId } from './enemies/EnemyKinds';
 import { LevelDirector } from './LevelDirector';
-import { findLockCandidate, findLockCandidates, type LockTarget, type LockTargetKind } from './LockOn';
-import {
-  SHOULDER_POS,
-  armChain,
-  bodyVecToWorld,
-  solveArmAim,
-  worldVecToBody,
-  type LimbVec,
-} from '../entities/IronManKinematics';
-import {
-  assignMechArmTargets,
-  MECH_AIM_TIME,
-  MECH_BOOST_AIM_SLOWDOWN,
-  MECH_HAND_COOLDOWN,
-  mechTargetKey,
-  type MechArmSide,
-} from './MechArms';
+import type { LockTarget } from './LockOn';
 import { PlayerSim, type CharacterId } from './PlayerSim';
 import {
   stepWingmanDrone,
@@ -129,7 +116,7 @@ export class Simulation {
   private matchStarted = false;
   enemiesCanFire = true;
   /** Flare Mine zones left by EMP (director buff; expires by time, not snapshotted). */
-  private empZones: { ownerId: PlayerId; position: Vector3; until: number }[] = [];
+  private readonly empSystem = new EmpSystem();
   // Run-summary tracking (director runs; cheap counters otherwise).
   private damageTakenTotal = 0;
   private damageTakenThisLevel = 0;
@@ -749,11 +736,7 @@ export class Simulation {
       this.missiles.clearAllIncomingEnemyMissiles(p.id);
       this.events.push({ type: 'emp', playerId: p.id, position: { ...state.position } });
       if (mods.empFlareMine) {
-        this.empZones.push({
-          ownerId: p.id,
-          position: { ...state.position },
-          until: this.time + FLARE_MINE_DURATION,
-        });
+        this.empSystem.addZone(p.id, state.position, this.time + FLARE_MINE_DURATION);
         this.events.push({
           type: 'flareZone',
           playerId: p.id,
@@ -820,7 +803,16 @@ export class Simulation {
       }
     }
 
-    this.stepLockOn(p, intent, dt);
+    stepPlayerLockOn(
+      {
+        missiles: this.missiles,
+        events: this.events,
+        collectTargets: (pl) => this.collectLockTargets(pl),
+      },
+      p,
+      intent,
+      dt
+    );
   }
 
   private stepWingmen(dt: number): void {
@@ -886,313 +878,6 @@ export class Simulation {
         this.events.push({ type: 'wingmanShot', from: { ...drone.position }, to: { ...enemy.position } });
         if (destroyed) this.onEnemyKilled({ ...enemy.position }, enemy.id, player.id);
         drone.shotTimer = WINGMAN_SHOT_COOLDOWN;
-      }
-    }
-  }
-
-  private stepLockOn(p: PlayerSim, intent: InputIntent, dt: number): void {
-    if (p.character === 'mech-trooper') {
-      this.stepMechLockOn(p, dt);
-      this.stepMechArms(p, intent, dt);
-      return;
-    }
-    const w = p.weapons;
-    const mods = p.progression.modifiers;
-    if (w.missileCooldown > 0) {
-      p.resetLock();
-      return;
-    }
-    if (mods.lockSlots >= 3) {
-      this.stepSalvoLockOn(p, intent, dt);
-      return;
-    }
-
-    const candidate = findLockCandidate(
-      p.state.position,
-      p.state.yaw,
-      p.state.pitch,
-      this.collectLockTargets(p)
-    );
-    const lockDuration = 1.0 * mods.lockTimeMul;
-    if (candidate && candidate.id === w.lockTargetId && candidate.kind === w.lockTargetKind) {
-      w.lockTimer = Math.min(lockDuration, w.lockTimer + dt);
-      if (w.lockTimer >= lockDuration && intent.fireMissile) {
-        this.missiles.launchPlayerMissile(
-          p.state.position,
-          p.state.yaw,
-          p.state.pitch,
-          candidate.id,
-          p.state.speed,
-          { ownerId: p.id, ownerTeam: p.team, targetKind: candidate.kind }
-        );
-        if (mods.missileCritSynergy) p.nextMissileCritCount += 1;
-        this.events.push({
-          type: 'missileLaunched',
-          ownerId: p.id,
-          enemy: false,
-          position: { ...p.state.position },
-        });
-        p.resetLock();
-        w.missileCooldown = 2.8 * mods.missileCooldownMul;
-      }
-    } else if (candidate) {
-      w.lockTargetId = candidate.id;
-      w.lockTargetKind = candidate.kind;
-      w.lockTimer = Math.min(lockDuration, dt);
-    } else {
-      p.resetLock();
-    }
-  }
-
-  /** Salvo Lock (jet, director): three sticky marking slots filling in parallel; one volley launches all ready missiles. */
-  private stepSalvoLockOn(p: PlayerSim, intent: InputIntent, dt: number): void {
-    const w = p.weapons;
-    const mods = p.progression.modifiers;
-    const lockDuration = 1.0 * mods.lockTimeMul;
-    const candidates = findLockCandidates(p.state.position, p.state.yaw, p.state.pitch, this.collectLockTargets(p));
-    interface Slot {
-      id: EntityId;
-      kind: LockTargetKind;
-      timer: number;
-    }
-    const slots: Slot[] = [
-      { id: w.lockTargetId, kind: w.lockTargetKind, timer: w.lockTimer },
-      { id: w.lock2TargetId, kind: w.lock2TargetKind, timer: w.lock2Timer ?? 0 },
-      { id: w.lock3TargetId ?? -1, kind: w.lock3TargetKind, timer: w.lock3Timer ?? 0 },
-    ];
-    const used = new Set<string>();
-    for (const slot of slots) {
-      if (slot.id < 0) continue;
-      if (candidates.some((c) => c.id === slot.id && c.kind === slot.kind)) {
-        slot.timer = Math.min(lockDuration, slot.timer + dt);
-        used.add(`${slot.kind}:${slot.id}`);
-      } else {
-        slot.id = -1;
-        slot.timer = 0;
-      }
-    }
-    for (const slot of slots) {
-      if (slot.id >= 0) continue;
-      const c = candidates.find((cand) => !used.has(`${cand.kind}:${cand.id}`));
-      if (c) {
-        slot.id = c.id;
-        slot.kind = c.kind;
-        slot.timer = Math.min(lockDuration, dt);
-        used.add(`${c.kind}:${c.id}`);
-      }
-    }
-    w.lockTargetId = slots[0].id;
-    w.lockTargetKind = slots[0].kind;
-    w.lockTimer = slots[0].timer;
-    w.lock2TargetId = slots[1].id;
-    w.lock2TargetKind = slots[1].kind;
-    w.lock2Timer = slots[1].timer;
-    w.lock3TargetId = slots[2].id;
-    w.lock3TargetKind = slots[2].kind;
-    w.lock3Timer = slots[2].timer;
-
-    if (!intent.fireMissile) return;
-    const ready = slots.filter((s) => s.id >= 0 && s.timer >= lockDuration);
-    if (ready.length === 0) return;
-    for (const slot of ready) {
-      this.missiles.launchPlayerMissile(p.state.position, p.state.yaw, p.state.pitch, slot.id, p.state.speed, {
-        ownerId: p.id,
-        ownerTeam: p.team,
-        targetKind: slot.kind,
-      });
-      if (mods.missileCritSynergy) p.nextMissileCritCount += 1;
-      this.events.push({
-        type: 'missileLaunched',
-        ownerId: p.id,
-        enemy: false,
-        position: { ...p.state.position },
-      });
-    }
-    p.resetLock();
-    w.missileCooldown = 2.8 * mods.missileCooldownMul;
-  }
-
-  /** Mech dual marking: two sticky slots filling in parallel from cone candidates. */
-  private stepMechLockOn(p: PlayerSim, dt: number): void {
-    const w = p.weapons;
-    const mods = p.progression.modifiers;
-    const lockDuration = 1.0 * mods.lockTimeMul;
-    const candidates = findLockCandidates(p.state.position, p.state.yaw, p.state.pitch, this.collectLockTargets(p));
-    interface Slot {
-      id: EntityId;
-      kind: LockTargetKind;
-      timer: number;
-    }
-    const slots: Slot[] = [
-      { id: w.lockTargetId, kind: w.lockTargetKind, timer: w.lockTimer },
-      { id: w.lock2TargetId, kind: w.lock2TargetKind, timer: w.lock2Timer },
-    ];
-    const used = new Set<string>();
-    for (const slot of slots) {
-      if (slot.id < 0) continue;
-      const hit = candidates.find((c) => c.id === slot.id && c.kind === slot.kind);
-      if (hit) {
-        slot.timer = Math.min(lockDuration, slot.timer + dt);
-        used.add(`${slot.kind}:${slot.id}`);
-      } else {
-        slot.id = -1;
-        slot.timer = 0;
-      }
-    }
-    for (const slot of slots) {
-      if (slot.id >= 0) continue;
-      const c = candidates.find((cand) => !used.has(`${cand.kind}:${cand.id}`));
-      if (c) {
-        slot.id = c.id;
-        slot.kind = c.kind;
-        slot.timer = Math.min(lockDuration, dt);
-        used.add(`${c.kind}:${c.id}`);
-      }
-    }
-    w.lockTargetId = slots[0].id;
-    w.lockTargetKind = slots[0].kind;
-    w.lockTimer = slots[0].timer;
-    w.lock2TargetId = slots[1].id;
-    w.lock2TargetKind = slots[1].kind;
-    w.lock2Timer = slots[1].timer;
-  }
-
-  /**
-   * Mech missile hands: assign free hands to fully marked targets, aim each arm
-   * with two-link IK, and launch from the hand when aim completes. Boost slows
-   * the aim; a barrel roll freezes it (and blocks launching) until it ends.
-   */
-  private stepMechArms(p: PlayerSim, intent: InputIntent, dt: number): void {
-    const w = p.weapons;
-    const arms = w.mechArms;
-    const sides: MechArmSide[] = ['left', 'right'];
-    const signOf = (side: MechArmSide): -1 | 1 => (side === 'left' ? -1 : 1);
-    for (const side of sides) arms[side].cooldown = Math.max(0, arms[side].cooldown - dt);
-
-    const targetsByKey = new Map<string, LockTarget>();
-    for (const t of this.collectLockTargets(p)) targetsByKey.set(mechTargetKey(t), t);
-
-    const cancelAim = (side: MechArmSide): void => {
-      arms[side].aimTimer = 0;
-      arms[side].targetId = -1;
-    };
-    // fireMissile is an edge intent (one tick per F press, like the pilot's
-    // instant launch), NOT held. So the edge starts an aim and the aim then
-    // runs to completion on its own; cancelling when the intent goes false
-    // would reset the aim every tick and the missile would never launch.
-
-    const relOf = (t: LockTarget) => ({
-      x: t.position.x - p.state.position.x,
-      y: t.position.y - p.state.position.y,
-      z: t.position.z - p.state.position.z,
-    });
-
-    // Cancel aims whose target died, left range, or went behind the mech.
-    for (const side of sides) {
-      const arm = arms[side];
-      if (arm.targetId < 0) continue;
-      const t = targetsByKey.get(`${arm.targetKind}:${arm.targetId}`);
-      if (!t) {
-        cancelAim(side);
-        continue;
-      }
-      const rel = relOf(t);
-      if (Math.hypot(rel.x, rel.y, rel.z) > 1150) {
-        cancelAim(side);
-        continue;
-      }
-      const body = worldVecToBody(rel, p.state.yaw, p.state.pitch, p.state.roll);
-      if (body.f < -0.2) cancelAim(side);
-    }
-
-    // Assignment for idle hands on the F-press edge, when a slot is marked.
-    const lockDuration = 1.0 * p.progression.modifiers.lockTimeMul;
-    const marked: { id: EntityId; kind: LockTargetKind; pos: Vector3 }[] = [];
-    for (const slot of [
-      { id: w.lockTargetId, kind: w.lockTargetKind, timer: w.lockTimer },
-      { id: w.lock2TargetId, kind: w.lock2TargetKind, timer: w.lock2Timer },
-    ]) {
-      if (slot.id < 0 || slot.timer < lockDuration) continue;
-      const t = targetsByKey.get(`${slot.kind}:${slot.id}`);
-      if (t) marked.push({ id: slot.id, kind: slot.kind, pos: t.position });
-    }
-    if (intent.fireMissile && marked.length > 0) {
-      const hands = sides.map((side) => {
-        const sign = signOf(side);
-        const shoulderOff = bodyVecToWorld(
-          { x: sign * SHOULDER_POS.x, f: SHOULDER_POS.f, z: SHOULDER_POS.z },
-          p.state.yaw,
-          p.state.pitch,
-          p.state.roll
-        );
-        const shoulderWorld = {
-          x: p.state.position.x + shoulderOff.x,
-          y: p.state.position.y + shoulderOff.y,
-          z: p.state.position.z + shoulderOff.z,
-        };
-        const arm = arms[side];
-        return {
-          side,
-          available: arm.cooldown <= 0 && arm.aimTimer <= 0 && arm.targetId < 0,
-          aimingKey: arm.targetId >= 0 ? `${arm.targetKind}:${arm.targetId}` : null,
-          costs: marked.map((m) => Math.hypot(m.pos.x - shoulderWorld.x, m.pos.y - shoulderWorld.y, m.pos.z - shoulderWorld.z)),
-        };
-      });
-      const assignment = assignMechArmTargets(
-        marked.map((m) => ({ id: m.id, kind: m.kind })),
-        hands
-      );
-      for (const [side, idx] of assignment) {
-        arms[side].targetId = marked[idx].id;
-        arms[side].targetKind = marked[idx].kind;
-      }
-    }
-
-    // Aim progress, IK solve, and launch from the hand.
-    const rolling = p.state.barrelRollTimer > 0;
-    for (const side of sides) {
-      const arm = arms[side];
-      if (arm.targetId < 0) continue;
-      const t = targetsByKey.get(`${arm.targetKind}:${arm.targetId}`);
-      if (!t) {
-        cancelAim(side);
-        continue;
-      }
-      const sign = signOf(side);
-      const shoulder: LimbVec = { x: sign * SHOULDER_POS.x, f: SHOULDER_POS.f, z: SHOULDER_POS.z };
-      const targetBody = worldVecToBody(relOf(t), p.state.yaw, p.state.pitch, p.state.roll);
-      const joints = solveArmAim(shoulder, targetBody, sign);
-      arm.joints = joints;
-      if (!rolling) {
-        const rate = p.state.isBoosting ? 1 / MECH_BOOST_AIM_SLOWDOWN : 1;
-        arm.aimTimer += dt * rate;
-      }
-      if (!rolling && arm.aimTimer >= MECH_AIM_TIME) {
-        const handBody = armChain(shoulder, sign, joints.pitch, joints.abduct, joints.elbow).hand;
-        const handOff = bodyVecToWorld(handBody, p.state.yaw, p.state.pitch, p.state.roll);
-        // FK returns voxels; mech hull is 0.5 world units per voxel, so the
-        // missile must leave from the rendered fist, not 2x farther out.
-        const VOX = 0.5;
-        const handWorld = {
-          x: p.state.position.x + handOff.x * VOX,
-          y: p.state.position.y + handOff.y * VOX,
-          z: p.state.position.z + handOff.z * VOX,
-        };
-        const dx = t.position.x - handWorld.x;
-        const dy = t.position.y - handWorld.y;
-        const dz = t.position.z - handWorld.z;
-        this.missiles.launchPlayerMissile(
-          handWorld,
-          Math.atan2(dx, dy),
-          Math.atan2(dz, Math.max(1, Math.hypot(dx, dy))),
-          arm.targetId,
-          p.state.speed,
-          { ownerId: p.id, ownerTeam: p.team, targetKind: arm.targetKind, fromHand: true }
-        );
-        if (p.progression.modifiers.missileCritSynergy) p.nextMissileCritCount += 1;
-        this.events.push({ type: 'missileLaunched', ownerId: p.id, enemy: false, position: { ...handWorld } });
-        arm.cooldown = MECH_HAND_COOLDOWN;
-        cancelAim(side);
       }
     }
   }
@@ -1350,29 +1035,19 @@ export class Simulation {
 
   /** Damage multiplier a player's weapons currently deal (buffs + synergy + Perfect Dodger window). */
   private playerDamageMult(p: PlayerSim, kind: 'cannon' | 'missile'): number {
-    const m = p.progression.modifiers;
-    let mult = (kind === 'cannon' ? m.cannonDamageMult : m.missileDamageMult) * m.synergyDamageMult;
-    if (m.perfectDodger && p.perfectDodgerTimer > 0) mult *= PERFECT_DODGER_DAMAGE_MULT;
-    return mult;
+    return computeWeaponDamageMult(
+      p.progression.modifiers,
+      kind,
+      p.perfectDodgerTimer,
+      PERFECT_DODGER_DAMAGE_MULT
+    );
   }
 
   /** Chain Missile: the killing missile's explosion also hurts the nearest other enemy. */
   private chainMissileExplosion(pos: Vector3, killedId: EntityId, ownerId: PlayerId, damage: number): void {
     const owner = this.players.get(ownerId);
     if (!owner) return;
-    let nearest: { id: EntityId; position: Vector3 } | null = null;
-    let bestSq = CHAIN_MISSILE_RADIUS * CHAIN_MISSILE_RADIUS;
-    for (const e of this.enemies.getEnemies()) {
-      if (!e.alive || e.id === killedId) continue;
-      const dx = e.position.x - pos.x;
-      const dy = e.position.y - pos.y;
-      const dz = e.position.z - pos.z;
-      const dSq = dx * dx + dy * dy + dz * dz;
-      if (dSq <= bestSq) {
-        bestSq = dSq;
-        nearest = e;
-      }
-    }
+    const nearest = findNearestChainTarget(this.enemies.getEnemies(), pos, killedId, CHAIN_MISSILE_RADIUS);
     if (!nearest) return;
     this.events.push({ type: 'explosion', position: { ...nearest.position }, size: 22 });
     const destroyed = this.enemies.damageEnemy(
@@ -1385,19 +1060,14 @@ export class Simulation {
 
   /** Flare Mine zones tick damage onto nearby enemies until they expire. */
   private stepEmpZones(dt: number): void {
-    if (this.empZones.length === 0) return;
-    this.empZones = this.empZones.filter((z) => z.until > this.time);
-    for (const zone of this.empZones) {
-      for (const e of this.enemies.getEnemies()) {
-        if (!e.alive) continue;
-        const dx = e.position.x - zone.position.x;
-        const dy = e.position.y - zone.position.y;
-        const dz = e.position.z - zone.position.z;
-        if (dx * dx + dy * dy + dz * dz > FLARE_MINE_RADIUS * FLARE_MINE_RADIUS) continue;
-        const destroyed = this.enemies.damageEnemy(e.id, FLARE_MINE_DPS * dt, 'cannon');
-        if (destroyed) this.onEnemyKilled({ ...e.position }, e.id, zone.ownerId);
-      }
-    }
+    this.empSystem.step(
+      this.time,
+      dt,
+      FLARE_MINE_RADIUS,
+      FLARE_MINE_DPS,
+      this.enemies,
+      (pos, enemyId, killerId) => this.onEnemyKilled(pos, enemyId, killerId)
+    );
   }
 
   isBossShielded(): boolean {
@@ -1848,7 +1518,7 @@ export class Simulation {
     this.levelRecords = [];
     this.deathCause = undefined;
     this.lastFatalWeapon = undefined;
-    this.empZones = [];
+    this.empSystem.clear();
 
     this.coopGameOver = false;
     this.enemies.clearAllEnemies();

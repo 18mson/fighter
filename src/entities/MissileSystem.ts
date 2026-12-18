@@ -3,6 +3,24 @@ import type { CameraState, RenderableItem, Vector3 } from '../types';
 import { clamp, lerp } from '../utils/MathUtils';
 import { NO_ID, type EntityId, type PlayerId } from '../sim/ids';
 import type { EnemyAircraft } from './EnemyManager';
+import {
+  computeIncomingStatus,
+  computeTimeToImpact,
+  EVADE_TTI_MAX,
+  isIncomingMissile,
+  MISSILE_HIT_RADIUS,
+  type IncomingMissileStatus,
+} from './ThreatDetector';
+
+export {
+  EMPTY_INCOMING_STATUS,
+  EVADE_TTI_MAX,
+  isPerfectTti,
+  PERFECT_TTI_MAX,
+  PERFECT_TTI_MIN,
+  RING_SHOW_TTI,
+  type IncomingMissileStatus,
+} from './ThreatDetector';
 
 export type MissileOwner = 'player' | 'enemy';
 export type MissileTargetKind = 'none' | 'enemy' | 'player';
@@ -50,24 +68,10 @@ export interface EvasionOutcome {
   minTti: number;
 }
 
-/**
- * Perfect band: press evade with this much time-to-impact left (seconds).
- * Tuned so the dodged missiles reach the aircraft's plane as the barrel roll
- * passes its second knife-edge attitude (~270°): travel time from press to
- * crossing is roughly TTI + HIT_RADIUS/closing, i.e. ~0.49s into the 0.65s roll.
- */
-export const PERFECT_TTI_MIN = 0.3;
-export const PERFECT_TTI_MAX = 0.42;
-
 /** Closest pass distance (world units) that still counts as a graze near-miss. */
 export const GRAZE_MAX_CLEARANCE = 70;
 /** Stagger between successive EMP-cleared missile detonations (seconds). */
 export const EMP_STAGGER_SEC = 0.08;
-
-/** True when an evade pressed at `tti` seconds-to-impact earns the perfect grade. */
-export function isPerfectTti(tti: number): boolean {
-  return tti >= PERFECT_TTI_MIN && tti <= PERFECT_TTI_MAX;
-}
 
 /**
  * Lateral distance (world units) an evaded missile aims to pass from the aircraft.
@@ -75,37 +79,6 @@ export function isPerfectTti(tti: number): boolean {
  * wider than the thin profile of a banked-90 aircraft.
  */
 export const EVADED_PASS_OFFSET = 32;
-
-export interface IncomingMissileStatus {
-  count: number;
-  /** Distance of the closest incoming missile (world units). */
-  minDistance: number;
-  /** Time-to-impact (seconds) of the most urgent incoming missile, from real closing speed. */
-  minTti: number;
-  /** True once the most urgent missile is inside the evade window. */
-  inEvadeWindow: boolean;
-  /** True while the timing ring should be on screen (TTI <= RING_SHOW_TTI). */
-  ringVisible: boolean;
-  /** 0 = ring at full size, 1 = ring exactly on the target ring (window open). Never exceeds 1. */
-  ringProgress: number;
-}
-
-/**
- * Narrow QTE evade window: only succeeds when the missile is visible on screen
- * and very close (~0.48s before impact). Pressing earlier triggers TOO EARLY.
- */
-export const EVADE_TTI_MAX = 0.48;
-/** The timing ring appears at this TTI and converges to the target ring at EVADE_TTI_MAX. */
-export const RING_SHOW_TTI = 1.9;
-
-export const EMPTY_INCOMING_STATUS: IncomingMissileStatus = {
-  count: 0,
-  minDistance: Infinity,
-  minTti: Infinity,
-  inEvadeWindow: false,
-  ringVisible: false,
-  ringProgress: 0,
-};
 
 export interface MissileState {
   owner: MissileOwner;
@@ -127,7 +100,7 @@ export interface MissileState {
 }
 
 const MAX_MISSILES = 24;
-const HIT_RADIUS = 24;
+const HIT_RADIUS = MISSILE_HIT_RADIUS;
 const PLAYER_HIT_RADIUS = 32;
 const MISSILE_LENGTH = 26;
 
@@ -187,24 +160,8 @@ interface SpawnParams {
 }
 
 /** True while a missile is homing on `playerId` (or on any player when omitted, enemy-owned only) and can still be dodged. */
-function isIncoming(m: Missile, playerId?: PlayerId): boolean {
-  if (!m.alive || m.evaded || m.targetKind !== 'player') return false;
-  return playerId === undefined ? m.owner === 'enemy' : m.targetId === playerId;
-}
-
-/** Seconds until a missile reaches the player, using the real closing speed along the line of sight. */
-function timeToImpact(m: Missile, playerPos: Vector3, playerVel: Vector3): number {
-  const rx = m.position.x - playerPos.x;
-  const ry = m.position.y - playerPos.y;
-  const rz = m.position.z - playerPos.z;
-  const dist = Math.hypot(rx, ry, rz) || 1;
-  const vx = m.velocity.x - playerVel.x;
-  const vy = m.velocity.y - playerVel.y;
-  const vz = m.velocity.z - playerVel.z;
-  const closing = -(rx * vx + ry * vy + rz * vz) / dist;
-  if (closing <= 1) return Infinity;
-  return Math.max(0, (dist - HIT_RADIUS) / closing);
-}
+const isIncoming = isIncomingMissile;
+const timeToImpact = computeTimeToImpact;
 
 function enemyVelocity(e: EnemyAircraft): Vector3 {
   const cp = Math.cos(e.pitch);
@@ -577,38 +534,7 @@ export class MissileSystem {
     evadeBonus = 0,
     playerId?: PlayerId
   ): IncomingMissileStatus {
-    let count = 0;
-    let minDistance = Infinity;
-    let minTti = Infinity;
-    const maxTti = EVADE_TTI_MAX + evadeBonus;
-
-    for (let i = 0; i < this.pool.length; i++) {
-      const m = this.pool[i];
-      if (!isIncoming(m, playerId)) continue;
-      count++;
-      const dist = Math.hypot(
-        m.position.x - playerPos.x,
-        m.position.y - playerPos.y,
-        m.position.z - playerPos.z
-      );
-      if (dist < minDistance) minDistance = dist;
-      const tti = timeToImpact(m, playerPos, playerVel);
-      if (tti < minTti) minTti = tti;
-    }
-
-    const ringVisible = count > 0 && minTti <= RING_SHOW_TTI;
-    const ringProgress = ringVisible
-      ? clamp((RING_SHOW_TTI - minTti) / Math.max(0.1, RING_SHOW_TTI - maxTti), 0, 1)
-      : 0;
-
-    return {
-      count,
-      minDistance,
-      minTti,
-      inEvadeWindow: count > 0 && minTti <= maxTti,
-      ringVisible,
-      ringProgress,
-    };
+    return computeIncomingStatus(this.pool, playerPos, playerVel, evadeBonus, playerId);
   }
 
   getActiveEnemyMissileCount(targetPlayerId?: PlayerId): number {

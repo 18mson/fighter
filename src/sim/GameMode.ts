@@ -53,7 +53,7 @@ export const GAME_MODES: Record<GameModeKind, GameMode> = {
     enemyScaling: { base: 5, perExtraPlayer: 0, max: 5 },
     enemyLevelRule: 'max',
     cannonDamage: 0,
-    missileDamage: 50,
+    missileDamage: 30,
     levelMode: 'director',
   },
   coop: {
@@ -67,7 +67,7 @@ export const GAME_MODES: Record<GameModeKind, GameMode> = {
     enemyScaling: { base: 5, perExtraPlayer: 2, max: 11 },
     enemyLevelRule: 'average',
     cannonDamage: 4,
-    missileDamage: 50,
+    missileDamage: 30,
     levelMode: 'legacy',
   },
   pvp: {
