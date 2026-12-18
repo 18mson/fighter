@@ -41,6 +41,7 @@ export type SimEvent =
   | { type: 'emp'; playerId: PlayerId; position: Vector3 }
   | { type: 'flareZone'; playerId: PlayerId; position: Vector3; radius: number; durationSec: number }
   | { type: 'perfectHeal'; playerId: PlayerId; amount: number; position: Vector3 }
+  | { type: 'counterWindow'; playerId: PlayerId; duration: number }
   | { type: 'killHeal'; playerId: PlayerId; amount: number; position: Vector3 }
   | { type: 'secondWind'; playerId: PlayerId; position: Vector3 }
   | { type: 'repair'; playerId: PlayerId }

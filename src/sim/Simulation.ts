@@ -65,6 +65,11 @@ const CANNON_OVERHEAT_RECHARGE_RATE = 0.28;
 /** HP awarded for a perfect evade, charged into the hull at a fast rate. */
 export const PERFECT_HEAL_AMOUNT = 50;
 export const PERFECT_HEAL_RATE = 250; // HP per second, so the bonus lands in ~0.2s
+/** Perfect-evade counter window: duration, missile damage bonus, lock speed, and evade cooldown cap. */
+export const COUNTER_WINDOW_DURATION = 2.0;
+export const COUNTER_WINDOW_MISSILE_DAMAGE_MULT = 1.35;
+export const COUNTER_WINDOW_LOCK_SPEED_MULT = 3;
+export const PERFECT_EVADE_COOLDOWN_CAP = 0.4;
 /** Player missile base damage before damage-multiplier buffs. */
 export const PLAYER_MISSILE_DAMAGE = 100;
 /** Flare Mine zone: lifetime, radius and damage per second. */
@@ -245,6 +250,7 @@ export class Simulation {
     player.weapons.missileCooldown = 1.5;
     player.weapons.rearMissileCooldown = 0.5;
     player.resetLock();
+    player.counterWindowTimer = 0;
     this.events.push({ type: 'playerRespawned', playerId: player.id, position: { ...player.state.position } });
   }
 
@@ -662,6 +668,7 @@ export class Simulation {
     c.repair = Math.max(0, c.repair - dt);
     c.evade = Math.max(0, c.evade - dt);
     p.perfectDodgerTimer = Math.max(0, p.perfectDodgerTimer - dt);
+    p.counterWindowTimer = Math.max(0, p.counterWindowTimer - dt);
 
     const mods = p.progression.modifiers;
 
@@ -786,6 +793,18 @@ export class Simulation {
       this.events.push({ type: 'evade', playerId: p.id, result, count: outcome.count });
       if (result === 'perfect') {
         if (mods.perfectDodger) p.perfectDodgerTimer = PERFECT_DODGER_DURATION;
+        if (this.mode.counterWindow) {
+          p.counterWindowTimer = COUNTER_WINDOW_DURATION;
+          w.missileCooldown = 0;
+          w.cannonEnergy = 1;
+          w.cannonOverheated = false;
+          c.evade = Math.min(c.evade, PERFECT_EVADE_COOLDOWN_CAP);
+          this.events.push({
+            type: 'counterWindow',
+            playerId: p.id,
+            duration: COUNTER_WINDOW_DURATION,
+          });
+        }
         // Fase 3: no perfect-heal in director single (Perfect Dodger is the only bonus).
         const room = this.isHpResourceMode()
           ? 0
@@ -808,6 +827,7 @@ export class Simulation {
         missiles: this.missiles,
         events: this.events,
         collectTargets: (pl) => this.collectLockTargets(pl),
+        lockSpeedMult: this.mode.counterWindow ? COUNTER_WINDOW_LOCK_SPEED_MULT : 1,
       },
       p,
       intent,
@@ -1039,7 +1059,9 @@ export class Simulation {
       p.progression.modifiers,
       kind,
       p.perfectDodgerTimer,
-      PERFECT_DODGER_DAMAGE_MULT
+      PERFECT_DODGER_DAMAGE_MULT,
+      p.counterWindowTimer,
+      this.mode.counterWindow ? COUNTER_WINDOW_MISSILE_DAMAGE_MULT : 1
     );
   }
 
@@ -1268,6 +1290,7 @@ export class Simulation {
             : 'Terrain impact';
     }
     state.health = 0;
+    p.counterWindowTimer = 0;
     if (this.mode.kind === 'pvp') {
       p.deaths += 1;
       p.respawnTimer = 3;
@@ -1410,6 +1433,7 @@ export class Simulation {
 
     p.weapons.cannonEnergy = 1;
     p.weapons.cannonOverheated = false;
+    p.counterWindowTimer = 0;
     p.ejection.start(state.position, state.yaw, { character: p.character });
     this.events.push({
       type: 'ejectionStarted',
@@ -1509,6 +1533,7 @@ export class Simulation {
     p.cooldowns.evade = 0;
     p.weapons.cannonEnergy = 1;
     p.weapons.cannonOverheated = false;
+    p.counterWindowTimer = 0;
     p.regen.reset();
     p.resetLock();
     this.damageTakenTotal = 0;

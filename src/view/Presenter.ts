@@ -33,6 +33,8 @@ import type { World } from '../world/World';
 import type { WeatherMode } from '../world/Ocean';
 import { EnemyView } from './EnemyView';
 import { syncHudToStore, type HudSyncTracker } from './HudSync';
+import { LowHpFeedback } from './LowHpFeedback';
+import { PerfectEvadeFx } from './PerfectEvadeFx';
 import { TimeDilation, type DilationPulse } from './TimeDilation';
 import {
   primaryKeyLabel,
@@ -132,7 +134,8 @@ export class Presenter {
   /** Active Flare Mine zones by position, counting down with sim steps (visual only). */
   private flareZones: { position: { x: number; y: number; z: number }; radius: number; ttl: number; durationSec: number }[] = [];
   private lastLevel = 0;
-  private heartbeatTimer = 0;
+  private readonly lowHp = new LowHpFeedback();
+  private lowHpPublished = { intensity: -1, pulse: -1 };
   private keyBindings: KeyBindingsMap = sanitizeKeyBindings(undefined);
   private controlsPanelOpen = false;
   private hitMarkerTimer = 0;
@@ -142,6 +145,10 @@ export class Presenter {
   private ringSmooth = 0;
   private warningBeepTimer = 0;
   private readonly hudSync: HudSyncTracker = { lastKey: '', lastPushMs: 0 };
+  private readonly perfectEvadeFx = new PerfectEvadeFx();
+  private lastFxAtMs = 0;
+  private lastEvadeFlashCss = -1;
+  private lastEvadeLinesCss = -1;
   private objectiveHint = '';
   private objectiveHintTimer = 0;
   /** Weather to restore after a Storm-modifier level (null = no storm override active). */
@@ -231,6 +238,9 @@ export class Presenter {
     window.removeEventListener('resize', this.onWindowResize);
     this.headTracker.stop();
     this.sound.dispose();
+    this.lowHp.reset();
+    this.publishLowHp(0, 0);
+    this.resetPerfectEvadeFx();
     useGameStore.getState().reset();
   }
 
@@ -254,6 +264,7 @@ export class Presenter {
     this.paused = !this.paused;
     if (this.paused) {
       this.dilation.cancel();
+      this.resetPerfectEvadeFx();
       this.sound.setPaused(true);
     }
   }
@@ -426,19 +437,9 @@ export class Presenter {
         this.shakeIntensity = Math.max(this.shakeIntensity, 1.5);
       }
       this.lastLevel = level;
-
-      // Critical hull heartbeat.
-      const maxHp = Math.max(1, local.maxHealth);
-      if (local.phase === 'alive' && local.state.health / maxHp <= 0.25) {
-        this.heartbeatTimer -= dt;
-        if (this.heartbeatTimer <= 0) {
-          this.heartbeatTimer = 0.95;
-          this.sound.playHeartbeat();
-        }
-      } else {
-        this.heartbeatTimer = 0.15;
-      }
     }
+
+    this.updateLowHpFeedback(local, ejecting, dt);
 
     if (ejecting) {
       this.rescueCamera.updateTimeline(
@@ -575,7 +576,9 @@ export class Presenter {
       this.particles.update(
         local.state,
         dt,
-        this.world.getGroundHeightAt(local.state.position.x, local.state.position.y)
+        this.world.getGroundHeightAt(local.state.position.x, local.state.position.y),
+        local.state.health / Math.max(1, local.maxHealth),
+        this.lowHp.intensity
       );
     } else {
       // Keep existing explosion particles alive without emitting player engine exhaust
@@ -605,6 +608,26 @@ export class Presenter {
 
     this.camera.update(local.state, dt);
     this.sound.update(local.state, ejecting, this.dilation.getScale());
+  }
+
+  /** Low-hull feedback: heartbeat + relief audio and the CSS vars that drive the red vignette. */
+  private updateLowHpFeedback(local: PlayerSim, ejecting: boolean, dt: number): void {
+    const fb = this.lowHp;
+    fb.update(dt, local.state.health, local.maxHealth, local.phase === 'alive' && !ejecting);
+    if (fb.beatTrigger) this.sound.playHeartbeat(fb.intensity);
+    if (fb.relieved) this.sound.playRelief();
+    this.publishLowHp(fb.intensity, fb.pulse);
+  }
+
+  private publishLowHp(intensity: number, pulse: number): void {
+    if (typeof document === 'undefined') return;
+    const last = this.lowHpPublished;
+    if (Math.abs(intensity - last.intensity) < 0.01 && Math.abs(pulse - last.pulse) < 0.01) return;
+    last.intensity = intensity;
+    last.pulse = pulse;
+    const style = document.documentElement.style;
+    style.setProperty('--lowhp-i', intensity.toFixed(3));
+    style.setProperty('--lowhp-p', pulse.toFixed(3));
   }
 
   /** Restores the pre-storm weather unconditionally (no-op when no override is active). */
@@ -781,6 +804,10 @@ export class Presenter {
           this.perfectChain =
             nowMs - this.lastPerfectAtMs < PERFECT_CHAIN_WINDOW_MS ? this.perfectChain + 1 : 1;
           this.lastPerfectAtMs = nowMs;
+          const rollSign = this.local.state.roll < 0 ? -1 : 1;
+          this.perfectEvadeFx.trigger(this.perfectChain, rollSign);
+          this.particles.emitShockwaveRing(this.local.state.position, 20);
+          this.particles.emitSpark(this.local.state.position, 16);
           if (this.deps.slowMoEnabled !== false) {
             const pulse =
               this.perfectChain >= 2
@@ -845,8 +872,14 @@ export class Presenter {
           this.comboTimer = 0;
         }
         break;
+      case 'counterWindow':
+        if (mine(ev.playerId)) this.perfectEvadeFx.counterRemaining = ev.duration;
+        break;
       case 'ejectionStarted':
-        if (mine(ev.playerId)) this.beginLocalCinematic(ev.position, ev.yaw);
+        if (mine(ev.playerId)) {
+          this.resetPerfectEvadeFx();
+          this.beginLocalCinematic(ev.position, ev.yaw);
+        }
         break;
       case 'ejectionFinished':
         if (mine(ev.playerId)) this.camera.endCinematic();
@@ -884,10 +917,12 @@ export class Presenter {
         }
         break;
       case 'gameOver':
+        this.resetPerfectEvadeFx();
         if (ev.summary) recordRun(ev.summary);
         useGameStore.getState().openGameOver(ev.level, ev.kills, ev.elapsedSec, false, ev.deaths, ev.summary);
         break;
       case 'runComplete':
+        this.resetPerfectEvadeFx();
         if (ev.summary) recordRun(ev.summary);
         useGameStore.getState().openGameOver(ev.level, ev.kills, ev.elapsedSec, true, ev.deaths, ev.summary);
         break;
@@ -924,7 +959,42 @@ export class Presenter {
 
   // ───────────────────────────── per frame ─────────────────────────────
 
+  private resetPerfectEvadeFx(): void {
+    this.perfectEvadeFx.reset();
+    this.lastFxAtMs = 0;
+    this.camera.setGlobalEffects({ focalOffset: 0, rollOffset: 0 });
+    this.syncEvadeCssVars(0, 0);
+  }
+
+  private syncEvadeCssVars(flash: number, lines: number): void {
+    if (typeof document === 'undefined') return;
+    const style = document.documentElement.style;
+    if (Math.abs(flash - this.lastEvadeFlashCss) > 0.01) {
+      this.lastEvadeFlashCss = flash;
+      style.setProperty('--evade-flash', flash.toFixed(3));
+    }
+    if (Math.abs(lines - this.lastEvadeLinesCss) > 0.01) {
+      this.lastEvadeLinesCss = lines;
+      style.setProperty('--evade-lines', lines.toFixed(3));
+    }
+  }
+
   render(): void {
+    const nowMs = performance.now();
+    const realDt = this.lastFxAtMs > 0 ? Math.min(0.1, Math.max(0, (nowMs - this.lastFxAtMs) / 1000)) : 0;
+    this.lastFxAtMs = nowMs;
+    const local = this.local;
+    if (this.paused || local.ejection.getPhase() !== 'idle') {
+      this.resetPerfectEvadeFx();
+    } else {
+      this.perfectEvadeFx.update(realDt);
+      this.camera.setGlobalEffects({
+        focalOffset: -this.perfectEvadeFx.punch * 28,
+        rollOffset: this.perfectEvadeFx.tilt,
+      });
+      this.syncEvadeCssVars(this.perfectEvadeFx.flash, this.perfectEvadeFx.speedLines);
+    }
+
     // Slow-mo framing: stronger roll follow and a slight telephoto zoom-in
     // (longer focal, only a touch further back) for a compressed cinematic feel.
     const dilationAmount = 1 - this.dilation.getScale();
@@ -933,7 +1003,6 @@ export class Presenter {
       distanceBoost: dilationAmount * 6,
       focalOffset: dilationAmount * 36,
     });
-    const local = this.local;
     // Cockpit rig follows the flown character (jet seat vs mech head); idempotent per frame.
     this.camera.setCharacter(local.character);
     const mods = local.progression.modifiers;

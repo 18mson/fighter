@@ -26,12 +26,14 @@ export interface LockOnContext {
   missiles: MissileSystem;
   events: SimEvent[];
   collectTargets: (p: PlayerSim) => LockTarget[];
+  lockSpeedMult?: number;
 }
 
 /** Steps jet single/salvo lock-on or mech dual-arm lock-on & launch for a player. */
 export function stepPlayerLockOn(ctx: LockOnContext, p: PlayerSim, intent: InputIntent, dt: number): void {
+  const lockDt = dt * (p.counterWindowTimer > 0 ? (ctx.lockSpeedMult ?? 1) : 1);
   if (p.character === 'mech-trooper') {
-    stepMechLockOn(ctx, p, dt);
+    stepMechLockOn(ctx, p, lockDt);
     stepMechArms(ctx, p, intent, dt);
     return;
   }
@@ -42,7 +44,7 @@ export function stepPlayerLockOn(ctx: LockOnContext, p: PlayerSim, intent: Input
     return;
   }
   if (mods.lockSlots >= 3) {
-    stepSalvoLockOn(ctx, p, intent, dt);
+    stepSalvoLockOn(ctx, p, intent, lockDt);
     return;
   }
 
@@ -54,7 +56,7 @@ export function stepPlayerLockOn(ctx: LockOnContext, p: PlayerSim, intent: Input
   );
   const lockDuration = 1.0 * mods.lockTimeMul;
   if (candidate && candidate.id === w.lockTargetId && candidate.kind === w.lockTargetKind) {
-    w.lockTimer = Math.min(lockDuration, w.lockTimer + dt);
+    w.lockTimer = Math.min(lockDuration, w.lockTimer + lockDt);
     if (w.lockTimer >= lockDuration && intent.fireMissile) {
       ctx.missiles.launchPlayerMissile(
         p.state.position,
@@ -77,7 +79,7 @@ export function stepPlayerLockOn(ctx: LockOnContext, p: PlayerSim, intent: Input
   } else if (candidate) {
     w.lockTargetId = candidate.id;
     w.lockTargetKind = candidate.kind;
-    w.lockTimer = Math.min(lockDuration, dt);
+    w.lockTimer = Math.min(lockDuration, lockDt);
   } else {
     p.resetLock();
   }

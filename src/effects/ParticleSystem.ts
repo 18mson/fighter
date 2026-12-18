@@ -37,6 +37,7 @@ export class ParticleSystem {
   private readonly tracers: Tracer[] = [];
   private readonly delayedSparks: DelayedSpark[] = [];
   private emitTimer = 0;
+  private lowHpSparkTimer = 0;
   private readonly remoteExhaustTimers = new Map<number, number>();
 
   constructor() {
@@ -337,8 +338,19 @@ export class ParticleSystem {
     }
   }
 
-  update(aircraft: AircraftState, dt: number, groundHeight: number): void {
+  /**
+   * `hullRatio` (0..1) drives airframe damage smoke; defaults to health/100 for a stock hull.
+   * `lowHpIntensity` (0..1, from LowHpFeedback) thickens smoke and adds sparks near death.
+   */
+  update(
+    aircraft: AircraftState,
+    dt: number,
+    groundHeight: number,
+    hullRatio: number = aircraft.health / 100,
+    lowHpIntensity = 0
+  ): void {
     this.emitTimer += dt;
+    this.lowHpSparkTimer = lowHpIntensity > 0.7 ? this.lowHpSparkTimer + dt : 0;
     const emitInterval = aircraft.isBoosting ? 0.02 : 0.045;
 
     if (this.emitTimer >= emitInterval) {
@@ -372,11 +384,15 @@ export class ParticleSystem {
         );
       }
 
-      // Visible airframe damage starting at <= 50% HP, heavy fire & black smoke at <= 20% HP
-      if (aircraft.health <= 20) {
+      // Visible airframe damage starting at <= 50% hull, heavy fire & black smoke at <= 20% hull
+      if (hullRatio <= 0.2) {
         this.emitFireSmoke(exhaustPos);
-        this.emitFireSmoke(aircraft.position);
-      } else if (aircraft.health <= 50 && Math.random() > 0.35) {
+        if (Math.random() < 0.5 + 0.5 * lowHpIntensity) this.emitFireSmoke(aircraft.position);
+        if (this.lowHpSparkTimer >= 0.4) {
+          this.lowHpSparkTimer = 0;
+          this.emitSpark(aircraft.position, 4);
+        }
+      } else if (hullRatio <= 0.5 && Math.random() > 0.35) {
         this.spawn(
           exhaustPos,
           {

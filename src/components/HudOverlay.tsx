@@ -699,7 +699,8 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
         </div>
       )}
 
-      {hullRatio <= 0.25 && ejectionPhase === 'idle' && <div className="hud-lowhp-vignette" aria-hidden="true" />}
+      {ejectionPhase === 'idle' && <div className="hud-lowhp-vignette" aria-hidden="true" />}
+      {ejectionPhase === 'idle' && <div className="hud-perfect-fx" aria-hidden="true" />}
       {!isCockpit && ejectionPhase === 'idle' && aircraft.altitudeAboveGround < 22 && aircraft.speed > 150 && (
         <>
           <div className="hud-speedline hud-speedline-left" aria-hidden="true" />

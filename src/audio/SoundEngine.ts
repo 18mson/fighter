@@ -6,6 +6,7 @@ import {
   synthBuffChord,
   synthEvadeWhoosh,
   synthHeartbeat,
+  synthRelief,
   synthLockSnap,
   synthMissilePass,
   synthPerfectEvade,
@@ -670,10 +671,16 @@ export class SoundEngine {
     if (sfx) synthBuffChord(sfx);
   }
 
-  /** Double low thump, scheduled roughly once a second at critical hull. */
-  playHeartbeat(): void {
+  /** Double low thump; louder as `intensity` (0..1) rises toward critical hull. */
+  playHeartbeat(intensity = 1): void {
     const sfx = this.sfxContext();
-    if (sfx) synthHeartbeat(sfx);
+    if (sfx) synthHeartbeat(sfx, intensity);
+  }
+
+  /** Soft exhale when hull regenerates out of the low-HP danger zone. */
+  playRelief(): void {
+    const sfx = this.sfxContext();
+    if (sfx) synthRelief(sfx);
   }
 
   /** Quick rising charge chirp when a perfect evade refills hull HP. */

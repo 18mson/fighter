@@ -27,6 +27,8 @@ export class CameraController {
   private blendFrom: CameraState | null = null;
   private blendT = 1;
   private blendDuration = CINEMATIC_BLEND_SECONDS;
+  private globalFocalOffset = 0;
+  private globalRollOffset = 0;
 
   private readonly rigs: Record<CameraMode, CameraRig> = {
     chase: new ChaseCamera(),
@@ -79,6 +81,12 @@ export class CameraController {
   /** Presentation effects for the chase rig (e.g. perfect-evade slow-mo framing). */
   setChaseEffects(effects: ChaseCameraEffects): void {
     (this.rigs.chase as ChaseCamera).effects = { ...effects };
+  }
+
+  /** Additive post-rig offsets applied across all camera modes (chase, overhead, cockpit). */
+  setGlobalEffects(effects: { focalOffset?: number; rollOffset?: number }): void {
+    this.globalFocalOffset = effects.focalOffset ?? 0;
+    this.globalRollOffset = effects.rollOffset ?? 0;
   }
 
   private captureBlendFrom(duration: number = CINEMATIC_BLEND_SECONDS): void {
@@ -191,6 +199,13 @@ export class CameraController {
   }
 
   getState(): CameraState {
-    return this.state;
+    if (this.globalFocalOffset === 0 && this.globalRollOffset === 0) {
+      return this.state;
+    }
+    return {
+      ...this.state,
+      roll: this.state.roll + this.globalRollOffset,
+      focalLength: Math.max(80, this.state.focalLength + this.globalFocalOffset),
+    };
   }
 }

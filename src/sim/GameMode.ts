@@ -38,6 +38,8 @@ export interface GameMode {
   levelMode?: 'director' | 'legacy';
   /** Training mode: dying respawns via ejection while keeping level, buffs, and incrementing deaths. */
   noGameOver?: boolean;
+  /** Whether perfect evade grants the 2s counter window (disabled in PvP to prevent snowballing). */
+  counterWindow: boolean;
   pvpRules?: PvpRules;
 }
 
@@ -55,6 +57,7 @@ export const GAME_MODES: Record<GameModeKind, GameMode> = {
     cannonDamage: 0,
     missileDamage: 30,
     levelMode: 'director',
+    counterWindow: true,
   },
   coop: {
     kind: 'coop',
@@ -69,6 +72,7 @@ export const GAME_MODES: Record<GameModeKind, GameMode> = {
     cannonDamage: 4,
     missileDamage: 30,
     levelMode: 'legacy',
+    counterWindow: true,
   },
   pvp: {
     kind: 'pvp',
@@ -83,6 +87,7 @@ export const GAME_MODES: Record<GameModeKind, GameMode> = {
     cannonDamage: 7,
     missileDamage: 60,
     levelMode: 'legacy',
+    counterWindow: false,
     pvpRules: { teams: false, limit: 'kills', killLimit: 10, timeLimitSeconds: 300 },
   },
 };

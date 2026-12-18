@@ -7,10 +7,13 @@ export function computeWeaponDamageMult(
   modifiers: PlayerModifiers,
   kind: 'cannon' | 'missile',
   perfectDodgerTimer: number,
-  perfectDodgerMult: number
+  perfectDodgerMult: number,
+  counterWindowTimer = 0,
+  counterWindowMissileMult = 1
 ): number {
   let mult = (kind === 'cannon' ? modifiers.cannonDamageMult : modifiers.missileDamageMult) * modifiers.synergyDamageMult;
   if (modifiers.perfectDodger && perfectDodgerTimer > 0) mult *= perfectDodgerMult;
+  if (kind === 'missile' && counterWindowTimer > 0) mult *= counterWindowMissileMult;
   return mult;
 }
 

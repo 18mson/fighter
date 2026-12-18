@@ -99,10 +99,32 @@ export function synthBuffChord(sfx: SfxContext): void {
 }
 
 /** Double low thump, scheduled roughly once a second at critical hull. */
-export function synthHeartbeat(sfx: SfxContext): void {
+export function synthHeartbeat(sfx: SfxContext, intensity = 1): void {
   const now = sfx.ctx.currentTime;
-  playSynthTone(sfx, 'sine', 62, 40, now, 0.14, 0.4);
-  playSynthTone(sfx, 'sine', 58, 38, now + 0.18, 0.12, 0.28);
+  const k = 0.35 + 0.65 * Math.min(1, Math.max(0, intensity));
+  playSynthTone(sfx, 'sine', 62, 40, now, 0.14, 0.4 * k);
+  playSynthTone(sfx, 'sine', 58, 38, now + 0.18, 0.12, 0.28 * k);
+}
+
+/** Soft low-passed exhale when the hull recovers out of the danger zone. */
+export function synthRelief(sfx: SfxContext): void {
+  if (!sfx.noiseBuffer) return;
+  const now = sfx.ctx.currentTime;
+  const src = sfx.ctx.createBufferSource();
+  src.buffer = sfx.noiseBuffer;
+  const filter = sfx.ctx.createBiquadFilter();
+  filter.type = 'lowpass';
+  filter.frequency.setValueAtTime(1400, now);
+  filter.frequency.exponentialRampToValueAtTime(260, now + 0.7);
+  const gain = sfx.ctx.createGain();
+  gain.gain.setValueAtTime(0.001, now);
+  gain.gain.exponentialRampToValueAtTime(0.16, now + 0.12);
+  gain.gain.exponentialRampToValueAtTime(0.001, now + 0.75);
+  src.connect(filter);
+  filter.connect(gain);
+  gain.connect(sfx.masterGain);
+  src.start(now);
+  src.stop(now + 0.78);
 }
 
 /** Quick rising charge chirp when a perfect evade refills hull HP. */

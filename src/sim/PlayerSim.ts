@@ -97,6 +97,8 @@ export class PlayerSim {
   perfectHealPending = 0;
   /** Seconds left of the Perfect Dodger damage bonus (0 = inactive). */
   perfectDodgerTimer = 0;
+  /** Seconds left of the Perfect Evade counter window (0 = inactive). */
+  counterWindowTimer = 0;
   /** Launched missiles still owed a synergy crit on their first hit. */
   nextMissileCritCount = 0;
   incoming: IncomingMissileStatus = EMPTY_INCOMING_STATUS;
