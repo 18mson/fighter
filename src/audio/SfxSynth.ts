@@ -134,9 +134,40 @@ export function synthPerfectHeal(sfx: SfxContext): void {
 }
 
 /** Deep thump layered under the evade whoosh when the roll was perfect. */
-export function synthPerfectEvade(sfx: SfxContext): void {
+export function synthPerfectEvade(sfx: SfxContext, chain = 1): void {
   const now = sfx.ctx.currentTime;
-  playSynthTone(sfx, 'triangle', 120, 42, now, 0.34, 0.5);
+  const steps = Math.max(0, Math.min(4, Math.floor(chain) - 1));
+  const mult = Math.pow(2, (steps * 2) / 12);
+  playSynthTone(sfx, 'triangle', 120 * mult, 42 * mult, now, 0.34, 0.5);
+}
+
+/** Bass thump + Doppler noise sweep when slow-mo releases back to normal speed. */
+export function synthPerfectRelease(sfx: SfxContext): void {
+  const now = sfx.ctx.currentTime;
+  playSynthTone(sfx, 'sine', 55, 36, now, 0.22, 0.42);
+  if (!sfx.noiseBuffer) return;
+  const src = sfx.ctx.createBufferSource();
+  src.buffer = sfx.noiseBuffer;
+  const filter = sfx.ctx.createBiquadFilter();
+  filter.type = 'bandpass';
+  filter.frequency.setValueAtTime(380, now);
+  filter.frequency.exponentialRampToValueAtTime(2100, now + 0.11);
+  filter.frequency.exponentialRampToValueAtTime(320, now + 0.24);
+  const gain = sfx.ctx.createGain();
+  gain.gain.setValueAtTime(0.001, now);
+  gain.gain.exponentialRampToValueAtTime(0.24, now + 0.08);
+  gain.gain.exponentialRampToValueAtTime(0.001, now + 0.25);
+  src.connect(filter);
+  filter.connect(gain);
+  gain.connect(sfx.masterGain);
+  src.start(now);
+  src.stop(now + 0.26);
+}
+
+/** Short rising blip signalling the 2s counter window is active. */
+export function synthCounterReady(sfx: SfxContext): void {
+  const now = sfx.ctx.currentTime;
+  playSynthTone(sfx, 'sine', 740, 1180, now, 0.11, 0.14);
 }
 
 /** Short doppler-ish streak as a dodged missile passes, panned to its side. */

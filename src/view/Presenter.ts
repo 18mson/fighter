@@ -149,6 +149,8 @@ export class Presenter {
   private lastFxAtMs = 0;
   private lastEvadeFlashCss = -1;
   private lastEvadeLinesCss = -1;
+  private prevDilationScale = 1;
+  private releasePending = false;
   private objectiveHint = '';
   private objectiveHintTimer = 0;
   /** Weather to restore after a Storm-modifier level (null = no storm override active). */
@@ -690,7 +692,7 @@ export class Presenter {
       this.warningBeepTimer -= dt;
       if (this.warningBeepTimer <= 0) {
         this.sound.playWarningBeep(incoming.inEvadeWindow);
-        this.warningBeepTimer = incoming.inEvadeWindow ? 0.16 : 0.42;
+        this.warningBeepTimer = incoming.inPerfectWindow ? 0.11 : incoming.inEvadeWindow ? 0.16 : 0.42;
       }
     } else {
       this.warningBeepTimer = 0;
@@ -712,6 +714,7 @@ export class Presenter {
       sim: this.sim,
       localId: this.localId,
       comboCount: this.comboCount,
+      perfectChain: this.perfectChain,
       slowMoEnabled: this.deps.slowMoEnabled !== false,
       spatialAudio: (pos) => this.spatialAudio(pos),
     });
@@ -799,7 +802,8 @@ export class Presenter {
         if (!mine(ev.playerId)) break;
         if (ev.result === 'perfect') {
           this.evadeFeedback = 'perfect';
-          this.evadeFeedbackTimer = 1.4;
+          this.evadeFeedbackTimer = 0.9;
+          if (this.deps.slowMoEnabled !== false) this.releasePending = true;
           const nowMs = performance.now();
           this.perfectChain =
             nowMs - this.lastPerfectAtMs < PERFECT_CHAIN_WINDOW_MS ? this.perfectChain + 1 : 1;
@@ -873,7 +877,10 @@ export class Presenter {
         }
         break;
       case 'counterWindow':
-        if (mine(ev.playerId)) this.perfectEvadeFx.counterRemaining = ev.duration;
+        if (mine(ev.playerId)) {
+          this.perfectEvadeFx.counterRemaining = ev.duration;
+          useGameStore.getState().triggerCounterWindow(ev.duration);
+        }
         break;
       case 'ejectionStarted':
         if (mine(ev.playerId)) {
@@ -997,7 +1004,14 @@ export class Presenter {
 
     // Slow-mo framing: stronger roll follow and a slight telephoto zoom-in
     // (longer focal, only a touch further back) for a compressed cinematic feel.
-    const dilationAmount = 1 - this.dilation.getScale();
+    const dilationScale = this.dilation.getScale();
+    const dilationAmount = 1 - dilationScale;
+    if (this.releasePending && this.prevDilationScale < 0.99 && dilationScale >= 0.99) {
+      this.releasePending = false;
+      this.sound.playPerfectRelease();
+    }
+    this.prevDilationScale = dilationScale;
+    this.sound.setMuffle(dilationAmount > 0 ? dilationAmount : this.perfectEvadeFx.punch);
     this.camera.setChaseEffects({
       rollFollow: dilationAmount * 0.38,
       distanceBoost: dilationAmount * 6,

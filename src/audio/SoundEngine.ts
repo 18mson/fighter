@@ -4,6 +4,7 @@ import {
   playSynthTone,
   synthBoostIgnite,
   synthBuffChord,
+  synthCounterReady,
   synthEvadeWhoosh,
   synthHeartbeat,
   synthRelief,
@@ -11,6 +12,7 @@ import {
   synthMissilePass,
   synthPerfectEvade,
   synthPerfectHeal,
+  synthPerfectRelease,
   synthRescueFlyby,
   type SfxContext,
 } from './SfxSynth';
@@ -690,9 +692,27 @@ export class SoundEngine {
   }
 
   /** Deep thump layered under the evade whoosh when the roll was perfect. */
-  playPerfectEvade(): void {
+  /** Smoothly muffles the master lowpass filter (0 = clear 18kHz, 1 = muffled ~1400Hz). */
+  setMuffle(amount: number): void {
+    if (!this.ctx || !this.masterFilter) return;
+    const clamped = Math.max(0, Math.min(1, amount));
+    const cutoff = 18000 - (18000 - 1400) * clamped;
+    this.masterFilter.frequency.setTargetAtTime(cutoff, this.ctx.currentTime, 0.04);
+  }
+
+  playPerfectEvade(chain = 1): void {
     const sfx = this.sfxContext();
-    if (sfx) synthPerfectEvade(sfx);
+    if (sfx) synthPerfectEvade(sfx, chain);
+  }
+
+  playPerfectRelease(): void {
+    const sfx = this.sfxContext();
+    if (sfx) synthPerfectRelease(sfx);
+  }
+
+  playCounterReady(): void {
+    const sfx = this.sfxContext();
+    if (sfx) synthCounterReady(sfx);
   }
 
   /** Short doppler-ish streak as a dodged missile passes, panned to its side. */

@@ -225,6 +225,7 @@ function decodePlayer(t: unknown[]): PlayerSnapshot {
       minDistance: i[1],
       minTti: i[2],
       inEvadeWindow: i[3] === 1,
+      inPerfectWindow: false,
       ringVisible: i[4] === 1,
       ringProgress: i[5],
     },

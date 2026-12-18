@@ -3,11 +3,7 @@ import { BUFF_BY_ID, type BuffId } from '../core/RoguelikeManager';
 import { getProjectionViewport, projectPoint, worldToCameraSpace } from '../engine/Projection';
 import type { EjectionPhase } from '../entities/EjectionSequence';
 import type { EnemyAircraft } from '../entities/EnemyManager';
-import {
-  PERFECT_TTI_MAX,
-  PERFECT_TTI_MIN,
-  type IncomingMissileStatus,
-} from '../entities/MissileSystem';
+import type { IncomingMissileStatus } from '../entities/MissileSystem';
 import type { AircraftState, CameraMode, CameraState, Vector3 } from '../types';
 import { radToDeg } from '../utils/MathUtils';
 import type { WeatherMode } from '../world/Ocean';
@@ -619,12 +615,12 @@ export class HUD {
 
     ctx.save();
 
-    // Static target ring (green) with cardinal ticks; gold once inside the perfect band
-    const inPerfectBand = incoming.minTti >= PERFECT_TTI_MIN && incoming.minTti <= PERFECT_TTI_MAX;
+    // Static target ring (green) with cardinal ticks; gold and pulsing once inside the perfect band
+    const inPerfectBand = incoming.inPerfectWindow;
     const greenColor = !evadeReady ? '#64748b' : locked && inPerfectBand ? '#facc15' : locked ? '#4ade80' : '#22c55e';
-    ctx.globalAlpha = locked ? 1 : 0.85;
+    ctx.globalAlpha = locked ? (inPerfectBand && flash ? 1 : 0.85) : 0.85;
     ctx.fillStyle = greenColor;
-    pixelCircle(ctx, cx, cy, ringGreenR, locked ? 2 : 1);
+    pixelCircle(ctx, cx, cy, ringGreenR + (inPerfectBand && flash ? 1 : 0), locked ? 2 : 1);
     for (const [dx, dy] of [[0, -1], [1, 0], [0, 1], [-1, 0]] as const) {
       const x0 = cx + dx * (ringGreenR + 2);
       const y0 = cy + dy * (ringGreenR + 2);

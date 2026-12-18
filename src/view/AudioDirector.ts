@@ -8,6 +8,7 @@ export interface AudioEventContext {
   sim: Simulation;
   localId: PlayerId;
   comboCount: number;
+  perfectChain: number;
   slowMoEnabled: boolean;
   spatialAudio: (pos: Vector3) => SpatialAudio;
 }
@@ -48,7 +49,10 @@ export function handleSimAudioEvent(sound: SoundEngine, ev: SimEvent, ctx: Audio
     case 'evade':
       if (!mine(ev.playerId)) break;
       sound.playEvadeWhoosh();
-      if (ev.result === 'perfect' && ctx.slowMoEnabled) sound.playPerfectEvade();
+      if (ev.result === 'perfect' && ctx.slowMoEnabled) sound.playPerfectEvade(ctx.perfectChain);
+      break;
+    case 'counterWindow':
+      if (mine(ev.playerId)) sound.playCounterReady();
       break;
     case 'missilePass':
       if (mine(ev.playerId)) sound.playMissilePass(ev.side);

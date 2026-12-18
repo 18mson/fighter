@@ -31,6 +31,8 @@ export interface IncomingMissileStatus {
   minTti: number;
   /** True once the most urgent missile is inside the evade window. */
   inEvadeWindow: boolean;
+  /** True once the most urgent missile is inside the perfect evade window. */
+  inPerfectWindow: boolean;
   /** True while the timing ring should be on screen (TTI <= RING_SHOW_TTI). */
   ringVisible: boolean;
   /** 0 = ring at full size, 1 = ring exactly on the target ring (window open). Never exceeds 1. */
@@ -42,6 +44,7 @@ export const EMPTY_INCOMING_STATUS: IncomingMissileStatus = {
   minDistance: Infinity,
   minTti: Infinity,
   inEvadeWindow: false,
+  inPerfectWindow: false,
   ringVisible: false,
   ringProgress: 0,
 };
@@ -113,6 +116,7 @@ export function computeIncomingStatus(
     minDistance,
     minTti,
     inEvadeWindow: count > 0 && minTti <= maxTti,
+    inPerfectWindow: count > 0 && isPerfectTti(minTti),
     ringVisible,
     ringProgress,
   };

@@ -702,9 +702,13 @@ export class Simulation {
           mods.regenCapRatio
         );
       } else if (mods.naniteWeave) {
-        // Director Nanite is the only regen left, hard-capped well below full hull.
+        // Director Nanite is hard-capped well below full hull.
         const cap = naniteDirectorCapRatio(p.progression.stackCount('nanite_weave'));
         state.health = p.regen.update(dt, state.health, p.maxHealth, p.phase === 'alive', mods.regenRate, cap);
+      } else {
+        // Hardcore base regen: capped at 35 HP with longer post-damage delay.
+        const capRatio = Math.min(1, 35 / Math.max(1, p.maxHealth));
+        state.health = p.regen.update(dt, state.health, p.maxHealth, p.phase === 'alive', mods.regenRate, capRatio);
       }
     }
     if (p.perfectHealPending > 0) {
@@ -1171,7 +1175,11 @@ export class Simulation {
         this.damageTakenThisLevel += lost;
       }
       target.state.health = Math.max(0, target.state.health - damage);
-      target.regen.onDamage(target.progression.modifiers.regenDelay);
+      const regenDelay =
+        this.isHpResourceMode() && !target.progression.modifiers.naniteWeave
+          ? target.progression.modifiers.regenDelay * 1.75
+          : target.progression.modifiers.regenDelay;
+      target.regen.onDamage(regenDelay);
       this.events.push({ type: 'explosion', position: { ...target.state.position }, size: 18 });
       return;
     }

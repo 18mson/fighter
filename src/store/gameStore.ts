@@ -64,6 +64,7 @@ interface GameStoreState {
   debugSnapshot: DebugSnapshot | null;
   buffModal: BuffModalState;
   rerollConfirm: RerollConfirmState;
+  counterWindow: { id: number; duration: number } | null;
   gameOver: GameOverState;
   mobileEnabled: boolean;
   mobileState: MobileControlsState;
@@ -93,6 +94,7 @@ interface GameStoreState {
   setMobileEnabled: (enabled: boolean) => void;
   setMobileState: (mobileState: MobileControlsState) => void;
   reset: () => void;
+  triggerCounterWindow: (duration: number) => void;
 }
 
 export const useGameStore = create<GameStoreState>((set, get) => ({
@@ -101,6 +103,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
   debugSnapshot: null,
   buffModal: INITIAL_BUFF_MODAL,
   rerollConfirm: INITIAL_REROLL_CONFIRM,
+  counterWindow: null,
   gameOver: INITIAL_GAME_OVER,
   mobileEnabled: false,
   mobileState: INITIAL_MOBILE_STATE,
@@ -160,6 +163,8 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
 
   setMobileState: (mobileState) => set({ mobileState }),
 
+  triggerCounterWindow: (duration) =>
+    set((s) => ({ counterWindow: { id: (s.counterWindow?.id ?? 0) + 1, duration } })),
   reset: () =>
     set({
       hud: null,
@@ -167,6 +172,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       debugSnapshot: null,
       buffModal: INITIAL_BUFF_MODAL,
       rerollConfirm: INITIAL_REROLL_CONFIRM,
+      counterWindow: null,
       gameOver: INITIAL_GAME_OVER,
       mobileState: INITIAL_MOBILE_STATE,
     }),

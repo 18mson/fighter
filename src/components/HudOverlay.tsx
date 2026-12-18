@@ -45,6 +45,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
 }) => {
   const state = useGameStore((s) => s.hud);
   const rerollConfirm = useGameStore((s) => s.rerollConfirm);
+  const counterWindow = useGameStore((s) => s.counterWindow);
   const [controlsOpen, setControlsOpen] = useState(false);
   const [internalBindings, setInternalBindings] = useState<AllBindings>(() => {
     if (bindingsProp) return bindingsProp;
@@ -157,12 +158,12 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
 
   const activeSynergies = directorMode
     ? SYNERGY_CATALOG.filter((s) =>
-        s.requirements.every((r) => {
-          let n = 0;
-          for (const id of activeBuffs) if (BUFF_BY_ID[id]?.tags.includes(r.tag)) n += 1;
-          return n >= r.count;
-        })
-      )
+      s.requirements.every((r) => {
+        let n = 0;
+        for (const id of activeBuffs) if (BUFF_BY_ID[id]?.tags.includes(r.tag)) n += 1;
+        return n >= r.count;
+      })
+    )
     : [];
 
   const renderBuffIcons = () => {
@@ -195,9 +196,25 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
   if (ejectionPhase === 'idle') {
     if (evadeFeedback === 'perfect') {
       missileBanner = (
-        <div className="absolute top-[24%] left-1/2 -translate-x-1/2 -translate-y-1/2 whitespace-nowrap font-bold tracking-widest px-3.5 py-1.5 bg-amber-950/90 border border-yellow-300 text-yellow-200 text-xs">
-          PERFECT EVADE!{perfectChain && perfectChain > 1 ? ` x${perfectChain}` : ''}
-          {perfectHealAmount ? ` +${Math.round(perfectHealAmount)} HP` : ''}
+        <div className="hud-perfect-banner absolute top-[24%] left-1/2 -translate-x-1/2 -translate-y-1/2 flex flex-col items-center gap-1">
+          <div className="hud-perfect-snap whitespace-nowrap font-bold tracking-widest px-3.5 py-1.5 bg-amber-950/90 border border-yellow-300 text-yellow-200 text-xs">
+            PERFECT EVADE!{perfectChain && perfectChain > 1 ? ` x${perfectChain}` : ''}
+            {perfectHealAmount ? ` +${Math.round(perfectHealAmount)} HP` : ''}
+          </div>
+          {counterWindow && (
+            <div
+              key={counterWindow.id}
+              className="w-28 bg-slate-950/85 border border-amber-300/70 px-1 py-0.5 text-[9px] font-bold tracking-[0.2em] text-amber-200 text-center"
+            >
+              <div>COUNTER</div>
+              <div className="h-1 w-full bg-amber-950/90 mt-0.5 overflow-hidden">
+                <div
+                  className="hud-counter-bar h-full bg-amber-300"
+                  style={{ animationDuration: `${counterWindow.duration}s` }}
+                />
+              </div>
+            </div>
+          )}
         </div>
       );
     } else if (evadeFeedback === 'evaded') {
@@ -270,34 +287,34 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
             </div>
           )}
           <div className="hud-corner hud-top-right">
-          <div className="hud-btn-row">
-            <button type="button" className="hud-btn" onClick={() => onAction('cam')} aria-label={`Camera: ${cameraMode}`} title={cameraMode.toUpperCase()}>
-              <span className="hidden md:inline">{cameraMode.toUpperCase()}</span>
-              <svg className="w-3.5 h-3.5 md:hidden" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M2 5h2l1.2-1.5h5.6L12 5h2v8H2V5zm6 6a2.5 2.5 0 100-5 2.5 2.5 0 000 5z"/></svg>
-            </button>
-            <button type="button" className="hud-btn" onClick={() => onAction('quality')} aria-label={`Quality: ${quality}`} title={quality.toUpperCase()}>
-              <span className="hidden md:inline">{quality.toUpperCase()}</span>
-              <span className="md:hidden font-bold">{quality[0].toUpperCase()}</span>
-            </button>
-            {allowPause && (
-              <button type="button" className="hud-btn" onClick={() => onAction('pause')} aria-label={paused ? 'Resume' : 'Pause'} title={paused ? 'RESUME' : 'PAUSE'}>
-                <span className="hidden md:inline">{paused ? 'RESUME' : 'PAUSE'}</span>
-                {paused ? (
-                  <svg className="w-3.5 h-3.5 md:hidden" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4 2l9 6-9 6z"/></svg>
-                ) : (
-                  <svg className="w-3.5 h-3.5 md:hidden" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M3 2h4v12H3zM9 2h4v12H9z"/></svg>
-                )}
+            <div className="hud-btn-row">
+              <button type="button" className="hud-btn" onClick={() => onAction('cam')} aria-label={`Camera: ${cameraMode}`} title={cameraMode.toUpperCase()}>
+                <span className="hidden md:inline">{cameraMode.toUpperCase()}</span>
+                <svg className="w-3.5 h-3.5 md:hidden" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M2 5h2l1.2-1.5h5.6L12 5h2v8H2V5zm6 6a2.5 2.5 0 100-5 2.5 2.5 0 000 5z" /></svg>
               </button>
-            )}
-            {debugEnabled && (
-              <button type="button" className="hud-btn" onClick={() => onAction('debug')} aria-label="Debug Intel" title="INTEL">
-                <span className="hidden md:inline">INTEL</span>
-                <svg className="w-3.5 h-3.5 md:hidden" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M2 3h12v10H2V3zm2 2v1h8V5H4zm0 3v1h5V8H4z"/></svg>
+              <button type="button" className="hud-btn" onClick={() => onAction('quality')} aria-label={`Quality: ${quality}`} title={quality.toUpperCase()}>
+                <span className="hidden md:inline">{quality.toUpperCase()}</span>
+                <span className="md:hidden font-bold">{quality[0].toUpperCase()}</span>
               </button>
-            )}
+              {allowPause && (
+                <button type="button" className="hud-btn" onClick={() => onAction('pause')} aria-label={paused ? 'Resume' : 'Pause'} title={paused ? 'RESUME' : 'PAUSE'}>
+                  <span className="hidden md:inline">{paused ? 'RESUME' : 'PAUSE'}</span>
+                  {paused ? (
+                    <svg className="w-3.5 h-3.5 md:hidden" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4 2l9 6-9 6z" /></svg>
+                  ) : (
+                    <svg className="w-3.5 h-3.5 md:hidden" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M3 2h4v12H3zM9 2h4v12H9z" /></svg>
+                  )}
+                </button>
+              )}
+              {debugEnabled && (
+                <button type="button" className="hud-btn" onClick={() => onAction('debug')} aria-label="Debug Intel" title="INTEL">
+                  <span className="hidden md:inline">INTEL</span>
+                  <svg className="w-3.5 h-3.5 md:hidden" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M2 3h12v10H2V3zm2 2v1h8V5H4zm0 3v1h5V8H4z" /></svg>
+                </button>
+              )}
+            </div>
+            {renderBuffIcons()}
           </div>
-          {renderBuffIcons()}
-        </div>
         </>
       ) : (
         <>
@@ -346,32 +363,32 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
             <div className="flex md:hidden flex-col gap-0.5 text-[11px] font-bold">
               <div className="flex items-center gap-2">
                 <span className="inline-flex items-center gap-1 text-amber-300" title="Kills">
-                  <svg className="w-3 h-3" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 1v2.2A4.8 4.8 0 0112.8 8H15v1h-2.2A4.8 4.8 0 018 12.8V15H7v-2.2A4.8 4.8 0 012.2 9H0V8h2.2A4.8 4.8 0 017 3.2V1h1zm-.5 4a2.5 2.5 0 100 5 2.5 2.5 0 000-5z"/></svg>
+                  <svg className="w-3 h-3" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 1v2.2A4.8 4.8 0 0112.8 8H15v1h-2.2A4.8 4.8 0 018 12.8V15H7v-2.2A4.8 4.8 0 012.2 9H0V8h2.2A4.8 4.8 0 017 3.2V1h1zm-.5 4a2.5 2.5 0 100 5 2.5 2.5 0 000-5z" /></svg>
                   {score}
                 </span>
                 <span className={`inline-flex items-center gap-1 ${hullRatio <= 0.25 ? 'text-red-400' : hullRatio <= 0.5 ? 'text-amber-300' : 'text-emerald-300'}`} title="Hull">
-                  <svg className="w-3 h-3" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 14s-5.5-3.6-5.5-7.6A3.4 3.4 0 018 4a3.4 3.4 0 015.5 2.4C13.5 10.4 8 14 8 14z"/></svg>
+                  <svg className="w-3 h-3" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 14s-5.5-3.6-5.5-7.6A3.4 3.4 0 018 4a3.4 3.4 0 015.5 2.4C13.5 10.4 8 14 8 14z" /></svg>
                   {Math.round(aircraft.health)}
                   {regenActive && <span className="text-cyan-300">+</span>}
                 </span>
                 {trainingMode && (
                   <span className="inline-flex items-center gap-1 text-red-300" title="Deaths">
-                    <svg className="w-3 h-3" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 1.5a4.5 4.5 0 00-4.5 4.5c0 1.7.9 3.2 2.2 4v2h4.6v-2c1.3-.8 2.2-2.3 2.2-4A4.5 4.5 0 008 1.5zM6 6.5a1 1 0 110-2 1 1 0 010 2zm4 0a1 1 0 110-2 1 1 0 010 2z"/></svg>
+                    <svg className="w-3 h-3" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 1.5a4.5 4.5 0 00-4.5 4.5c0 1.7.9 3.2 2.2 4v2h4.6v-2c1.3-.8 2.2-2.3 2.2-4A4.5 4.5 0 008 1.5zM6 6.5a1 1 0 110-2 1 1 0 010 2zm4 0a1 1 0 110-2 1 1 0 010 2z" /></svg>
                     {deaths ?? 0}
                   </span>
                 )}
               </div>
               <div className="flex items-center gap-2 text-[10px]">
                 <span className="inline-flex items-center gap-0.5 text-sky-300" title="Level">
-                  <svg className="w-3 h-3" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M3 2v12h1.5V9h6.5l-1.2-2.5L11 4H4.5V2H3z"/></svg>
+                  <svg className="w-3 h-3" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M3 2v12h1.5V9h6.5l-1.2-2.5L11 4H4.5V2H3z" /></svg>
                   L{level} {killsInLevel}/{killsRequired}
                 </span>
                 <span className={`inline-flex items-center gap-0.5 ${cannonOverheated ? 'text-red-400' : 'text-cyan-200'}`} title="Laser">
-                  <svg className="w-3 h-3" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M9.5 1L3 9h4.5L6 15l7-8H8.5L9.5 1z"/></svg>
+                  <svg className="w-3 h-3" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M9.5 1L3 9h4.5L6 15l7-8H8.5L9.5 1z" /></svg>
                   {lsrPct}%
                 </span>
                 <span className="inline-flex items-center gap-0.5 text-amber-200" title="Boost">
-                  <svg className="w-3 h-3" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8.5 1.5C6 4.2 4.5 6.8 4.5 9.2A3.5 3.5 0 008 13a3.5 3.5 0 003.5-3.8c0-1.9-.9-3.7-2-5.1-.3 1.2-1 2-1.8 2.3.2-1.6.4-3.3.8-4.9z"/></svg>
+                  <svg className="w-3 h-3" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8.5 1.5C6 4.2 4.5 6.8 4.5 9.2A3.5 3.5 0 008 13a3.5 3.5 0 003.5-3.8c0-1.9-.9-3.7-2-5.1-.3 1.2-1 2-1.8 2.3.2-1.6.4-3.3.8-4.9z" /></svg>
                   {Math.round(aircraft.boost * 100)}%
                 </span>
               </div>
@@ -382,11 +399,11 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
             <div className="hud-btn-row" title={`Seed ${seed}`}>
               <button type="button" className="hud-btn" onClick={() => onAction('cam')} aria-label={`Camera: ${cameraMode}`} title={cameraMode.toUpperCase()}>
                 <span className="hidden md:inline">{cameraMode.toUpperCase()}</span>
-                <svg className="w-3.5 h-3.5 md:hidden" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M2 5h2l1.2-1.5h5.6L12 5h2v8H2V5zm6 6a2.5 2.5 0 100-5 2.5 2.5 0 000 5z"/></svg>
+                <svg className="w-3.5 h-3.5 md:hidden" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M2 5h2l1.2-1.5h5.6L12 5h2v8H2V5zm6 6a2.5 2.5 0 100-5 2.5 2.5 0 000 5z" /></svg>
               </button>
               <button type="button" className="hud-btn" onClick={() => onAction('weather')} aria-label={`Weather: ${weather}`} title={weather.toUpperCase()}>
                 <span className="hidden md:inline">{weather.toUpperCase()}</span>
-                <svg className="w-3.5 h-3.5 md:hidden" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 2a3 3 0 012.8 2A2.5 2.5 0 0114 6.5 2.5 2.5 0 0111.5 9h-7A2.5 2.5 0 012 6.5a2.5 2.5 0 013.2-2.4A3 3 0 018 2z"/></svg>
+                <svg className="w-3.5 h-3.5 md:hidden" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 2a3 3 0 012.8 2A2.5 2.5 0 0114 6.5 2.5 2.5 0 0111.5 9h-7A2.5 2.5 0 012 6.5a2.5 2.5 0 013.2-2.4A3 3 0 018 2z" /></svg>
               </button>
               <button type="button" className="hud-btn" onClick={() => onAction('quality')} aria-label={`Quality: ${quality}`} title={quality.toUpperCase()}>
                 <span className="hidden md:inline">{quality.toUpperCase()}</span>
@@ -395,9 +412,9 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
               <button type="button" className="hud-btn" onClick={() => onAction('mute')} aria-label={muted ? 'Unmute' : 'Mute'} title={muted ? 'MUTED' : 'SFX'}>
                 <span className="hidden md:inline">{muted ? 'MUTED' : 'SFX'}</span>
                 {muted ? (
-                  <svg className="w-3.5 h-3.5 md:hidden text-red-300" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M2 6h3l4-3v10L5 10H2V6zm9.5.5L13 8l-1.5 1.5.7.7L13.7 8.7l1.5 1.5.7-.7L14.4 8l1.5-1.5-.7-.7-1.5 1.5-1.5-1.5-.7.7z"/></svg>
+                  <svg className="w-3.5 h-3.5 md:hidden text-red-300" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M2 6h3l4-3v10L5 10H2V6zm9.5.5L13 8l-1.5 1.5.7.7L13.7 8.7l1.5 1.5.7-.7L14.4 8l1.5-1.5-.7-.7-1.5 1.5-1.5-1.5-.7.7z" /></svg>
                 ) : (
-                  <svg className="w-3.5 h-3.5 md:hidden" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M2 6h3l4-3v10L5 10H2V6zm9.5-.8a4 4 0 010 5.6l-.8-.8a2.8 2.8 0 000-4l.8-.8z"/></svg>
+                  <svg className="w-3.5 h-3.5 md:hidden" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M2 6h3l4-3v10L5 10H2V6zm9.5-.8a4 4 0 010 5.6l-.8-.8a2.8 2.8 0 000-4l.8-.8z" /></svg>
                 )}
               </button>
               <button
@@ -426,16 +443,16 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
                 <button type="button" className="hud-btn" onClick={() => onAction('pause')} aria-label={paused ? 'Resume' : 'Pause'} title={paused ? 'RESUME' : 'PAUSE'}>
                   <span className="hidden md:inline">{paused ? 'RESUME' : 'PAUSE'}</span>
                   {paused ? (
-                    <svg className="w-3.5 h-3.5 md:hidden" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4 2l9 6-9 6z"/></svg>
+                    <svg className="w-3.5 h-3.5 md:hidden" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4 2l9 6-9 6z" /></svg>
                   ) : (
-                    <svg className="w-3.5 h-3.5 md:hidden" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M3 2h4v12H3zM9 2h4v12H9z"/></svg>
+                    <svg className="w-3.5 h-3.5 md:hidden" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M3 2h4v12H3zM9 2h4v12H9z" /></svg>
                   )}
                 </button>
               )}
               {debugEnabled && (
                 <button type="button" className="hud-btn" onClick={() => onAction('debug')} aria-label="Debug Intel" title="INTEL">
                   <span className="hidden md:inline">INTEL</span>
-                  <svg className="w-3.5 h-3.5 md:hidden" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M2 3h12v10H2V3zm2 2v1h8V5H4zm0 3v1h5V8H4z"/></svg>
+                  <svg className="w-3.5 h-3.5 md:hidden" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M2 3h12v10H2V3zm2 2v1h8V5H4zm0 3v1h5V8H4z" /></svg>
                 </button>
               )}
             </div>
@@ -718,7 +735,7 @@ export const HudOverlay: React.FC<HudOverlayProps> = ({
         </div>
       )}
       {comboCount !== undefined && comboCount >= 2 && ejectionPhase === 'idle' && (
-        <div className="absolute top-[76px] left-3 font-bold tracking-widest text-amber-300 text-sm drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)]">
+        <div className="absolute top-19 left-3 font-bold tracking-widest text-amber-300 text-sm drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)]">
           x{comboCount} COMBO
         </div>
       )}
